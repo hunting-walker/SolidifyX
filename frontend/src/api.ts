@@ -1,9 +1,19 @@
 import type {
+  CliInspectResponse,
+  CsvConfigPayload,
+  CsvSaveResponse,
   FsListResponse,
+  GlobalConfigForm,
   HealthInfo,
+  LayerEditPayload,
+  LayerEditResponse,
   LayerQueryResponse,
   LayoutPreviewResponse,
+  PartConfigForm,
+  PresetOption,
   ProjectOpenResponse,
+  RulesResponse,
+  SchemeMetrics,
 } from "./types";
 
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -21,8 +31,20 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await resp.json()) as T;
 }
 
+function postJson<T>(url: string, body: unknown): Promise<T> {
+  return reqJson<T>(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
 export function fetchHealth(): Promise<HealthInfo> {
   return reqJson<HealthInfo>("/api/health");
+}
+
+export function fetchPresets(): Promise<{ presets: PresetOption[] }> {
+  return reqJson<{ presets: PresetOption[] }>("/api/presets");
 }
 
 export function fetchFsList(path?: string): Promise<FsListResponse> {
@@ -31,19 +53,11 @@ export function fetchFsList(path?: string): Promise<FsListResponse> {
 }
 
 export function exportTemplateCsv(outPath: string): Promise<{ csv_path: string }> {
-  return reqJson<{ csv_path: string }>("/api/template/export", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ out_path: outPath }),
-  });
+  return postJson<{ csv_path: string }>("/api/template/export", { out_path: outPath });
 }
 
 export function fetchLayoutPreview(csvPath: string): Promise<LayoutPreviewResponse> {
-  return reqJson<LayoutPreviewResponse>("/api/layout/preview", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ csv_path: csvPath }),
-  });
+  return postJson<LayoutPreviewResponse>("/api/layout/preview", { csv_path: csvPath });
 }
 
 export function startBuildJob(payload: {
@@ -53,19 +67,11 @@ export function startBuildJob(payload: {
   allow_collision: boolean;
   force_export_all_vectors: boolean;
 }): Promise<{ job_id: string }> {
-  return reqJson<{ job_id: string }>("/api/build/start", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  return postJson<{ job_id: string }>("/api/build/start", payload);
 }
 
 export function openProjectDir(projectDir: string): Promise<ProjectOpenResponse> {
-  return reqJson<ProjectOpenResponse>("/api/project/open", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ project_dir: projectDir }),
-  });
+  return postJson<ProjectOpenResponse>("/api/project/open", { project_dir: projectDir });
 }
 
 export function fetchLayerData(params: {
@@ -75,6 +81,7 @@ export function fetchLayerData(params: {
   layerStart?: number;
   layerEnd?: number;
   includePrev?: boolean;
+  includeDisabled?: boolean;
 }): Promise<LayerQueryResponse> {
   const qs = new URLSearchParams({ project_dir: params.projectDir });
   if (params.partId === "all") {
@@ -89,5 +96,85 @@ export function fetchLayerData(params: {
   } else if (params.includePrev) {
     qs.set("include_prev", "true");
   }
+  if (params.includeDisabled) {
+    qs.set("include_disabled", "true");
+  }
   return reqJson<LayerQueryResponse>(`/api/project/layer?${qs.toString()}`);
+}
+
+// Stage 2 APIs
+export function inspectCliFile(cliPath: string): Promise<CliInspectResponse> {
+  return postJson<CliInspectResponse>("/api/cli/inspect", { cli_path: cliPath });
+}
+
+export function fetchDefaultConfig(): Promise<CsvConfigPayload> {
+  return reqJson<CsvConfigPayload>("/api/config/default");
+}
+
+export function loadCsvConfig(csvPath: string): Promise<CsvConfigPayload> {
+  return postJson<CsvConfigPayload>("/api/config/load", { csv_path: csvPath });
+}
+
+export function saveCsvConfig(
+  csvPath: string,
+  globalConfig: GlobalConfigForm,
+  parts: PartConfigForm[]
+): Promise<CsvSaveResponse> {
+  return postJson<CsvSaveResponse>("/api/config/save", {
+    csv_path: csvPath,
+    global_config: globalConfig,
+    parts,
+  });
+}
+
+export function applyPresetToPartConfig(
+  part: PartConfigForm,
+  presetKey: string
+): Promise<{ part: PartConfigForm }> {
+  return postJson<{ part: PartConfigForm }>("/api/config/apply-preset", {
+    part,
+    preset_key: presetKey,
+  });
+}
+
+export function generateDoeGrid(params: {
+  part: PartConfigForm;
+  rows: number;
+  cols: number;
+  gap_x_mm: number;
+  gap_y_mm: number;
+  delta_power_row_w: number;
+  delta_speed_col: number;
+  start_part_id: number;
+}): Promise<{ parts: PartConfigForm[] }> {
+  return postJson<{ parts: PartConfigForm[] }>("/api/config/doe-grid", params);
+}
+
+export function editLayerVectors(payload: LayerEditPayload): Promise<LayerEditResponse> {
+  return postJson<LayerEditResponse>("/api/project/layer/edit", payload);
+}
+
+export function fetchProjectRules(projectDir: string): Promise<RulesResponse> {
+  return reqJson<RulesResponse>(`/api/project/rules?project_dir=${encodeURIComponent(projectDir)}`);
+}
+
+export function applyProjectRule(payload: {
+  project_dir: string;
+  action: "add_roi" | "add_template" | "clear";
+  roi_rule?: unknown;
+  template_rule?: unknown;
+}): Promise<RulesResponse> {
+  return postJson<RulesResponse>("/api/project/rules/apply", payload);
+}
+
+export function evaluateProjectMetrics(projectDir: string): Promise<{ metrics: SchemeMetrics }> {
+  return postJson<{ metrics: SchemeMetrics }>("/api/metrics/evaluate", { project_dir: projectDir });
+}
+
+export function startBenchmarkJob(payload: {
+  output_dir?: string;
+  csv_path?: string | null;
+  schemes?: string[];
+}): Promise<{ job_id: string }> {
+  return postJson<{ job_id: string }>("/api/benchmark/start", payload);
 }

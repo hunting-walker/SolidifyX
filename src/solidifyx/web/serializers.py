@@ -259,12 +259,17 @@ def open_project_summary(project_dir: str) -> Dict[str, Any]:
     }
 
 
-def _read_single_layer_vectors(project_dir: str, part_id: int, layer_num: int) -> Tuple[List[ScanVector], str]:
+def _read_single_layer_vectors(
+    project_dir: str,
+    part_id: int,
+    layer_num: int,
+    include_disabled: bool = False,
+) -> Tuple[List[ScanVector], str]:
     """优先读取 `_vectors.csv` 保留完整分区与拓扑标签；缺失时无损回退读取 `.txt`。"""
     laser1_dir = os.path.join(project_dir, "laser1")
     csv_path = os.path.join(laser1_dir, "EditableVectors", f"part_{part_id}_layer_{layer_num}_vectors.csv")
     if os.path.isfile(csv_path):
-        return load_edited_vectors_csv(csv_path, keep_disabled=False), "csv"
+        return load_edited_vectors_csv(csv_path, keep_disabled=include_disabled), "csv"
     txt_path = os.path.join(laser1_dir, f"laser_1_part_{part_id}_layer_{layer_num}.txt")
     if not os.path.isfile(txt_path):
         return [], "missing"
@@ -275,6 +280,7 @@ def load_compact_layers(
     project_dir: str,
     part_ids: Sequence[int],
     layers: Sequence[int],
+    include_disabled: bool = False,
 ) -> Dict[str, Any]:
     """读取并序列化零抽稀紧凑分层轨迹包（TypedArray 友好，保留完整几何与工艺参数）。"""
     summary = open_project_summary(project_dir)
@@ -286,6 +292,7 @@ def load_compact_layers(
     zone_counts: Dict[str, int] = {z: 0 for z in CODE_TO_ZONE}
     total_lines = 0
     total_spots = 0
+    total_disabled = 0
     total_jump_mm = 0.0
     p_min, p_max = float("inf"), float("-inf")
     spd_min, spd_max = float("inf"), float("-inf")
@@ -296,13 +303,16 @@ def load_compact_layers(
         cx = float(pmeta.get("cx_mm", 0.0))
         cy = float(pmeta.get("cy_mm", 0.0))
         for lyr in layers:
-            vecs, source = _read_single_layer_vectors(summary["project_dir"], pid, lyr)
+            vecs, source = _read_single_layer_vectors(
+                summary["project_dir"], pid, lyr, include_disabled=include_disabled
+            )
             if not vecs:
                 continue
             z_mm = float(layer_z_map.get(str(lyr), round(lyr * 0.030, 4)))
             coords: List[float] = []
             params: List[float] = []
             meta: List[int] = []
+            flags: List[int] = []
 
             for v in vecs:
                 x1, y1, x2, y2 = v.effective_endpoints()
@@ -322,6 +332,12 @@ def load_compact_layers(
                     int(v.island_id),
                     int(v.round_id),
                 ])
+                flags.append((1 if v.enabled else 0) | (2 if v.reverse_dir else 0))
+
+                if not v.enabled:
+                    total_disabled += 1
+                    continue
+
                 zone_counts[CODE_TO_ZONE[z_code]] += 1
                 p_min = min(p_min, v.power_w)
                 p_max = max(p_max, v.power_w)
@@ -334,7 +350,7 @@ def load_compact_layers(
                     spd_min = min(spd_min, v.speed_or_dwell)
                     spd_max = max(spd_max, v.speed_or_dwell)
 
-            total_jump_mm += compute_total_jump_distance_mm(vecs)
+            total_jump_mm += compute_total_jump_distance_mm([v for v in vecs if v.enabled])
             slices.append({
                 "part_id": pid,
                 "layer_num": lyr,
@@ -346,6 +362,7 @@ def load_compact_layers(
                 "coords": coords,
                 "params": params,
                 "meta": meta,
+                "flags": flags,
             })
 
     return {
@@ -356,6 +373,7 @@ def load_compact_layers(
             "total_vectors": total_lines + total_spots,
             "line_vectors": total_lines,
             "spot_vectors": total_spots,
+            "disabled_vectors": total_disabled,
             "total_jump_mm": round(total_jump_mm, 3),
             "zone_counts": zone_counts,
             "power_range": [0.0 if not math.isfinite(p_min) else round(p_min, 3), 0.0 if not math.isfinite(p_max) else round(p_max, 3)],

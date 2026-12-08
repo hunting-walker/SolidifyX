@@ -151,13 +151,15 @@ button.btn.primary:hover:not(:disabled) {
 }
 
 .main-area {
-  display: grid;
-  grid-template-columns: 332px 1fr;
+  display: flex;
+  flex-direction: row;
   min-height: 0;
   overflow: hidden;
 }
 
 .sidebar {
+  width: 332px;
+  flex-shrink: 0;
   background: var(--bg-panel);
   border-right: 1px solid var(--border);
   overflow-y: auto;
@@ -274,6 +276,7 @@ input[type="range"] {
 }
 
 .viewport-wrap {
+  flex: 1;
   position: relative;
   background: #080c13;
   min-width: 0;
@@ -424,4 +427,153 @@ input[type="range"] {
 .fs-entry:hover {
   background: var(--bg-hover);
   border-color: var(--border-bright);
+}
+
+/* Stage 2 Configurator, Right Workbench Drawer & ROI Marquee */
+.config-panel {
+  width: 448px;
+  flex-shrink: 0;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.config-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.config-footer {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: #0f1623;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.part-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.details-group {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-input);
+  padding: 6px 8px;
+}
+
+.details-group summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: #cbd5e1;
+  user-select: none;
+}
+
+.details-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.right-drawer {
+  width: 372px;
+  flex-shrink: 0;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.right-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.viewport-top-pill {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+  z-index: 5;
+}
+
+.roi-marquee {
+  position: absolute;
+  border: 1.5px dashed #22d3ee;
+  background: rgba(34, 211, 238, 0.14);
+  pointer-events: none;
+  z-index: 8;
+}
+
+.metrics-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.metric-box {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 8px;
+}
+
+.metric-val {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 700;
+  color: #f8fafc;
+  margin-top: 2px;
+}
+
+.bench-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+
+.bench-table th,
+.bench-table td {
+  border: 1px solid var(--border);
+  padding: 4px 5px;
+  text-align: left;
+}
+
+.bench-table th {
+  background: var(--bg-input);
+  color: var(--text-muted);
 }

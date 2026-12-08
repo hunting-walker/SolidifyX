@@ -8,8 +8,9 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, Generator, List, Optional
+from typing import Any, Dict, Generator, List, Optional, Sequence, Tuple
 
+from ..benchmark_runner import run_ablation_benchmark
 from ..pipeline import compile_project_from_csv
 
 
@@ -154,6 +155,62 @@ class BuildJobManager:
             })
         except Exception as exc:
             job.log("ERROR", f"编译异常中止: {exc}")
+            job.push({"event": "error", "message": str(exc)})
+        finally:
+            job.finish()
+
+    def start_benchmark(
+        self,
+        output_dir: str,
+        csv_path: Optional[str] = None,
+        schemes: Optional[Sequence[str]] = None,
+    ) -> BuildJob:
+        """启动四方案消融对比评测后台任务（通过同一 SSE 通道推送进度与对比结果）。"""
+        job_id = uuid.uuid4().hex[:12]
+        job = BuildJob(
+            job_id=job_id,
+            csv_path=csv_path or "",
+            output_root=output_dir,
+            project_name="Benchmark",
+            allow_collision=True,
+            force_export_all_vectors=False,
+        )
+        with self._lock:
+            self._jobs[job_id] = job
+
+        target_schemes = tuple(schemes) if schemes else ("Baseline", "Scheme_A", "Scheme_B", "Scheme_B_HullCore")
+        src_desc = csv_path if csv_path else "内置标准三构型数据集"
+        job.log("INFO", f"已启动四方案消融对比评测: 数据源={src_desc}, 方案={list(target_schemes)}")
+        thread = threading.Thread(target=self._benchmark_worker, args=(job, target_schemes), daemon=True)
+        thread.start()
+        return job
+
+    def _benchmark_worker(self, job: BuildJob, schemes: Tuple[str, ...]) -> None:
+        try:
+            res = run_ablation_benchmark(
+                output_dir=job.output_root,
+                csv_path=job.csv_path or None,
+                schemes=schemes,
+            )
+            for rec in res.get("records", []):
+                job.log(
+                    "INFO" if rec.get("audit_passed") else "ERROR",
+                    f"[{rec.get('archetype')} / {rec.get('scheme')}] "
+                    f"轨迹={rec.get('total_vectors')} 空跳={float(rec.get('total_jump_mm', 0.0)):.1f}mm "
+                    f"碎线率={float(rec.get('sub_threshold_short_ratio_pct', 0.0)):.2f}% "
+                    f"能量CV={float(rec.get('energy_cv_pct', 0.0)):.2f}% "
+                    f"审计={'PASS' if rec.get('audit_passed') else 'FAIL'}",
+                )
+            job.push({
+                "event": "benchmark_done",
+                "output_dir": res["output_dir"],
+                "records": res["records"],
+                "summary_csv": res["summary_csv"],
+                "report_json": res["report_json"],
+                "chart_path": res["chart_path"],
+            })
+        except Exception as exc:
+            job.log("ERROR", f"消融评测异常中止: {exc}")
             job.push({"event": "error", "message": str(exc)})
         finally:
             job.finish()

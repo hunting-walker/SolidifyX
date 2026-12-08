@@ -2,8 +2,11 @@ import React, { useEffect, useState } from "react";
 import { fetchFsList } from "../api";
 import type { FsEntry, FsListResponse } from "../types";
 
+export type FsPickerMode = "csv" | "project" | "cli" | "csv_save";
+
 interface FsPickerModalProps {
-  mode: "csv" | "project";
+  mode: FsPickerMode;
+  title?: string;
   initialPath?: string;
   onSelect: (path: string) => void;
   onClose: () => void;
@@ -11,12 +14,18 @@ interface FsPickerModalProps {
 
 export const FsPickerModal: React.FC<FsPickerModalProps> = ({
   mode,
+  title,
   initialPath,
   onSelect,
   onClose,
 }) => {
   const [data, setData] = useState<FsListResponse | null>(null);
   const [pathInput, setPathInput] = useState(initialPath || "");
+  const [saveFileName, setSaveFileName] = useState(() => {
+    if (mode !== "csv_save" || !initialPath) return "custom_config.csv";
+    const base = initialPath.replace(/^.*[\\/]/, "");
+    return base.toLowerCase().endsWith(".csv") ? base : "custom_config.csv";
+  });
   const [error, setError] = useState("");
 
   const browse = async (target?: string) => {
@@ -41,10 +50,30 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
         return;
       }
       void browse(entry.path);
-    } else if (mode === "csv" && entry.ext === ".csv") {
+    } else if ((mode === "csv" || mode === "csv_save") && entry.ext === ".csv") {
+      onSelect(entry.path);
+    } else if (mode === "cli" && entry.ext === ".cli") {
       onSelect(entry.path);
     }
   };
+
+  const handleSaveHere = () => {
+    if (!data) return;
+    let fname = saveFileName.trim() || "custom_config.csv";
+    if (!fname.toLowerCase().endsWith(".csv")) fname += ".csv";
+    const sep = data.current_path.includes("\\") ? "\\" : "/";
+    const baseDir = data.current_path.endsWith(sep) ? data.current_path.slice(0, -1) : data.current_path;
+    onSelect(`${baseDir}${sep}${fname}`);
+  };
+
+  const defaultTitle =
+    mode === "csv"
+      ? "选择 SolidifyX 配置 CSV 文件"
+      : mode === "csv_save"
+        ? "选择配置 CSV 保存位置"
+        : mode === "cli"
+          ? "选择 Magics 切片 .cli 文件"
+          : "选择已编译 SolidifyX 工程目录";
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -58,9 +87,7 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
             borderBottom: "1px solid var(--border)",
           }}
         >
-          <strong>
-            {mode === "csv" ? "选择 SolidifyX 配置 CSV 文件" : "选择已编译 SolidifyX 工程目录"}
-          </strong>
+          <strong>{title || defaultTitle}</strong>
           <button className="btn" onClick={onClose}>
             关闭
           </button>
@@ -108,7 +135,9 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
         <div className="modal-body">
           {data?.entries.map((item) => {
             const clickable =
-              item.kind === "dir" || (mode === "csv" && item.ext === ".csv");
+              item.kind === "dir" ||
+              ((mode === "csv" || mode === "csv_save") && item.ext === ".csv") ||
+              (mode === "cli" && item.ext === ".cli");
             return (
               <div
                 key={item.path}
@@ -136,6 +165,21 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
             </div>
           )}
         </div>
+
+        {mode === "csv_save" && (
+          <div style={{ padding: "8px 14px", borderTop: "1px solid var(--border)", display: "flex", gap: 8, alignItems: "center" }}>
+            <span style={{ fontSize: 12, color: "var(--text-muted)", whiteSpace: "nowrap" }}>文件名:</span>
+            <input
+              type="text"
+              value={saveFileName}
+              onChange={(e) => setSaveFileName(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && handleSaveHere()}
+            />
+            <button className="btn primary" style={{ whiteSpace: "nowrap" }} onClick={handleSaveHere}>
+              保存至此目录
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

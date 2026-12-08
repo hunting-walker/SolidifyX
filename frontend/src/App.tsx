@@ -7,15 +7,20 @@ import {
   openProjectDir,
   startBuildJob,
 } from "./api";
+import { ConfigEditorPanel } from "./components/ConfigEditorPanel";
 import { FsPickerModal } from "./components/FsPickerModal";
-import { ThreeViewport, type ViewportHandle } from "./components/ThreeViewport";
+import { RightWorkbenchDrawer, type RightDrawerTab } from "./components/RightWorkbenchDrawer";
+import { ThreeViewport, vectorKeyOf, type ViewportHandle } from "./components/ThreeViewport";
 import type {
   CameraPreset,
   ColorMode,
   LayerQueryResponse,
   LayoutPreviewResponse,
   LogEntry,
+  PickedVectorInfo,
   ProjectOpenResponse,
+  RoiBoxLocal,
+  SchemeMetrics,
   StackMode,
   ViewMode,
   ZoneKey,
@@ -72,6 +77,18 @@ export const App: React.FC = () => {
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [logFilter, setLogFilter] = useState<"ALL" | "WARN" | "ERROR">("ALL");
   const [logs, setLogs] = useState<LogEntry[]>([]);
+
+  // Stage 2 交互配置、选区编辑、跨层规则与五维评测状态
+  const [configOpen, setConfigOpen] = useState(false);
+  const [rightOpen, setRightOpen] = useState(false);
+  const [rightTab, setRightTab] = useState<RightDrawerTab>("edit");
+  const [selectedVectors, setSelectedVectors] = useState<PickedVectorInfo[]>([]);
+  const [roiBox, setRoiBox] = useState<RoiBoxLocal | null>(null);
+  const [roiToolActive, setRoiToolActive] = useState(false);
+  const [includeDisabled, setIncludeDisabled] = useState(false);
+  const [layerReloadSeq, setLayerReloadSeq] = useState(0);
+  const [benchmarkRecords, setBenchmarkRecords] = useState<SchemeMetrics[]>([]);
+  const [benchmarkRunning, setBenchmarkRunning] = useState(false);
 
   const pushLog = (level: "INFO" | "WARN" | "ERROR", message: string, ts?: string) => {
     const stamp = ts || new Date().toTimeString().slice(0, 8);
@@ -131,10 +148,10 @@ export const App: React.FC = () => {
 
     const queryParams =
       stackMode === "cutaway3d"
-        ? { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, layerStart: 1, layerEnd: lyr }
+        ? { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, layerStart: 1, layerEnd: lyr, includeDisabled }
         : stackMode === "range"
-          ? { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, layerStart: rangeStart, layerEnd: rangeEnd }
-          : { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, includePrev: ghostPrev };
+          ? { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, layerStart: rangeStart, layerEnd: rangeEnd, includeDisabled }
+          : { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, includePrev: ghostPrev, includeDisabled };
 
     void fetchLayerData(queryParams)
       .then((res) => {
@@ -147,7 +164,7 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [project, displayMode, stackMode, partFilter, activeLayer, rangeStart, rangeEnd, ghostPrev]);
+  }, [project, displayMode, stackMode, partFilter, activeLayer, rangeStart, rangeEnd, ghostPrev, includeDisabled, layerReloadSeq]);
 
   // 键盘左右键快速切换层号
   useEffect(() => {
@@ -203,44 +220,55 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleStartBuild = async () => {
+  const attachJobStream = (jobId: string, kind: "build" | "benchmark") => {
+    const es = new EventSource(`/api/build/stream/${jobId}`);
+    es.onmessage = (msg) => {
+      const evt = JSON.parse(msg.data) as Record<string, unknown>;
+      if (evt.event === "log") {
+        pushLog(evt.level as "INFO" | "WARN" | "ERROR", String(evt.message), String(evt.ts || ""));
+      } else if (evt.event === "layer") {
+        setBuildProgress({
+          done: Number(evt.done_layers || 0),
+          total: Number(evt.total_layers || 1),
+        });
+      } else if (evt.event === "done") {
+        es.close();
+        setBuilding(false);
+        if (!evt.aborted && typeof evt.project_dir === "string") {
+          void loadOpenedProject(evt.project_dir);
+        }
+      } else if (evt.event === "benchmark_done") {
+        es.close();
+        setBenchmarkRunning(false);
+        setBenchmarkRecords((evt.records as SchemeMetrics[]) || []);
+        setRightOpen(true);
+        setRightTab("eval");
+      } else if (evt.event === "error") {
+        es.close();
+        if (kind === "build") setBuilding(false);
+        else setBenchmarkRunning(false);
+      }
+    };
+    es.onerror = () => {
+      es.close();
+      if (kind === "build") setBuilding(false);
+      else setBenchmarkRunning(false);
+    };
+  };
+
+  const handleStartBuild = async (overrideCsv?: string) => {
     setBuilding(true);
     setBuildProgress(null);
     setDrawerOpen(true);
     try {
       const { job_id } = await startBuildJob({
-        csv_path: csvPath,
+        csv_path: overrideCsv || csvPath,
         output_root: outputRoot || "output",
         project_name: projectName.trim() || undefined,
         allow_collision: allowCollision,
         force_export_all_vectors: exportAllSemantics,
       });
-
-      const es = new EventSource(`/api/build/stream/${job_id}`);
-      es.onmessage = (msg) => {
-        const evt = JSON.parse(msg.data) as Record<string, unknown>;
-        if (evt.event === "log") {
-          pushLog(evt.level as "INFO" | "WARN" | "ERROR", String(evt.message), String(evt.ts || ""));
-        } else if (evt.event === "layer") {
-          setBuildProgress({
-            done: Number(evt.done_layers || 0),
-            total: Number(evt.total_layers || 1),
-          });
-        } else if (evt.event === "done") {
-          es.close();
-          setBuilding(false);
-          if (!evt.aborted && typeof evt.project_dir === "string") {
-            void loadOpenedProject(evt.project_dir);
-          }
-        } else if (evt.event === "error") {
-          es.close();
-          setBuilding(false);
-        }
-      };
-      es.onerror = () => {
-        es.close();
-        setBuilding(false);
-      };
+      attachJobStream(job_id, "build");
     } catch (e) {
       setBuilding(false);
       pushLog("ERROR", `启动编译失败: ${e instanceof Error ? e.message : String(e)}`);
@@ -302,11 +330,38 @@ export const App: React.FC = () => {
               {lbl}
             </button>
           ))}
+          <button
+            className={`btn ${rightOpen ? "primary" : ""}`}
+            onClick={() => setRightOpen((v) => !v)}
+          >
+            精调与评估{selectedVectors.length > 0 ? ` (${selectedVectors.length})` : ""}
+          </button>
         </div>
       </header>
 
       <div className="main-area">
-        <aside className="sidebar">
+        {configOpen ? (
+          <ConfigEditorPanel
+            initialCsvPath={csvPath}
+            onClose={() => setConfigOpen(false)}
+            onLog={pushLog}
+            onConfigSaved={(res) => {
+              setCsvPath(res.csv_path);
+              if (res.layout_preview) {
+                setLayoutPreview(res.layout_preview);
+                setDisplayMode("layout");
+                setViewMode("2d");
+                setTimeout(() => viewportRef.current?.applyCameraPreset("top"), 60);
+              }
+            }}
+            onCompileSaved={(savedCsv) => {
+              setCsvPath(savedCsv);
+              setConfigOpen(false);
+              void handleStartBuild(savedCsv);
+            }}
+          />
+        ) : (
+          <aside className="sidebar">
           <div className="card">
             <div className="card-title">
               <span>工程构建与打开</span>
@@ -378,11 +433,29 @@ export const App: React.FC = () => {
               <button className="btn primary" disabled={building} onClick={() => void handleStartBuild()}>
                 {building ? "编译中..." : "编译并审计"}
               </button>
+              <button
+                className="btn"
+                onClick={() => {
+                  setConfigOpen(true);
+                  setDisplayMode("layout");
+                }}
+              >
+                可视化配置 CSV
+              </button>
               <button className="btn" onClick={() => setPickerMode("project")}>
                 打开已有工程
               </button>
               <button className="btn" onClick={() => void handleExportTemplate()}>
                 导出模板 CSV
+              </button>
+              <button
+                className="btn"
+                onClick={() => {
+                  setRightOpen(true);
+                  setRightTab("eval");
+                }}
+              >
+                五维指标 / 消融
               </button>
             </div>
           </div>
@@ -617,7 +690,8 @@ export const App: React.FC = () => {
               </label>
             </div>
           </div>
-        </aside>
+          </aside>
+        )}
 
         <ThreeViewport
           ref={viewportRef}
@@ -638,8 +712,77 @@ export const App: React.FC = () => {
           layerData={layerData}
           layoutPreview={layoutPreview}
           displayMode={displayMode}
-          onPickVector={() => undefined}
+          selectedVecKeys={selectedVectors.map(vectorKeyOf)}
+          roiToolActive={roiToolActive}
+          activeRoi={roiBox}
+          onSelectionChange={(sel) => {
+            setSelectedVectors(sel);
+            if (sel.length >= 2) {
+              setRightOpen(true);
+              setRightTab("edit");
+            }
+          }}
+          onRoiSelected={(roi, matched) => {
+            setRoiBox(roi);
+            setSelectedVectors(matched);
+            setRightOpen(true);
+            setRightTab(matched.length > 0 ? "edit" : "rules");
+            pushLog(
+              "INFO",
+              `2D ROI 框选 Part ${roi.part_id} [${roi.xmin_mm}, ${roi.xmax_mm}]×[${roi.ymin_mm}, ${roi.ymax_mm}]：命中 ${matched.length} 条轨迹`
+            );
+          }}
+          onRoiToolChange={(act) => {
+            setRoiToolActive(act);
+            if (act) {
+              setDisplayMode("toolpath");
+              setViewMode("2d");
+            }
+          }}
         />
+
+        {rightOpen && (
+          <RightWorkbenchDrawer
+            project={project}
+            activeLayer={activeLayer}
+            partFilter={partFilter}
+            layerData={layerData}
+            selectedVectors={selectedVectors}
+            roiBox={roiBox}
+            roiToolActive={roiToolActive}
+            includeDisabled={includeDisabled}
+            csvPath={csvPath}
+            activeTab={rightTab}
+            benchmarkRecords={benchmarkRecords}
+            benchmarkRunning={benchmarkRunning}
+            onTabChange={setRightTab}
+            onClose={() => setRightOpen(false)}
+            onToggleIncludeDisabled={setIncludeDisabled}
+            onQuickSelectVectors={setSelectedVectors}
+            onToggleRoiTool={() => {
+              const next = !roiToolActive;
+              setRoiToolActive(next);
+              if (next) {
+                setDisplayMode("toolpath");
+                setViewMode("2d");
+              }
+            }}
+            onRoiBoxChange={setRoiBox}
+            onProjectMutated={(newAudit, msg) => {
+              if (newAudit) {
+                setProject((prev) => (prev ? { ...prev, audit_report: newAudit } : prev));
+              }
+              setLayerReloadSeq((s) => s + 1);
+              pushLog(newAudit && !newAudit.passed ? "ERROR" : "INFO", msg);
+            }}
+            onBenchmarkStarted={(jobId) => {
+              setBenchmarkRunning(true);
+              setDrawerOpen(true);
+              attachJobStream(jobId, "benchmark");
+            }}
+            onLog={pushLog}
+          />
+        )}
       </div>
 
       <section className="drawer">

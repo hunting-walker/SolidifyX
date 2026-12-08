@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from ..csv_presets import PROCESS_PRESETS, write_template_csv
 from ..version_info import get_app_title, get_display_version, get_resource_root
 from .jobs import BuildJobManager, iter_sse_events
+from .routes_stage2 import build_stage2_router
 from .serializers import (
     list_local_fs,
     load_compact_layers,
@@ -168,6 +169,7 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
         layer_start: Optional[int] = Query(default=None, ge=1),
         layer_end: Optional[int] = Query(default=None, ge=1),
         include_prev: bool = Query(default=False),
+        include_disabled: bool = Query(default=False),
     ) -> Dict[str, Any]:
         try:
             summary = open_project_summary(project_dir)
@@ -185,11 +187,18 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
                 if include_prev and layer_num > 1:
                     target_layers = [layer_num - 1, layer_num]
 
-            return load_compact_layers(summary["project_dir"], target_parts, target_layers)
+            return load_compact_layers(
+                summary["project_dir"],
+                target_parts,
+                target_layers,
+                include_disabled=include_disabled,
+            )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    app.include_router(build_stage2_router(job_mgr))
 
     dist_dir = _resolve_frontend_dist()
     if dist_dir is not None:

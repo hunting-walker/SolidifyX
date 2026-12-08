@@ -115,6 +115,7 @@ export interface LayerSliceCompact {
   coords: number[];
   params: number[];
   meta: number[];
+  flags?: number[];
 }
 
 export interface LayerQueryResponse {
@@ -125,6 +126,7 @@ export interface LayerQueryResponse {
     total_vectors: number;
     line_vectors: number;
     spot_vectors: number;
+    disabled_vectors?: number;
     total_jump_mm: number;
     zone_counts: Record<ZoneKey, number>;
     power_range: [number, number];
@@ -148,6 +150,8 @@ export interface PickedVectorInfo {
   exec_order: number;
   zone: ZoneKey;
   is_spot: boolean;
+  enabled?: boolean;
+  reverse_dir?: boolean;
   island_id: number;
   round_id: number;
   x1: number;
@@ -163,6 +167,271 @@ export interface PickedVectorInfo {
   speed_or_dwell: number;
   before_wait_s: number;
   after_wait_s: number;
+}
+
+export interface PresetOption {
+  key: string;
+  label: string;
+}
+
+export interface CliInspectResponse {
+  file_path: string;
+  is_binary: boolean;
+  units_mm: number;
+  layer_count: number;
+  z_min_mm: number;
+  z_max_mm: number;
+  inferred_thickness_um: number;
+  xy_bounds_mm: [number, number, number, number];
+  size_x_mm: number;
+  size_y_mm: number;
+  closed_entity_ids: number[];
+  has_open_polylines: boolean;
+  has_hatches: boolean;
+  is_floating_z: boolean;
+  suggested_support_cli: string;
+}
+
+export interface GlobalConfigForm {
+  base_plate_x_mm: number;
+  base_plate_y_mm: number;
+  layer_thickness_um: number[];
+  wait_before_layer_s: number[];
+  wait_after_layer_s: number[];
+  time_decimal_places: number;
+  empty_layer_policy: "placeholder" | "error";
+  visualize_max_dpi: number;
+}
+
+export interface PartConfigForm {
+  part_id: number;
+  laser_no: number;
+  geometry_source: "cli" | "rect";
+  cli_file_path: string;
+  support_cli_file_path: string;
+  support_entity_ids: number[];
+  coordinate_mode: "keep_magics" | "override";
+  cx_mm: number;
+  cy_mm: number;
+  layer_start: number;
+  layer_end: number;
+  sample_size_x_mm: number;
+  sample_size_y_mm: number;
+  melt_strategy: number;
+  line_interlace_mode: "sequential" | "halving";
+  pure_scan_mode: "adaptive" | "full_spot" | "full_line";
+  power_hatch_w: number;
+  scan_speed_hatch_mm_s: number;
+  line_offset_hatch_mm: number;
+  line_order_hatch: number;
+  rotate_angle_deg: number;
+  switch_interlayer_rotate: number;
+  interlayer_rotate_step_deg: number;
+  interlayer_offset_x_mm: number;
+  interlayer_offset_y_mm: number;
+  spot_dwell_time_s: number[];
+  spot_offset_x_mm: number;
+  spot_offset_y_mm: number;
+  spot_order_x: number;
+  spot_order_y: number;
+  wait_before_melt_s: number;
+  wait_after_melt_s: number;
+  wait_after_round_s: number;
+  switch_contour: number;
+  power_contour_w: number;
+  scan_speed_contour_mm_s: number;
+  contour_offset_mm: number;
+  beam_compensation_mm: number;
+  contour_loops: number;
+  contour_spacing_mm: number;
+  contour_hatch_overlap_mm: number;
+  contour_seam_shift: number;
+  contour_order: "before_hatch" | "after_hatch";
+  switch_support: number;
+  power_support_w: number;
+  scan_speed_support_mm_s: number;
+  support_mesh_number_x: number;
+  support_mesh_number_y: number;
+  switch_adaptive_zoning: number;
+  downskin_layers: number;
+  upskin_layers: number;
+  overhang_angle_threshold_deg: number;
+  min_skin_width_mm: number;
+  thinwall_threshold_mm: number;
+  zone_overlap_mm: number;
+  downskin_power_w: number;
+  downskin_speed_mm_s: number;
+  downskin_strategy: number;
+  downskin_dwell_s: number;
+  upskin_power_w: number;
+  upskin_speed_mm_s: number;
+  upskin_strategy: number;
+  upskin_dwell_s: number;
+  thinwall_power_w: number;
+  thinwall_speed_mm_s: number;
+  thinwall_strategy: "medial" | "spot";
+  thinwall_dwell_s: number;
+  core_combine_layers: number;
+  switch_island_partition: number;
+  island_size_mm: number;
+  island_min_area_ratio: number;
+  switch_monotone_decomp: number;
+  switch_tsp_sort: number;
+  switch_upwind_sort: number;
+  gas_flow_angle_deg: number;
+  jump_speed_estimate_mm_s: number;
+  switch_short_vec_control: number;
+  short_vec_min_len_mm: number;
+  min_spot_dwell_s: number;
+  short_vec_crit_len_mm: number;
+  short_vec_min_power_ratio: number;
+  thermal_relax_time_s: number;
+  export_editable_vectors: string;
+  override_rules_path: string;
+  switch_create_animation: number;
+  scan_offset_visualize_mm: number;
+  spot_per_frame_visualize: number;
+  switch_create_local_view: number;
+  switch_create_contour_view: number;
+  switch_create_support_view: number;
+  switch_create_3d_html: number;
+  switch_create_zone_view: number;
+  switch_create_jump_view: number;
+  switch_create_vector_id_view: number;
+}
+
+export interface CsvConfigPayload {
+  csv_path: string;
+  global_config: GlobalConfigForm;
+  parts: PartConfigForm[];
+}
+
+export interface CsvSaveResponse extends CsvConfigPayload {
+  layout_preview: LayoutPreviewResponse | null;
+  layout_error: string;
+}
+
+export interface RoiBoxLocal {
+  part_id: number;
+  layer_num: number;
+  xmin_mm: number;
+  xmax_mm: number;
+  ymin_mm: number;
+  ymax_mm: number;
+}
+
+export type EditMode = "keep" | "set" | "scale" | "ramp";
+
+export interface LayerEditPayload {
+  project_dir: string;
+  part_id: number;
+  layer_num: number;
+  vec_ids: number[];
+  power_mode: EditMode;
+  power_val: number;
+  power_end_val: number;
+  speed_mode: EditMode;
+  speed_val: number;
+  speed_end_val: number;
+  before_wait_s: number | null;
+  after_wait_s: number | null;
+  reverse_dir: boolean;
+  enabled: boolean | null;
+}
+
+export interface LayerEditResponse {
+  edited_count: number;
+  csv_path: string;
+  audit_report: AuditReport;
+}
+
+export interface RoiOverrideRulePayload {
+  part_id: number;
+  layer_start: number;
+  layer_end: number;
+  xmin_mm: number;
+  xmax_mm: number;
+  ymin_mm: number;
+  ymax_mm: number;
+  zones: ZoneKey[];
+  match_mode: "midpoint" | "any_endpoint" | "intersects_box";
+  layer_parity: "all" | "odd" | "even";
+  vector_kind: "all" | "line" | "spot";
+  power_w: number | null;
+  speed_or_dwell: number | null;
+  power_scale: number | null;
+  speed_scale: number | null;
+  before_wait_s: number | null;
+  after_wait_s: number | null;
+  reverse_dir: boolean;
+  enabled: boolean | null;
+  note: string;
+}
+
+export interface LayerTemplateRulePayload {
+  part_id: number;
+  source_layer: number;
+  target_layer_start: number;
+  target_layer_end: number;
+  match_by: "vec_id" | "zone" | "bbox";
+  match_vec_ids: number[];
+  match_zone: ZoneKey | null;
+  bbox_mm: [number, number, number, number] | null;
+  layer_parity: "all" | "odd" | "even";
+  vector_kind: "all" | "line" | "spot";
+  power_w: number | null;
+  speed_or_dwell: number | null;
+  power_scale: number | null;
+  speed_scale: number | null;
+  before_wait_s: number | null;
+  after_wait_s: number | null;
+  reverse_dir: boolean;
+  enabled: boolean | null;
+  note: string;
+}
+
+export interface OverrideRuleSetPayload {
+  schema_version: string;
+  roi_rules: RoiOverrideRulePayload[];
+  template_rules: LayerTemplateRulePayload[];
+}
+
+export interface RulesResponse {
+  rules_path: string;
+  exists?: boolean;
+  ruleset: OverrideRuleSetPayload;
+  total_hits?: number;
+  updated_files?: string[];
+  warnings?: string[];
+  audit_report?: AuditReport;
+}
+
+export interface SchemeMetrics {
+  archetype: string;
+  scheme: string;
+  part_count: number;
+  total_layers: number;
+  total_vectors: number;
+  line_vectors: number;
+  spot_vectors: number;
+  total_scan_len_mm: number;
+  total_jump_mm: number;
+  jump_ratio_pct: number;
+  estimated_process_time_s: number;
+  contour_vectors: number;
+  downskin_vectors: number;
+  thinwall_vectors: number;
+  core_layer_compression_ratio: number;
+  sub_threshold_short_count: number;
+  sub_threshold_short_ratio_pct: number;
+  energy_cv_pct: number;
+  thermal_wait_comp_count: number;
+  short_turn_risk_count: number;
+  audit_passed: boolean;
+  audit_error_count: number;
+  wall_time_s: number;
+  peak_memory_mb: number;
+  layer_sec_avg: number;
 }
 
 export const ZONE_META: Record<ZoneKey, { label: string; color: string }> = {

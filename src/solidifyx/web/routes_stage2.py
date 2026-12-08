@@ -1,0 +1,216 @@
+"""SolidifyX v2.0 Stage 2 APIRouter：CSV 双向配置、CLI 预检、DoE、逐向量/ROI 精调与五维评测。"""
+
+from __future__ import annotations
+
+import os
+from typing import Any, Dict, List, Literal, Optional
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
+
+from ..override_rules import EditMode
+from .config_service import (
+    apply_preset_payload,
+    generate_doe_grid_payload,
+    get_default_config_payload,
+    inspect_cli_payload,
+    load_csv_config_payload,
+    save_csv_config_payload,
+)
+from .edit_service import (
+    apply_project_rule_payload,
+    batch_edit_layer_vectors,
+    evaluate_project_metrics_payload,
+    get_project_rules_payload,
+)
+from .jobs import BuildJobManager
+
+
+class CliInspectReq(BaseModel):
+    cli_path: str
+
+
+class CsvPathOnlyReq(BaseModel):
+    csv_path: str
+
+
+class SaveCsvConfigReq(BaseModel):
+    csv_path: str
+    global_config: Dict[str, Any]
+    parts: List[Dict[str, Any]]
+
+
+class ApplyPresetReq(BaseModel):
+    part: Dict[str, Any]
+    preset_key: str
+
+
+class DoeGridReq(BaseModel):
+    part: Dict[str, Any]
+    rows: int = 2
+    cols: int = 2
+    gap_x_mm: float = 5.0
+    gap_y_mm: float = 5.0
+    delta_power_row_w: float = 10.0
+    delta_speed_col: float = 100.0
+    start_part_id: int = 1
+
+
+class LayerBatchEditReq(BaseModel):
+    project_dir: str
+    part_id: int
+    layer_num: int
+    vec_ids: List[int]
+    power_mode: EditMode = "keep"
+    power_val: float = 0.0
+    power_end_val: float = 0.0
+    speed_mode: EditMode = "keep"
+    speed_val: float = 0.0
+    speed_end_val: float = 0.0
+    before_wait_s: Optional[float] = None
+    after_wait_s: Optional[float] = None
+    reverse_dir: bool = False
+    enabled: Optional[bool] = None
+
+
+class RulesApplyReq(BaseModel):
+    project_dir: str
+    action: Literal["add_roi", "add_template", "clear"]
+    roi_rule: Optional[Dict[str, Any]] = None
+    template_rule: Optional[Dict[str, Any]] = None
+
+
+class ProjectEvalReq(BaseModel):
+    project_dir: str
+
+
+class BenchmarkStartReq(BaseModel):
+    output_dir: str = "output/benchmark_web"
+    csv_path: Optional[str] = None
+    schemes: Optional[List[str]] = None
+
+
+def build_stage2_router(job_mgr: BuildJobManager) -> APIRouter:
+    """构建并挂载 Stage 2 交互配置、轨迹精调与五维评测全部路由。"""
+    router = APIRouter()
+
+    @router.post("/api/cli/inspect")
+    def api_cli_inspect(req: CliInspectReq) -> Dict[str, Any]:
+        try:
+            return inspect_cli_payload(req.cli_path)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/api/config/default")
+    def api_config_default() -> Dict[str, Any]:
+        return get_default_config_payload()
+
+    @router.post("/api/config/load")
+    def api_config_load(req: CsvPathOnlyReq) -> Dict[str, Any]:
+        try:
+            return load_csv_config_payload(req.csv_path)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/config/save")
+    def api_config_save(req: SaveCsvConfigReq) -> Dict[str, Any]:
+        try:
+            return save_csv_config_payload(req.csv_path, req.global_config, req.parts)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/config/apply-preset")
+    def api_config_apply_preset(req: ApplyPresetReq) -> Dict[str, Any]:
+        try:
+            return apply_preset_payload(req.part, req.preset_key)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/config/doe-grid")
+    def api_config_doe_grid(req: DoeGridReq) -> Dict[str, Any]:
+        try:
+            return generate_doe_grid_payload(
+                part_data=req.part,
+                rows=req.rows,
+                cols=req.cols,
+                gap_x_mm=req.gap_x_mm,
+                gap_y_mm=req.gap_y_mm,
+                delta_power_row_w=req.delta_power_row_w,
+                delta_speed_col=req.delta_speed_col,
+                start_part_id=req.start_part_id,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/project/layer/edit")
+    def api_project_layer_edit(req: LayerBatchEditReq) -> Dict[str, Any]:
+        try:
+            return batch_edit_layer_vectors(
+                project_dir=req.project_dir,
+                part_id=req.part_id,
+                layer_num=req.layer_num,
+                vec_ids=req.vec_ids,
+                power_mode=req.power_mode,
+                power_val=req.power_val,
+                power_end_val=req.power_end_val,
+                speed_mode=req.speed_mode,
+                speed_val=req.speed_val,
+                speed_end_val=req.speed_end_val,
+                before_wait_s=req.before_wait_s,
+                after_wait_s=req.after_wait_s,
+                reverse_dir=req.reverse_dir,
+                enabled=req.enabled,
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/api/project/rules")
+    def api_project_rules(project_dir: str = Query(...)) -> Dict[str, Any]:
+        try:
+            return get_project_rules_payload(project_dir)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/project/rules/apply")
+    def api_project_rules_apply(req: RulesApplyReq) -> Dict[str, Any]:
+        try:
+            return apply_project_rule_payload(
+                project_dir=req.project_dir,
+                action=req.action,
+                roi_rule=req.roi_rule,
+                template_rule=req.template_rule,
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/metrics/evaluate")
+    def api_metrics_evaluate(req: ProjectEvalReq) -> Dict[str, Any]:
+        try:
+            return evaluate_project_metrics_payload(req.project_dir)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/benchmark/start")
+    def api_benchmark_start(req: BenchmarkStartReq) -> Dict[str, Any]:
+        if req.csv_path and not os.path.isfile(req.csv_path):
+            raise HTTPException(status_code=404, detail=f"未找到配置文件: {req.csv_path}")
+        job = job_mgr.start_benchmark(
+            output_dir=os.path.abspath(req.output_dir or "output/benchmark_web"),
+            csv_path=os.path.abspath(req.csv_path) if req.csv_path else None,
+            schemes=req.schemes,
+        )
+        return {"job_id": job.job_id}
+
+    return router

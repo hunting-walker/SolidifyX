@@ -183,3 +183,185 @@ def test_version_info_release_hash_and_dirty_matrix(tmp_path: Path) -> None:
 
     (repo / "extra.txt").write_text("untracked", encoding="utf-8")
     assert resolve_display_version(repo_dir=str(repo)) == "2.0.0+dirty"
+
+
+def test_web_api_stage2_config_crud_cli_inspect_presets_and_doe(tmp_path: Path) -> None:
+    """验证 Stage 2：默认配置、CLI 预检与自动配对支撑、预设切换、DoE 阵列及 CSV 双向保存重读。"""
+    app = create_app()
+    client = TestClient(app)
+
+    def_res = client.get("/api/config/default")
+    assert def_res.status_code == 200
+    def_data = def_res.json()
+    assert len(def_data["parts"]) == 1
+
+    ent_cli = Path(_write_demo_cli(tmp_path / "demo_part.cli"))
+    _write_demo_cli(tmp_path / "demo_support.cli")
+    insp = client.post("/api/cli/inspect", json={"cli_path": str(ent_cli)})
+    assert insp.status_code == 200
+    insp_data = insp.json()
+    assert insp_data["layer_count"] == 2
+    assert os.path.abspath(insp_data["suggested_support_cli"]) == os.path.abspath(str(tmp_path / "demo_support.cli"))
+
+    part0 = dict(def_data["parts"][0])
+    part0.update({
+        "geometry_source": "rect",
+        "cli_file_path": "",
+        "support_cli_file_path": "",
+        "sample_size_x_mm": 4.0,
+        "sample_size_y_mm": 4.0,
+        "layer_start": 1,
+        "layer_end": 3,
+    })
+    preset_res = client.post("/api/config/apply-preset", json={"part": part0, "preset_key": "spot_research"})
+    assert preset_res.status_code == 200
+    part_spot = preset_res.json()["part"]
+    assert part_spot["melt_strategy"] == 3 and part_spot["thinwall_strategy"] == "spot"
+
+    doe_res = client.post(
+        "/api/config/doe-grid",
+        json={
+            "part": part_spot,
+            "rows": 2,
+            "cols": 2,
+            "gap_x_mm": 5.0,
+            "gap_y_mm": 5.0,
+            "delta_power_row_w": 15.0,
+            "delta_speed_col": 0.0005,
+            "start_part_id": 1,
+        },
+    )
+    assert doe_res.status_code == 200
+    doe_parts = doe_res.json()["parts"]
+    assert len(doe_parts) == 4
+
+    out_csv = tmp_path / "stage2_doe.csv"
+    save_res = client.post(
+        "/api/config/save",
+        json={"csv_path": str(out_csv), "global_config": def_data["global_config"], "parts": doe_parts},
+    )
+    assert save_res.status_code == 200
+    save_data = save_res.json()
+    assert out_csv.exists()
+    assert save_data["layout_preview"] is not None
+    assert save_data["layout_preview"]["has_severe_collision"] is False
+    assert len(save_data["layout_preview"]["parts"]) == 4
+
+    load_res = client.post("/api/config/load", json={"csv_path": str(out_csv)})
+    assert load_res.status_code == 200
+    assert len(load_res.json()["parts"]) == 4
+
+
+def test_web_api_stage2_layer_vector_edit_roi_rules_metrics_and_benchmark(tmp_path: Path) -> None:
+    """验证 Stage 2：TXT 自动物化 CSV、逐向量改参启禁、跨层 ROI 增量规则、五维评估与 SSE 消融对比。"""
+    app = create_app()
+    client = TestClient(app)
+
+    cli_path = _write_demo_cli(tmp_path / "edit_part.cli")
+    p1 = PartConfig(
+        part_id=1,
+        geometry_source="cli",
+        cli_file_path=cli_path,
+        coordinate_mode="keep_magics",
+        line_offset_hatch_mm=0.45,
+        export_editable_vectors="1",
+    )
+    cfg_csv = serialize_project_csv(GlobalConfig(60.0, 60.0), [p1], str(tmp_path / "edit_cfg.csv"))
+
+    start_res = client.post(
+        "/api/build/start",
+        json={"csv_path": cfg_csv, "output_root": str(tmp_path / "out"), "project_name": "Stage2Demo", "force_export_all_vectors": False},
+    )
+    assert start_res.status_code == 200
+    job_id = start_res.json()["job_id"]
+    events: list[dict] = []
+    with client.stream("GET", f"/api/build/stream/{job_id}") as stream:
+        for line in stream.iter_lines():
+            if line.startswith("data: "):
+                events.append(json.loads(line[6:]))
+    proj_dir = [e for e in events if e.get("event") == "done"][0]["project_dir"]
+
+    # Layer 2 初始无 CSV，编辑后应自动物化 CSV 并正确保留 disabled 标记
+    csv_l2 = Path(proj_dir) / "laser1" / "EditableVectors" / "part_1_layer_2_vectors.csv"
+    assert not csv_l2.exists()
+
+    edit1 = client.post(
+        "/api/project/layer/edit",
+        json={"project_dir": proj_dir, "part_id": 1, "layer_num": 2, "vec_ids": [1, 2], "power_mode": "set", "power_val": 135.0},
+    )
+    assert edit1.status_code == 200 and edit1.json()["edited_count"] == 2
+    assert edit1.json()["audit_report"]["passed"] is True
+    assert csv_l2.exists()
+
+    disable_res = client.post(
+        "/api/project/layer/edit",
+        json={"project_dir": proj_dir, "part_id": 1, "layer_num": 2, "vec_ids": [1], "enabled": False},
+    )
+    assert disable_res.status_code == 200 and disable_res.json()["audit_report"]["passed"] is True
+
+    active_l2 = client.get("/api/project/layer", params={"project_dir": proj_dir, "part_id": 1, "layer_num": 2}).json()
+    with_dis_l2 = client.get(
+        "/api/project/layer",
+        params={"project_dir": proj_dir, "part_id": 1, "layer_num": 2, "include_disabled": True},
+    ).json()
+    assert with_dis_l2["slices"][0]["count"] == active_l2["slices"][0]["count"] + 1
+    assert with_dis_l2["stats"]["disabled_vectors"] == 1
+
+    # 跨层 ROI 规则追加与 override_rules.json 查询
+    roi_res = client.post(
+        "/api/project/rules/apply",
+        json={
+            "project_dir": proj_dir,
+            "action": "add_roi",
+            "roi_rule": {
+                "part_id": 1,
+                "layer_start": 1,
+                "layer_end": 2,
+                "xmin_mm": -10.0,
+                "xmax_mm": 10.0,
+                "ymin_mm": -10.0,
+                "ymax_mm": 10.0,
+                "zones": [],
+                "match_mode": "midpoint",
+                "layer_parity": "all",
+                "vector_kind": "all",
+                "power_w": 118.0,
+                "speed_or_dwell": None,
+                "power_scale": None,
+                "speed_scale": None,
+                "before_wait_s": None,
+                "after_wait_s": None,
+                "reverse_dir": False,
+                "enabled": None,
+                "note": "stage2 test roi",
+            },
+        },
+    )
+    assert roi_res.status_code == 200
+    roi_data = roi_res.json()
+    assert roi_data["total_hits"] > 0 and roi_data["audit_report"]["passed"] is True
+
+    rules_get = client.get("/api/project/rules", params={"project_dir": proj_dir})
+    assert rules_get.status_code == 200
+    assert len(rules_get.json()["ruleset"]["roi_rules"]) == 1
+
+    # 五维评测与 SSE 消融对比
+    met_res = client.post("/api/metrics/evaluate", json={"project_dir": proj_dir})
+    assert met_res.status_code == 200
+    assert met_res.json()["metrics"]["audit_passed"] is True
+    assert met_res.json()["metrics"]["total_vectors"] > 0
+
+    bench_start = client.post(
+        "/api/benchmark/start",
+        json={"output_dir": str(tmp_path / "bench_out"), "csv_path": cfg_csv, "schemes": ["Baseline", "Scheme_B"]},
+    )
+    assert bench_start.status_code == 200
+    b_job = bench_start.json()["job_id"]
+    b_events: list[dict] = []
+    with client.stream("GET", f"/api/build/stream/{b_job}") as stream:
+        for line in stream.iter_lines():
+            if line.startswith("data: "):
+                b_events.append(json.loads(line[6:]))
+    done_b = [e for e in b_events if e.get("event") == "benchmark_done"]
+    assert len(done_b) == 1 and len(done_b[0]["records"]) == 2
+    assert all(r["audit_passed"] for r in done_b[0]["records"])

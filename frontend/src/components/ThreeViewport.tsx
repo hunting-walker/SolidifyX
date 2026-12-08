@@ -7,6 +7,7 @@ import type {
   LayerQueryResponse,
   LayoutPreviewResponse,
   PickedVectorInfo,
+  RoiBoxLocal,
   StackMode,
   ViewMode,
   ZoneKey,
@@ -42,7 +43,16 @@ interface ThreeViewportProps {
   layerData: LayerQueryResponse | null;
   layoutPreview: LayoutPreviewResponse | null;
   displayMode: "toolpath" | "layout";
-  onPickVector: (vec: PickedVectorInfo | null) => void;
+  selectedVecKeys: string[];
+  roiToolActive: boolean;
+  activeRoi: RoiBoxLocal | null;
+  onSelectionChange: (selected: PickedVectorInfo[], primary: PickedVectorInfo | null) => void;
+  onRoiSelected: (roi: RoiBoxLocal, matched: PickedVectorInfo[]) => void;
+  onRoiToolChange: (active: boolean) => void;
+}
+
+export function vectorKeyOf(v: PickedVectorInfo): string {
+  return `${v.part_id}:${v.layer_num}:${v.vec_id}`;
 }
 
 interface TopPickEntry {
@@ -59,6 +69,11 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     const hostRef = useRef<HTMLDivElement | null>(null);
     const [cursorXY, setCursorXY] = useState<[number, number] | null>(null);
     const [pickedVec, setPickedVec] = useState<PickedVectorInfo | null>(null);
+    const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+    const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
+    const dragMovedRef = useRef(false);
+    const marqueeStartRef = useRef<{ x: number; y: number } | null>(null);
+    const pickedInfoMapRef = useRef<Map<string, PickedVectorInfo>>(new Map());
 
     const sceneRef = useRef<THREE.Scene | null>(null);
     const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -247,10 +262,11 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       disposeThreeGroup(grp);
       topLinesObjRef.current = null;
       topSpotsObjRef.current = null;
+      topLinesMetaRef.current = { total: 0 };
+      topSpotsMetaRef.current = { total: 0 };
       topFocusMarkerRef.current = null;
       topPickListRef.current = [];
-      setPickedVec(null);
-      props.onPickVector(null);
+      pickedInfoMapRef.current.clear();
 
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
       const expandBox = (x: number, y: number, z: number) => {
@@ -335,6 +351,9 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
             const isSpot = sl.meta[mBase + 3] === 1;
             const islandId = sl.meta[mBase + 4];
             const roundId = sl.meta[mBase + 5];
+            const flag = sl.flags ? sl.flags[i] : 1;
+            const isEnabled = (flag & 1) !== 0;
+            const isRev = (flag & 2) !== 0;
             const zone = zone_labels[zCode] || "core";
 
             if (!props.visibleZones[zone]) continue;
@@ -345,7 +364,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
             expandBox(gx1, gy1, sl.z_mm);
             expandBox(gx2, gy2, sl.z_mm);
 
-            const [r, g, b] = colorForVector(
+            let [r, g, b] = colorForVector(
               props.colorMode,
               zone,
               power,
@@ -357,40 +376,50 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
               stats.speed_range,
               stats.dwell_range
             );
+            if (!isEnabled) {
+              r = 0.34;
+              g = 0.40;
+              b = 0.50;
+            }
 
             if (topFlag) {
               const lenMm = isSpot ? 0 : Math.hypot(gx2 - gx1, gy2 - gy1);
-              topPickListRef.current.push({
+              const info: PickedVectorInfo = {
+                part_id: sl.part_id,
+                layer_num: sl.layer_num,
+                z_mm: sl.z_mm,
+                vec_id: vecId,
+                exec_order: execOrder,
+                zone,
+                is_spot: isSpot,
+                enabled: isEnabled,
+                reverse_dir: isRev,
+                island_id: islandId,
+                round_id: roundId,
+                x1,
+                y1,
+                x2,
+                y2,
+                gx1,
+                gy1,
+                gx2,
+                gy2,
+                length_mm: lenMm,
+                power_w: power,
+                speed_or_dwell: spd,
+                before_wait_s: bw,
+                after_wait_s: aw,
+              };
+              const entry: TopPickEntry = {
                 gx1,
                 gy1,
                 gx2,
                 gy2,
                 gz: sl.z_mm,
-                info: {
-                  part_id: sl.part_id,
-                  layer_num: sl.layer_num,
-                  z_mm: sl.z_mm,
-                  vec_id: vecId,
-                  exec_order: execOrder,
-                  zone,
-                  is_spot: isSpot,
-                  island_id: islandId,
-                  round_id: roundId,
-                  x1,
-                  y1,
-                  x2,
-                  y2,
-                  gx1,
-                  gy1,
-                  gx2,
-                  gy2,
-                  length_mm: lenMm,
-                  power_w: power,
-                  speed_or_dwell: spd,
-                  before_wait_s: bw,
-                  after_wait_s: aw,
-                },
-              });
+                info,
+              };
+              topPickListRef.current.push(entry);
+              pickedInfoMapRef.current.set(vectorKeyOf(info), info);
 
               if (props.showJumps && hasPrev) {
                 if (Math.hypot(gx1 - prevEx, gy1 - prevEy) > 1e-3) {
@@ -571,27 +600,203 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       }
     }, [props.playbackRatio, props.layerData, props.activeLayer]);
 
-    // 悬停/点击拾取轨迹并更新高亮
-    const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    // 根据选中轨迹列表与当前 ROI 框批量高亮渲染
+    useEffect(() => {
+      const hg = highlightGroupRef.current;
+      disposeThreeGroup(hg);
+      const selSet = new Set(props.selectedVecKeys);
+      const hiLinePos: number[] = [];
+      const hiSpotPos: number[] = [];
+      let primary: PickedVectorInfo | null = null;
+
+      for (const item of topPickListRef.current) {
+        const k = vectorKeyOf(item.info);
+        if (!selSet.has(k)) continue;
+        primary = item.info;
+        if (item.info.is_spot) {
+          hiSpotPos.push(item.gx1, item.gy1, item.gz + 0.005);
+        } else {
+          hiLinePos.push(item.gx1, item.gy1, item.gz + 0.005, item.gx2, item.gy2, item.gz + 0.005);
+        }
+      }
+
+      if (hiLinePos.length > 0) {
+        const lg = new THREE.BufferGeometry();
+        lg.setAttribute("position", new THREE.Float32BufferAttribute(hiLinePos, 3));
+        hg.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x22d3ee })));
+      }
+      if (hiSpotPos.length > 0) {
+        const pg = new THREE.BufferGeometry();
+        pg.setAttribute("position", new THREE.Float32BufferAttribute(hiSpotPos, 3));
+        hg.add(new THREE.Points(pg, new THREE.PointsMaterial({ color: 0x22d3ee, size: 9, sizeAttenuation: false })));
+      }
+
+      if (props.selectedVecKeys.length === 1 && primary) {
+        setPickedVec(primary);
+      } else if (props.selectedVecKeys.length === 0) {
+        setPickedVec(null);
+      }
+
+      if (props.activeRoi && props.layerData && props.displayMode === "toolpath") {
+        const sl =
+          props.layerData.slices.find(
+            (s) => s.part_id === props.activeRoi!.part_id && s.layer_num === props.activeLayer
+          ) || props.layerData.slices.find((s) => s.part_id === props.activeRoi!.part_id);
+        if (sl) {
+          const x0 = props.activeRoi.xmin_mm + sl.cx_mm;
+          const x1 = props.activeRoi.xmax_mm + sl.cx_mm;
+          const y0 = props.activeRoi.ymin_mm + sl.cy_mm;
+          const y1 = props.activeRoi.ymax_mm + sl.cy_mm;
+          const z = sl.z_mm + 0.006;
+          const rectPts = [
+            new THREE.Vector3(x0, y0, z),
+            new THREE.Vector3(x1, y0, z),
+            new THREE.Vector3(x1, y1, z),
+            new THREE.Vector3(x0, y1, z),
+            new THREE.Vector3(x0, y0, z),
+          ];
+          hg.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(rectPts), new THREE.LineBasicMaterial({ color: 0x34d399 })));
+        }
+      }
+    }, [props.selectedVecKeys, props.activeRoi, props.layerData, props.activeLayer, props.displayMode]);
+
+    // 悬停读取世界坐标与 2D ROI 拖拽框选
+    const unprojectToBuildPlane = (clientX: number, clientY: number): THREE.Vector3 | null => {
       const host = hostRef.current;
       const cam = activeCamRef.current;
-      if (!host || !cam) return;
+      if (!host || !cam) return null;
       const rect = host.getBoundingClientRect();
-      const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+      const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
       const raycaster = new THREE.Raycaster();
       raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), cam);
-
-      const targetZ =
-        (topPickListRef.current[0]?.gz ?? 0) * props.zScale;
+      const targetZ = (topPickListRef.current[0]?.gz ?? 0) * props.zScale;
       const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -targetZ);
       const hitPt = new THREE.Vector3();
-      if (raycaster.ray.intersectPlane(plane, hitPt)) {
+      return raycaster.ray.intersectPlane(plane, hitPt) ? hitPt : null;
+    };
+
+    const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+      const host = hostRef.current;
+      if (!host) return;
+      const rect = host.getBoundingClientRect();
+      const lx = e.clientX - rect.left;
+      const ly = e.clientY - rect.top;
+      pointerDownPosRef.current = { x: lx, y: ly };
+      dragMovedRef.current = false;
+
+      const wantMarquee =
+        e.button === 0 &&
+        props.displayMode === "toolpath" &&
+        (props.roiToolActive || (e.shiftKey && props.viewMode === "2d"));
+      if (wantMarquee) {
+        if (controlsRef.current) controlsRef.current.enabled = false;
+        marqueeStartRef.current = { x: lx, y: ly };
+        setMarquee({ x1: lx, y1: ly, x2: lx, y2: ly });
+      }
+    };
+
+    const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+      const host = hostRef.current;
+      if (!host) return;
+      const rect = host.getBoundingClientRect();
+      const lx = e.clientX - rect.left;
+      const ly = e.clientY - rect.top;
+      if (pointerDownPosRef.current) {
+        if (Math.hypot(lx - pointerDownPosRef.current.x, ly - pointerDownPosRef.current.y) > 4) {
+          dragMovedRef.current = true;
+        }
+      }
+      if (marqueeStartRef.current) {
+        setMarquee({ x1: marqueeStartRef.current.x, y1: marqueeStartRef.current.y, x2: lx, y2: ly });
+      }
+      const hitPt = unprojectToBuildPlane(e.clientX, e.clientY);
+      if (hitPt) {
         setCursorXY([hitPt.x, hitPt.y]);
       }
     };
 
+    const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+      const host = hostRef.current;
+      const mStart = marqueeStartRef.current;
+      pointerDownPosRef.current = null;
+      if (!mStart) return;
+      marqueeStartRef.current = null;
+      if (controlsRef.current) controlsRef.current.enabled = true;
+      setMarquee(null);
+
+      if (!host) return;
+      const rect = host.getBoundingClientRect();
+      const lx = e.clientX - rect.left;
+      const ly = e.clientY - rect.top;
+      if (Math.abs(lx - mStart.x) < 6 || Math.abs(ly - mStart.y) < 6) {
+        return;
+      }
+      const pA = unprojectToBuildPlane(rect.left + mStart.x, rect.top + mStart.y);
+      const pB = unprojectToBuildPlane(e.clientX, e.clientY);
+      if (!pA || !pB || !props.layerData) return;
+
+      const gXmin = Math.min(pA.x, pB.x);
+      const gXmax = Math.max(pA.x, pB.x);
+      const gYmin = Math.min(pA.y, pB.y);
+      const gYmax = Math.max(pA.y, pB.y);
+      const hitEntries = topPickListRef.current.filter((item) => {
+        if (item.info.layer_num !== props.activeLayer) return false;
+        const mx = (item.gx1 + item.gx2) * 0.5;
+        const my = (item.gy1 + item.gy2) * 0.5;
+        return mx >= gXmin && mx <= gXmax && my >= gYmin && my <= gYmax;
+      });
+
+      let targetPartId = props.layerData.slices[0]?.part_id || 1;
+      if (hitEntries.length > 0) {
+        const counts = new Map<number, number>();
+        for (const it of hitEntries) {
+          counts.set(it.info.part_id, (counts.get(it.info.part_id) || 0) + 1);
+        }
+        let bestCnt = -1;
+        counts.forEach((cnt, pid) => {
+          if (cnt > bestCnt) {
+            bestCnt = cnt;
+            targetPartId = pid;
+          }
+        });
+      } else {
+        const boxCx = (gXmin + gXmax) * 0.5;
+        const boxCy = (gYmin + gYmax) * 0.5;
+        let bestDist = Infinity;
+        for (const sl of props.layerData.slices) {
+          const d = Math.hypot(sl.cx_mm - boxCx, sl.cy_mm - boxCy);
+          if (d < bestDist) {
+            bestDist = d;
+            targetPartId = sl.part_id;
+          }
+        }
+      }
+
+      const targetSlice = props.layerData.slices.find((s) => s.part_id === targetPartId);
+      const cx = targetSlice?.cx_mm || 0;
+      const cy = targetSlice?.cy_mm || 0;
+      const roi: RoiBoxLocal = {
+        part_id: targetPartId,
+        layer_num: props.activeLayer,
+        xmin_mm: Number((gXmin - cx).toFixed(3)),
+        xmax_mm: Number((gXmax - cx).toFixed(3)),
+        ymin_mm: Number((gYmin - cy).toFixed(3)),
+        ymax_mm: Number((gYmax - cy).toFixed(3)),
+      };
+      const matched = hitEntries
+        .filter((it) => it.info.part_id === targetPartId)
+        .map((it) => it.info);
+      setPickedVec(matched.length === 1 ? matched[0] : null);
+      props.onRoiSelected(roi, matched);
+      props.onRoiToolChange(false);
+    };
+
     const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+      if (dragMovedRef.current) {
+        dragMovedRef.current = false;
+        return;
+      }
       const host = hostRef.current;
       const cam = activeCamRef.current;
       const list = topPickListRef.current;
@@ -602,7 +807,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       const py = e.clientY - rect.top;
 
       let best: TopPickEntry | null = null;
-      let bestDist2 = 144; // 12px 拾取半径平方
+      let bestDist2 = 144;
       const v1 = new THREE.Vector3();
       const v2 = new THREE.Vector3();
 
@@ -620,34 +825,25 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         }
       }
 
-      disposeThreeGroup(highlightGroupRef.current);
       if (best) {
-        const hg = highlightGroupRef.current;
-        if (best.info.is_spot) {
-          const ring = new THREE.Mesh(
-            new THREE.RingGeometry(0.12, 0.22, 20),
-            new THREE.MeshBasicMaterial({ color: 0x22d3ee, side: THREE.DoubleSide })
-          );
-          ring.position.set(best.gx1, best.gy1, best.gz + 0.005);
-          hg.add(ring);
+        if (e.shiftKey) {
+          const existing = props.selectedVecKeys
+            .map((k) => pickedInfoMapRef.current.get(k))
+            .filter((v): v is PickedVectorInfo =>
+              Boolean(v && v.part_id === best!.info.part_id && v.layer_num === best!.info.layer_num)
+            );
+          const bKey = vectorKeyOf(best.info);
+          const has = existing.some((v) => vectorKeyOf(v) === bKey);
+          const next = has ? existing.filter((v) => vectorKeyOf(v) !== bKey) : [...existing, best.info];
+          setPickedVec(next.length === 1 ? next[0] : null);
+          props.onSelectionChange(next, next.length === 1 ? next[0] : null);
         } else {
-          const g = new THREE.BufferGeometry().setFromPoints([
-            new THREE.Vector3(best.gx1, best.gy1, best.gz + 0.005),
-            new THREE.Vector3(best.gx2, best.gy2, best.gz + 0.005),
-          ]);
-          hg.add(new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0x22d3ee })));
-          const sDot = new THREE.Mesh(
-            new THREE.SphereGeometry(0.11, 10, 10),
-            new THREE.MeshBasicMaterial({ color: 0x34d399 })
-          );
-          sDot.position.set(best.gx1, best.gy1, best.gz + 0.006);
-          hg.add(sDot);
+          setPickedVec(best.info);
+          props.onSelectionChange([best.info], best.info);
         }
-        setPickedVec(best.info);
-        props.onPickVector(best.info);
-      } else {
+      } else if (!e.shiftKey) {
         setPickedVec(null);
-        props.onPickVector(null);
+        props.onSelectionChange([], null);
       }
     };
 
@@ -655,25 +851,61 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     return (
       <div
         className="viewport-wrap"
+        onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
         onClick={handleClick}
       >
         <div ref={hostRef} className="viewport-canvas-host" />
+
+        {props.displayMode === "toolpath" && (
+          <div className="viewport-top-pill" onClick={(ev) => ev.stopPropagation()} onPointerDown={(ev) => ev.stopPropagation()}>
+            <div className="seg-btn">
+              <button
+                className={!props.roiToolActive ? "active" : ""}
+                onClick={() => props.onRoiToolChange(false)}
+              >
+                漫游点选
+              </button>
+              <button
+                className={props.roiToolActive ? "active" : ""}
+                onClick={() => props.onRoiToolChange(true)}
+              >
+                2D 框选 ROI
+              </button>
+            </div>
+            {props.selectedVecKeys.length > 0 && (
+              <span className="badge pass">已选 {props.selectedVecKeys.length} 条</span>
+            )}
+          </div>
+        )}
+
+        {marquee && (
+          <div
+            className="roi-marquee"
+            style={{
+              left: Math.min(marquee.x1, marquee.x2),
+              top: Math.min(marquee.y1, marquee.y2),
+              width: Math.abs(marquee.x2 - marquee.x1),
+              height: Math.abs(marquee.y2 - marquee.y1),
+            }}
+          />
+        )}
 
         {pickedVec && (
           <div className="hud-card">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <strong>
                 轨迹 #{pickedVec.vec_id} · {ZONE_META[pickedVec.zone]?.label || pickedVec.zone}
+                {pickedVec.enabled === false ? " [已禁用]" : ""}
               </strong>
               <button
                 className="btn"
                 style={{ padding: "1px 6px", fontSize: 11 }}
                 onClick={(ev) => {
                   ev.stopPropagation();
-                  disposeThreeGroup(highlightGroupRef.current);
                   setPickedVec(null);
-                  props.onPickVector(null);
+                  props.onSelectionChange([], null);
                 }}
               >
                 ×
