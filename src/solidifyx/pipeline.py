@@ -1,0 +1,472 @@
+"""SolidifyX v2.0 端到端编译流水线与两阶段轨迹回编调度模块。
+
+功能职责：
+    1. `build_project_from_csv`: 编排 Pass 1（CLI 字节索引 + 全局 Z 网格 + 布局碰撞检测）
+       与 Pass 2（逐层流式生成轮廓/填充/支撑、按需导出 `_vectors.csv`、写入 8 列机器 TXT
+       及执行上机前 `audit` 协议审计）；
+    2. `export_vectors_from_project`: 将既有 `laser1/*.txt` 逆向导出为可编辑 `_vectors.csv` 与编号图；
+    3. `recompile_edited_vectors`: 将科研人员修改后的 `_vectors.csv` 回编为机器 `.txt` 并重新通过 `audit`。
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import re
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from .cli_loader import CliLayerSpan
+from .compiler import (
+    audit_project_directory,
+    write_global_and_position_files,
+    write_layer_txt,
+    write_project_manifest,
+)
+from .csv_parser import parse_csv_config, parse_layer_selection, write_template_csv
+from .geometry_ops import SlidingSliceWindow
+from .layout import (
+    LayoutConflictReport,
+    PartPlacement,
+    prepare_project_layout,
+)
+from .models import GlobalConfig, ScanVector
+from .override_rules import OverrideRuleSet, apply_ruleset_to_layer, load_override_ruleset
+from .planner.adaptive_layer import plan_single_cli_layer, plan_single_rect_layer
+from .vector_io import (
+    export_layer_vectors_csv,
+    import_machine_txt_to_vectors,
+    load_edited_vectors_csv,
+)
+
+_VECTOR_CSV_RE = re.compile(r"^part_(\d+)_layer_(\d+)_vectors\.csv$")
+_LAYER_TXT_RE = re.compile(r"^laser_1_part_(\d+)_layer_(\d+)\.txt$")
+
+
+def _summarize_layer_vectors(
+    part_id: int,
+    layer_num: int,
+    layer_vectors: Sequence[ScanVector],
+    active_txt_vectors: Sequence[ScanVector],
+) -> Dict[str, Any]:
+    """统计单层向量条数、分区分布与局部坐标包围盒，供写入 `manifest.json`。"""
+    zone_counts: Dict[str, int] = {}
+    spot_count = 0
+    line_count = 0
+    for v in active_txt_vectors:
+        zone_counts[v.zone] = zone_counts.get(v.zone, 0) + 1
+        if v.is_spot:
+            spot_count += 1
+        else:
+            line_count += 1
+    if active_txt_vectors:
+        xs = [c for v in active_txt_vectors for c in (v.x1, v.x2)]
+        ys = [c for v in active_txt_vectors for c in (v.y1, v.y2)]
+        bbox = [round(min(xs), 3), round(min(ys), 3), round(max(xs), 3), round(max(ys), 3)]
+    else:
+        bbox = [0.0, 0.0, 0.0, 0.0]
+    return {
+        "part_id": part_id,
+        "layer_num": layer_num,
+        "total_vectors": len(layer_vectors),
+        "active_vectors": len(active_txt_vectors),
+        "line_vectors": line_count,
+        "spot_vectors": spot_count,
+        "zone_counts": zone_counts,
+        "local_bounds_mm": bbox,
+    }
+
+
+def compile_project_from_csv(
+    csv_path: str,
+    output_root: str,
+    project_name: Optional[str] = None,
+    allow_collision: bool = True,
+) -> Dict[str, Any]:
+    """纯无头编译内核入口：零 `matplotlib` / 零 `visualizer` 导入完成端到端编译与审计。"""
+    return build_project_from_csv(
+        csv_path=csv_path,
+        output_root=output_root,
+        project_name=project_name,
+        allow_collision=allow_collision,
+        generate_visuals=False,
+    )
+
+
+def build_project_from_csv(
+    csv_path: str,
+    output_root: str,
+    project_name: Optional[str] = None,
+    allow_collision: bool = True,
+    generate_visuals: bool = True,
+) -> Dict[str, Any]:
+    """根据 CSV 配置执行端到端编译、布局检测、按需导出与协议审计。
+
+    参数：
+        csv_path: SolidifyX v2.0（或 v1.0 兼容）参数 CSV 文件路径。
+        output_root: 输出工程根目录。
+        project_name: 可选自定义输出子目录名（默认为 CSV 文件主名）。
+        allow_collision: 当检测到 A 级严重碰撞时是否允许继续生成（False 时中止）。
+        generate_visuals: 是否生成离线 `VisualOutput` 检查图与交互 HTML（为 False 时零渲染导入）。
+
+    返回：
+        包含 `project_dir`, `laser1_dir`, `manifest_path`, `audit_report`, `conflict_report`,
+        `placements`, `exported_vector_csvs` 的结果字典。
+    """
+    global_cfg, part_configs = parse_csv_config(csv_path)
+    proj_name = project_name or os.path.splitext(os.path.basename(csv_path))[0]
+    project_dir = os.path.abspath(os.path.join(output_root, proj_name))
+    laser1_dir = os.path.join(project_dir, "laser1")
+    vis_dir = os.path.join(laser1_dir, "VisualOutput")
+    edit_dir = os.path.join(laser1_dir, "EditableVectors")
+    os.makedirs(laser1_dir, exist_ok=True)
+
+    # --------------------------------------------------------------------------
+    # Pass 1: 复用共享排布内核（CLI 索引 + 全局 Z 网格 + 布局定位 + 逐层碰撞校验）
+    # --------------------------------------------------------------------------
+    prepared = prepare_project_layout(global_cfg, part_configs)
+    entity_indices = prepared.entity_indices
+    support_indices = prepared.support_indices
+    entity_layer_maps = prepared.entity_layer_maps
+    support_layer_maps = prepared.support_layer_maps
+    placements = prepared.placements
+    eff_thick = prepared.effective_thickness_um
+    conflict_report = prepared.conflict_report
+
+    generated_plots: List[str] = []
+    overview_path = ""
+    if generate_visuals:
+        from .visualizer import render_overview_layout
+
+        os.makedirs(vis_dir, exist_ok=True)
+        overview_path = os.path.join(vis_dir, "Overview_Part_Layout.png")
+        render_overview_layout(placements, global_cfg, conflict_report, overview_path)
+        generated_plots.append(overview_path)
+
+    if conflict_report.has_severe_collision and not allow_collision:
+        return {
+            "aborted": True,
+            "project_dir": project_dir,
+            "laser1_dir": laser1_dir,
+            "global_cfg": global_cfg,
+            "conflict_report": conflict_report,
+            "placements": placements,
+            "overview_path": overview_path,
+        }
+
+    write_global_and_position_files(
+        project_dir=project_dir,
+        global_cfg=global_cfg,
+        part_configs=part_configs,
+        placements=placements,
+        effective_thickness_um=eff_thick,
+    )
+
+    # --------------------------------------------------------------------------
+    # Pass 2: 滑动/单层流式编译、写盘、按需导出可编辑 CSV 与（可选）渲染工程图
+    # --------------------------------------------------------------------------
+    exported_vector_csvs: List[str] = []
+    layer_summaries: List[Dict[str, Any]] = []
+
+    for part, placement in zip(part_configs, placements):
+        pid = part.part_id
+        export_layers = parse_layer_selection(
+            part.export_editable_vectors, placement.layer_start, placement.layer_end
+        )
+        rep_layers = {
+            placement.layer_start,
+            (placement.layer_start + placement.layer_end) // 2,
+            placement.layer_end,
+        }
+        plot_layers = (export_layers | rep_layers) if generate_visuals else set()
+
+        override_ruleset: Optional[OverrideRuleSet] = (
+            load_override_ruleset(part.override_rules_path)
+            if part.override_rules_path
+            else None
+        )
+
+        entity_window = (
+            SlidingSliceWindow(
+                cli_index=entity_indices[pid],
+                layer_spans=entity_layer_maps[pid],
+                local_shift_xy_mm=placement.local_shift_xy_mm,
+                support_entity_ids=tuple(part.support_entity_ids),
+            )
+            if part.geometry_source == "cli"
+            else None
+        )
+        support_window = (
+            SlidingSliceWindow(
+                cli_index=support_indices[pid],
+                layer_spans=support_layer_maps[pid],
+                local_shift_xy_mm=placement.local_shift_xy_mm,
+            )
+            if (part.geometry_source == "cli" and pid in support_indices)
+            else None
+        )
+
+        for layer_num in range(placement.layer_start, placement.layer_end + 1):
+            if part.geometry_source == "cli":
+                assert entity_window is not None
+                plan_res = plan_single_cli_layer(
+                    entity_window=entity_window,
+                    entity_spans=entity_layer_maps[pid],
+                    part_cfg=part,
+                    layer_num=layer_num,
+                    effective_thickness_um=eff_thick,
+                    local_shift_xy_mm=placement.local_shift_xy_mm,
+                    support_index=support_indices.get(pid),
+                    support_spans=support_layer_maps.get(pid),
+                    support_window=support_window,
+                    time_decimals=global_cfg.time_decimal_places,
+                )
+            else:
+                plan_res = plan_single_rect_layer(part, layer_num)
+
+            layer_vectors = plan_res.vectors
+            if override_ruleset is not None:
+                apply_ruleset_to_layer(
+                    layer_vectors,
+                    part_id=pid,
+                    layer_num=layer_num,
+                    ruleset=override_ruleset,
+                    min_spot_dwell_s=part.min_spot_dwell_s,
+                )
+
+            active_txt_vectors = [v.with_applied_direction() for v in layer_vectors if v.enabled]
+            txt_path = os.path.join(laser1_dir, f"laser_1_part_{pid}_layer_{layer_num}.txt")
+            write_layer_txt(
+                txt_path,
+                active_txt_vectors,
+                global_cfg=global_cfg,
+                min_spot_dwell_s=part.min_spot_dwell_s,
+            )
+            layer_summaries.append(
+                _summarize_layer_vectors(pid, layer_num, layer_vectors, active_txt_vectors)
+            )
+
+            if layer_num in export_layers:
+                vec_csv = os.path.join(edit_dir, f"part_{pid}_layer_{layer_num}_vectors.csv")
+                export_layer_vectors_csv(
+                    vec_csv,
+                    layer_vectors,
+                    time_decimals=global_cfg.time_decimal_places,
+                )
+                exported_vector_csvs.append(vec_csv)
+
+            if generate_visuals and layer_num in plot_layers:
+                _render_layer_visuals(
+                    part=part,
+                    layer_num=layer_num,
+                    layer_start=placement.layer_start,
+                    export_layers=export_layers,
+                    layer_vectors=layer_vectors,
+                    active_txt_vectors=active_txt_vectors,
+                    plan_res=plan_res,
+                    vis_dir=vis_dir,
+                    dpi=global_cfg.visualize_max_dpi,
+                    generated_plots=generated_plots,
+                )
+
+    if generate_visuals and any(p.switch_create_3d_html == 1 for p in part_configs):
+        from .visualizer_ext import render_3d_interactive_html
+
+        html_path = os.path.join(vis_dir, "Interactive_3D_Preview.html")
+        generated_plots.append(render_3d_interactive_html(project_dir, out_path=html_path))
+
+    manifest_path = write_project_manifest(
+        project_dir=project_dir,
+        global_cfg=global_cfg,
+        part_configs=part_configs,
+        placements=placements,
+        effective_thickness_um=eff_thick,
+        conflict_report=conflict_report,
+        layer_summaries=layer_summaries,
+        exported_vector_csvs=exported_vector_csvs,
+    )
+
+    audit_report = audit_project_directory(
+        project_dir=project_dir,
+        base_plate_x_mm=global_cfg.base_plate_x_mm,
+        base_plate_y_mm=global_cfg.base_plate_y_mm,
+        min_spot_dwell_s=min((p.min_spot_dwell_s for p in part_configs), default=0.000050),
+    )
+
+    return {
+        "aborted": False,
+        "project_dir": project_dir,
+        "laser1_dir": laser1_dir,
+        "manifest_path": manifest_path,
+        "global_cfg": global_cfg,
+        "audit_report": audit_report,
+        "conflict_report": conflict_report,
+        "placements": placements,
+        "exported_vector_csvs": exported_vector_csvs,
+        "generated_plots": generated_plots,
+    }
+
+
+def _render_layer_visuals(
+    part: Any,
+    layer_num: int,
+    layer_start: int,
+    export_layers: Sequence[int] | set,
+    layer_vectors: Sequence[ScanVector],
+    active_txt_vectors: Sequence[ScanVector],
+    plan_res: Any,
+    vis_dir: str,
+    dpi: int,
+    generated_plots: List[str],
+) -> None:
+    """按零件可视化开关惰性导入渲染器并输出单层检查图与扫描动画。"""
+    from .visualizer import (
+        render_jump_comparison,
+        render_layer_heatmap,
+        render_scan_animation,
+        render_vector_id_map,
+        render_zone_partition,
+    )
+
+    pid = part.part_id
+    if part.switch_create_local_view == 1:
+        generated_plots.append(
+            render_layer_heatmap(layer_vectors, pid, layer_num, os.path.join(vis_dir, f"Power_Speed_Heatmap_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi)
+        )
+    if part.switch_create_zone_view == 1 and plan_res.zones is not None:
+        generated_plots.append(
+            render_zone_partition(plan_res.zones, plan_res.thinwall_vectors, pid, layer_num, os.path.join(vis_dir, f"Zone_Partition_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi)
+        )
+    if part.switch_create_jump_view == 1:
+        generated_plots.append(
+            render_jump_comparison(plan_res.raw_unoptimized_vectors, layer_vectors, pid, layer_num, os.path.join(vis_dir, f"Jump_Comparison_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi)
+        )
+    if part.switch_create_vector_id_view == 1 and (layer_num in export_layers or layer_num == layer_start):
+        generated_plots.append(
+            render_vector_id_map(layer_vectors, pid, layer_num, os.path.join(vis_dir, f"Vector_ID_Map_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi)
+        )
+    if part.switch_create_animation == 1 and (layer_num in export_layers or layer_num == layer_start):
+        generated_plots.append(
+            render_scan_animation(active_txt_vectors, pid, layer_num, os.path.join(vis_dir, f"Scan_Animation_Part_{pid}_Layer_{layer_num}.gif"), dpi=min(dpi, 150))
+        )
+
+
+def _load_global_cfg_from_project(project_dir: str) -> Tuple[GlobalConfig, Dict[str, Any]]:
+    """从工程 `manifest.json` 或 sidecar JSON 恢复 GlobalConfig 与各零件审计参数。"""
+    manifest_path = os.path.join(project_dir, "manifest.json")
+    sidecar_path = os.path.join(
+        project_dir, "laser1", "VisualOutput", "laser_1_visualization_params.json"
+    )
+    sidecar: Dict[str, Any] = {}
+    meta_cand = manifest_path if os.path.exists(manifest_path) else sidecar_path
+    if os.path.exists(meta_cand):
+        with open(meta_cand, "r", encoding="utf-8") as f:
+            sidecar = json.load(f)
+
+    global_cfg = GlobalConfig(
+        base_plate_x_mm=float(sidecar.get("base_plate_x_mm", 100.0)),
+        base_plate_y_mm=float(sidecar.get("base_plate_y_mm", 100.0)),
+        time_decimal_places=int(sidecar.get("time_decimal_places", 6)),
+        empty_layer_policy=sidecar.get("empty_layer_policy", "placeholder"),
+        visualize_max_dpi=int(sidecar.get("visualize_max_dpi", 300)),
+    )
+    return global_cfg, sidecar
+
+
+def export_vectors_from_project(
+    project_dir: str,
+    part_id: Optional[int] = None,
+    layer_spec: str = "all",
+    generate_visuals: bool = True,
+) -> List[str]:
+    """将既有工程目录中的 8 列机器 `.txt` 逆向导出为可编辑 `_vectors.csv`（可选导出编号图）。"""
+    laser1_dir = os.path.join(project_dir, "laser1")
+    edit_dir = os.path.join(laser1_dir, "EditableVectors")
+    vis_dir = os.path.join(laser1_dir, "VisualOutput")
+    global_cfg, _ = _load_global_cfg_from_project(project_dir)
+
+    render_vec_map = None
+    if generate_visuals:
+        from .visualizer import render_vector_id_map as render_vec_map
+
+    exported: List[str] = []
+    for fpath in sorted(glob.glob(os.path.join(laser1_dir, "laser_1_part_*_layer_*.txt"))):
+        m = _LAYER_TXT_RE.match(os.path.basename(fpath))
+        if not m:
+            continue
+        pid, lyr = int(m.group(1)), int(m.group(2))
+        if part_id is not None and pid != part_id:
+            continue
+        if layer_spec != "all" and lyr not in parse_layer_selection(layer_spec, 1, 999999):
+            continue
+        vecs = import_machine_txt_to_vectors(fpath)
+        out_csv = os.path.join(edit_dir, f"part_{pid}_layer_{lyr}_vectors.csv")
+        export_layer_vectors_csv(out_csv, vecs, time_decimals=global_cfg.time_decimal_places)
+        if render_vec_map is not None:
+            render_vec_map(
+                vecs,
+                part_id=pid,
+                layer_num=lyr,
+                out_path=os.path.join(vis_dir, f"Vector_ID_Map_Part_{pid}_Layer_{lyr}.png"),
+                dpi=global_cfg.visualize_max_dpi,
+            )
+        exported.append(out_csv)
+    return exported
+
+
+def recompile_edited_vectors(
+    project_dir: str,
+    csv_paths: Optional[Sequence[str]] = None,
+    refresh_visuals: bool = True,
+) -> Dict[str, Any]:
+    """Stage 2：读取人工/脚本编辑后的 `_vectors.csv` 回编为机器 `.txt` 并强制过审计。
+
+    参数：
+        project_dir: 目标工程根目录（内含 `laser1/`）。
+        csv_paths: 可选显式指定回编的 `_vectors.csv` 列表；为空时自动扫描 `EditableVectors/`。
+        refresh_visuals: 是否同步刷新热力图与 `#vec_id` 编号图。
+
+    返回：
+        包含 `recompiled_files` 与 `audit_report` 的结果字典。
+    """
+    laser1_dir = os.path.join(project_dir, "laser1")
+    edit_dir = os.path.join(laser1_dir, "EditableVectors")
+    vis_dir = os.path.join(laser1_dir, "VisualOutput")
+    global_cfg, sidecar = _load_global_cfg_from_project(project_dir)
+    parts_meta = sidecar.get("parts", {})
+
+    if csv_paths is None:
+        targets = sorted(glob.glob(os.path.join(edit_dir, "part_*_layer_*_vectors.csv")))
+    else:
+        targets = list(csv_paths)
+
+    if not targets:
+        raise FileNotFoundError(f"在 '{edit_dir}' 中未找到任何可回编的 *_vectors.csv 文件。")
+
+    render_hm = render_vm = None
+    if refresh_visuals:
+        from .visualizer import render_layer_heatmap as render_hm, render_vector_id_map as render_vm
+
+    recompiled_files: List[str] = []
+    for csv_file in targets:
+        m = _VECTOR_CSV_RE.match(os.path.basename(csv_file))
+        if not m:
+            raise ValueError(f"文件名 '{csv_file}' 不符合 'part_{{i}}_layer_{{j}}_vectors.csv' 规范。")
+        pid, lyr = int(m.group(1)), int(m.group(2))
+        min_dwell = float(parts_meta.get(str(pid), {}).get("min_spot_dwell_s", 0.000050))
+
+        edited_vecs = load_edited_vectors_csv(csv_file)
+        out_txt = os.path.join(laser1_dir, f"laser_1_part_{pid}_layer_{lyr}.txt")
+        write_layer_txt(out_txt, edited_vecs, global_cfg=global_cfg, min_spot_dwell_s=min_dwell)
+        recompiled_files.append(out_txt)
+        if render_hm is not None and render_vm is not None:
+            render_hm(edited_vecs, pid, lyr, os.path.join(vis_dir, f"Power_Speed_Heatmap_Part_{pid}_Layer_{lyr}.png"), dpi=global_cfg.visualize_max_dpi)
+            render_vm(edited_vecs, pid, lyr, os.path.join(vis_dir, f"Vector_ID_Map_Part_{pid}_Layer_{lyr}.png"), dpi=global_cfg.visualize_max_dpi)
+
+    audit_report = audit_project_directory(project_dir, global_cfg.base_plate_x_mm, global_cfg.base_plate_y_mm)
+    return {"project_dir": project_dir, "recompiled_files": recompiled_files, "audit_report": audit_report}
+
+
+def export_starter_template(out_path: str) -> str:
+    """导出标准 SolidifyX v2.0 参数配置模板 CSV。"""
+    return write_template_csv(out_path)

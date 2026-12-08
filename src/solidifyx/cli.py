@@ -1,0 +1,253 @@
+"""SolidifyX v2.0 命令行接口（CLI）入口模块（空参数自动启动桌面 GUI 工作台）。
+
+支持子命令：
+    - 无参数 / `gui`: 启动三页签双语桌面工作台（Build & Layout / Vector Editor / Visualize & Benchmark）；
+    - `edit <project_dir>`: 直接打开指定工程的 Tab 2 逐轨迹精调编辑器；
+    - `build`: 从配置 CSV 编译生成湖大 PBF-LB 机器文件并自动运行 `audit` 审计；
+    - `export-vectors`: 从已有工程导出一批可编辑轨迹表 `_vectors.csv` 及编号图；
+    - `compile-vectors`: 将编辑后的 `_vectors.csv` 安全回编至机器 `.txt` 并审计；
+    - `apply-rules`: 将跨层模板/空间 ROI `override_rules.json` 离线广播至既有工程；
+    - `visualize`: 为既有工程生成热力图/编号图、扫描动画 GIF 及纯离线 3D HTML 预览；
+    - `benchmark`: 运行四方案（Baseline / 方案 A / 方案 B / 隔层合并）五维消融对比基准；
+    - `audit`: 独立执行上机前湖大协议审计；
+    - `template`: 导出标准配置 CSV 模板。
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+from typing import List, Optional
+
+from .compiler import audit_project_directory
+from .metrics import evaluate_compiled_project, run_ablation_benchmark
+from .override_rules import apply_ruleset_to_project, load_override_ruleset
+from .pipeline import (
+    build_project_from_csv,
+    compile_project_from_csv,
+    export_starter_template,
+    export_vectors_from_project,
+    recompile_edited_vectors,
+)
+from .vector_io import import_machine_txt_to_vectors
+from .version_info import get_app_title
+
+_LAYER_TXT_RE = re.compile(r"^laser_1_part_(\d+)_layer_(\d+)\.txt$")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """构建命令行参数解析器。"""
+    parser = argparse.ArgumentParser(
+        prog="solidifyx",
+        description=f"{get_app_title()} — 面向复杂截面的粉末床激光熔融路径规划与逐轨迹编译器",
+    )
+    parser.add_argument("-V", "--version", action="version", version=get_app_title())
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_gui = sub.add_parser("gui", help="启动 SolidifyX v2.0 三页签桌面工作台")
+    p_gui.add_argument("--project", default=None, help="启动时自动加载的工程根目录")
+
+    p_edit = sub.add_parser("edit", help="直接进入 Tab 2 逐轨迹交互精调界面")
+    p_edit.add_argument("project_dir", help="工程根目录路径")
+
+    p_build = sub.add_parser("build", help="从配置 CSV 编译生成湖大机器文件并执行协议审计")
+    p_build.add_argument("csv_path", help="SolidifyX 配置 CSV 路径")
+    p_build.add_argument("-o", "--output", default="output", help="输出根目录（默认 ./output）")
+    p_build.add_argument("-n", "--name", default=None, help="可选自定义工程输出目录名")
+    p_build.add_argument(
+        "--strict-layout",
+        action="store_true",
+        help="检测到 A 级严重碰撞时立即中止，不继续输出机器文件",
+    )
+    p_build.add_argument(
+        "--with-visuals",
+        action="store_true",
+        help="编译同时生成离线静态检查图与交互 HTML（默认仅纯编译+审计，零渲染开销）",
+    )
+
+    p_exp = sub.add_parser("export-vectors", help="从已有工程导出可编辑 _vectors.csv")
+    p_exp.add_argument("project_dir", help="工程根目录路径")
+    p_exp.add_argument("--part", type=int, default=None, help="指定零件编号（缺省全部）")
+    p_exp.add_argument("--layers", default="all", help="导出层范围（如 '1-5,10' 或 'all'）")
+
+    p_comp = sub.add_parser("compile-vectors", help="将编辑后的 _vectors.csv 回编为机器 TXT")
+    p_comp.add_argument("project_dir", help="工程根目录路径")
+    p_comp.add_argument("csv_files", nargs="*", help="可选指定回编 CSV 路径（缺省扫描 EditableVectors/）")
+    p_comp.add_argument("--no-vis", action="store_true", help="回编后跳过刷新热力图与编号图")
+
+    p_rules = sub.add_parser("apply-rules", help="应用跨层模板/空间 ROI 规则 JSON 并重审计工程")
+    p_rules.add_argument("project_dir", help="工程根目录路径")
+    p_rules.add_argument("rules_json", help="override_rules.json 路径")
+
+    p_vis = sub.add_parser("visualize", help="离线生成热力图、编号图、扫描 GIF 动画与 3D HTML")
+    p_vis.add_argument("project_dir", help="工程根目录路径")
+    p_vis.add_argument("--part", type=int, default=1, help="目标零件编号（默认 1）")
+    p_vis.add_argument("--layer", type=int, default=1, help="目标层号（默认 1）")
+    p_vis.add_argument("--gif", action="store_true", help="导出单层扫描动画 GIF")
+    p_vis.add_argument("--html3d", action="store_true", help="导出纯离线 3D 交互 HTML")
+
+    p_bench = sub.add_parser("benchmark", help="运行四方案消融对比基准与五维量化评估")
+    p_bench.add_argument("-o", "--output", default="benchmark_output", help="Benchmark 输出目录")
+    p_bench.add_argument("--csv", default=None, help="可选自定义对比 CSV（缺省使用三类代表构型）")
+
+    p_audit = sub.add_parser("audit", help="对既有机器文件工程目录执行协议合规审计")
+    p_audit.add_argument("project_dir", help="工程根目录路径")
+    p_audit.add_argument("--min-dwell", type=float, default=0.000050, help="最小点熔驻留下限 (s)")
+
+    p_tpl = sub.add_parser("template", help="导出标准 SolidifyX v2.0 配置 CSV 模板")
+    p_tpl.add_argument("out_path", help="模板 CSV 输出路径")
+
+    return parser
+
+
+def _handle_visualize(args: argparse.Namespace) -> int:
+    """执行离线工程图、GIF 动画与 3D HTML 生成子命令（惰性加载可视化器）。"""
+    from .visualizer import render_layer_heatmap, render_vector_id_map
+    from .visualizer_ext import render_3d_interactive_html, render_scan_animation
+
+    proj = os.path.abspath(args.project_dir)
+    vis_dir = os.path.join(proj, "laser1", "VisualOutput")
+    txt_path = os.path.join(proj, "laser1", f"laser_1_part_{args.part}_layer_{args.layer}.txt")
+    if not os.path.exists(txt_path):
+        print(f"[ERROR] 找不到目标层机器文件: {txt_path}")
+        return 1
+
+    vecs = import_machine_txt_to_vectors(txt_path)
+    hm = render_layer_heatmap(
+        vecs, args.part, args.layer,
+        os.path.join(vis_dir, f"Power_Speed_Heatmap_Part_{args.part}_Layer_{args.layer}.png"),
+    )
+    vm = render_vector_id_map(
+        vecs, args.part, args.layer,
+        os.path.join(vis_dir, f"Vector_ID_Map_Part_{args.part}_Layer_{args.layer}.png"),
+    )
+    print(f"Visual plots written: {hm}, {vm}")
+
+    if args.gif:
+        gif = render_scan_animation(
+            vecs, args.part, args.layer,
+            os.path.join(vis_dir, f"Scan_Animation_Part_{args.part}_Layer_{args.layer}.gif"),
+        )
+        print(f"Animation written: {gif}")
+    if args.html3d:
+        h3d = render_3d_interactive_html(proj)
+        print(f"Interactive 3D HTML written: {h3d}")
+
+    evaluate_compiled_project(proj, save_outputs=True)
+    return 0
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """CLI 与桌面 GUI 统一主入口函数，返回进程退出码（0 表示成功）。"""
+    eff_argv = sys.argv[1:] if argv is None else list(argv)
+    if not eff_argv:
+        from .gui import run_gui
+
+        run_gui()
+        return 0
+
+    parser = _build_parser()
+    args = parser.parse_args(eff_argv)
+
+    if args.command == "gui":
+        from .gui import run_gui
+
+        run_gui(initial_project_dir=args.project, initial_tab=0)
+        return 0
+
+    if args.command == "edit":
+        from .gui import run_gui
+
+        run_gui(initial_project_dir=args.project_dir, initial_tab=1)
+        return 0
+
+    if args.command == "build":
+        runner = build_project_from_csv if args.with_visuals else compile_project_from_csv
+        res = runner(
+            csv_path=args.csv_path,
+            output_root=args.output,
+            project_name=args.name,
+            allow_collision=not args.strict_layout,
+        )
+        print(res["conflict_report"].format_summary())
+        if res.get("aborted"):
+            extra_vis = f"布局图: {res['overview_path']}" if res.get("overview_path") else "已跳过可视化渲染"
+            print(f"[Aborted] 检测到零件碰撞，已停止编译。{extra_vis}")
+            return 2
+        rep = res["audit_report"]
+        print(
+            f"[Build Done] {res['project_dir']} | Files={rep.checked_files}, "
+            f"Vectors={rep.total_vectors} (Lines={rep.line_vectors}, Spots={rep.spot_vectors})"
+        )
+        if not rep.passed:
+            for err in rep.errors:
+                print(f"  [AUDIT ERROR] {err}")
+            return 1
+        print("[Audit PASS] 100% 符合湖大 PBF-LB 机器文件协议。")
+        return 0
+
+    if args.command == "export-vectors":
+        files = export_vectors_from_project(
+            project_dir=args.project_dir,
+            part_id=args.part,
+            layer_spec=args.layers,
+        )
+        print(f"Exported {len(files)} editable vector CSV(s).")
+        return 0
+
+    if args.command == "compile-vectors":
+        res = recompile_edited_vectors(
+            project_dir=args.project_dir,
+            csv_paths=args.csv_files or None,
+            refresh_visuals=not args.no_vis,
+        )
+        rep = res["audit_report"]
+        print(f"Recompiled {len(res['recompiled_files'])} layer file(s).")
+        if not rep.passed:
+            for err in rep.errors:
+                print(f"  [AUDIT ERROR] {err}")
+            return 1
+        print("[Audit PASS] 回编文件已通过协议审计。")
+        return 0
+
+    if args.command == "apply-rules":
+        ruleset = load_override_ruleset(args.rules_json)
+        res = apply_ruleset_to_project(args.project_dir, ruleset)
+        rep = res["audit_report"]
+        print(f"Applied rules: {res['total_hits']} hits across {len(res['updated_files'])} file(s).")
+        return 0 if rep.passed else 1
+
+    if args.command == "visualize":
+        return _handle_visualize(args)
+
+    if args.command == "benchmark":
+        res = run_ablation_benchmark(output_dir=args.output, csv_path=args.csv)
+        print(f"Benchmark complete ({len(res['records'])} runs). Summary: {res['summary_csv']}")
+        print(f"Comparison chart: {res['chart_path']}")
+        return 0
+
+    if args.command == "audit":
+        rep = audit_project_directory(
+            project_dir=args.project_dir,
+            min_spot_dwell_s=args.min_dwell,
+        )
+        print(
+            f"Audit Result: {'PASS' if rep.passed else 'FAIL'} | "
+            f"Files={rep.checked_files}, Vectors={rep.total_vectors}"
+        )
+        for err in rep.errors:
+            print(f"  [ERROR] {err}")
+        return 0 if rep.passed else 1
+
+    if args.command == "template":
+        saved = export_starter_template(args.out_path)
+        print(f"Template written to: {saved}")
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

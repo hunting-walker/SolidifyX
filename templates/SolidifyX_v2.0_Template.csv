@@ -1,0 +1,95 @@
+﻿Base_plate_size_x,# 基板 X 尺寸 (mm; 仅在 C 列填写),100,
+Base_plate_size_y,# 基板 Y 尺寸 (mm; 仅在 C 列填写),100,
+Layer_thickness,# 名义层厚 (um; CLI 模式优先由图层 Z 差推导),30,
+Wait_time_before_layer,# 每层前等待时间 (s; C 列全局),0,
+Wait_time_after_layer,# 每层后等待时间 (s; C 列全局),5,
+Time_decimal_places,"# 第 6~8 列时间精度小数位 (3~6, 默认 6)",6,
+Empty_layer_policy,# 空层保护策略: placeholder | error,placeholder,
+Visualize_max_dpi,# 离线可视化最大 DPI (C 列全局),300,
+Parts_No,# 零件编号 (每列一个零件),1,2
+Laser_No,# 激光器编号 (单激光固定 1),1,1
+Geometry_source,# 几何源: cli (复杂截面主模式) | rect (v1.0矩形模式),cli,rect
+Cli_file_path,# 实体 Magics .cli 文件路径 (相对或绝对),samples/complex_nested_part.cli,
+Support_cli_file_path,# 可选配套支撑 .cli 文件路径,,
+Support_entity_ids,"# 单文件CLI中属于支撑的Entity ID列表(逗号分隔,可选)",,
+Coordinate_mode,# 坐标映射: keep_magics | override,keep_magics,override
+Part_coordinate_x,# 基板全局 X 坐标 (mm; override/rect 使用),0,25
+Part_coordinate_y,# 基板全局 Y 坐标 (mm; override/rect 使用),0,0
+Sample_size_x,# rect 模式试样 X 尺寸 (mm),,4
+Sample_size_y,# rect 模式试样 Y 尺寸 (mm),,4
+Part_layer_start,# rect 起始层 (cli 模式由 Z 网格自动决定),1,1
+Part_layer_end,# rect 终止层 (cli 模式由 Z 网格自动决定),5,5
+Melt_strategy,# 熔融策略: 1=线扫 | 2=矩形点熔 | 3=蜂窝点熔 | 4=回形线(外->内) | 5=回形线(内->外),1,3
+Line_interlace_mode,# 隔行线扫轮次序: sequential | halving (对半最大间距),sequential,
+Pure_scan_mode,# 纯度约束: adaptive | full_spot | full_line,adaptive,adaptive
+Power_hatch,# 填充激光功率 (W),120,100
+Scan_speed_hatch,# 填充线扫速度 (mm/s; Melt_strategy=1),600,
+Line_offset_hatch,# 扫描线间距 (mm),0.25,
+Line_order_hatch,# 跳线子轮次 (>=1),2,
+Spot_dwell_time,# 单点驻留出光时间 (s; Melt_strategy>1),,0.002
+Spot_offset_x,# 相邻点 X 间距 (mm),,0.25
+Spot_offset_y,# 相邻点 Y 间距 (mm; Hex 模式忽略),,0.25
+Spot_order_x,# X 向跳点步数 (>=1),,2
+Spot_order_y,# Y 向跳点步数 (Hex 模式忽略),,2
+Wait_time_before_melt,# 每条向量出光前等待 (s),0,0
+Wait_time_after_melt,# 每条向量出光后等待 (s),0,0
+Wait_time_after_round,# 点熔每子轮次末点额外冷却等待 (s),0,0.05
+Rotate_angle,# 首层基准旋转角 (deg),0,0
+Switch_interlayer_rotate,"# 是否开启层间旋转 (1=是, 0=否)",1,1
+Interlayer_rotate_step,# cli 模式层间旋转步长 (deg; 默认 67),67,60
+Interlayer_offset_x,# 层间错位 X (mm; Hex 模式填 0/1/2 对应 AAA/ABAB/ABCABC),0,1
+Interlayer_offset_y,# 层间错位 Y (mm),0,0
+Switch_contour,# 是否开启轮廓扫描 (1/0),1,1
+Power_contour,# 轮廓激光功率 (W),110,100
+Scan_speed_contour,# 轮廓扫描速度 (mm/s),500,500
+Contour_offset,# rect 模式轮廓偏置 (mm),0,0
+Beam_compensation,# cli 模式首圈光斑半宽内缩 (mm),0.04,
+Contour_loops,# cli 模式轮廓圈数,1,1
+Contour_spacing,# cli 模式多圈轮廓间距 (mm),0.08,
+Contour_hatch_overlap,# cli 轮廓与净填充域搭接量 (mm),0.02,
+Contour_seam_shift,# cli 轮廓逐层接缝起止点分散 (1/0),1,0
+Contour_order,# 轮廓相对填充执行序: before_hatch | after_hatch,before_hatch,before_hatch
+Switch_support,# rect 底部支撑开关 (1/0),0,0
+Power_support,# 支撑功率 (W),80,80
+Scan_speed_support,# 支撑速度 (mm/s),600,600
+Support_mesh_number_x,# rect # 网格 X 线数,2,2
+Support_mesh_number_y,# rect # 网格 Y 线数,2,2
+Switch_adaptive_zoning,# 是否启用特征自适应分区 (1/0),1,0
+Downskin_layers,# 下表面回溯层数,1,1
+Upskin_layers,# 上表面前瞻层数,1,1
+Overhang_angle_threshold,# 临界自支撑悬垂角 (deg; 陡于此角不判悬垂),45,45
+Min_skin_width,# 最小上下表皮有效宽度 (mm; 滤除假悬垂细条),0.15,0.15
+Thinwall_threshold,# 薄壁判定半宽阈值 w_thin (mm),0.25,0.25
+Zone_overlap,# 相邻特征区间搭接宽度 (mm),0.02,0.02
+Downskin_power,# 下表面激光功率 (W),80,
+Downskin_speed,# 下表面扫描速度 (mm/s),700,
+Downskin_strategy,# 下表面策略: 0=继承 | 1=线扫 | 2=矩形点 | 3=蜂窝点,0,
+Downskin_dwell_time,# 下表面点熔驻留时间 (s),0.0015,
+Upskin_power,# 上表面激光功率 (W),90,
+Upskin_speed,# 上表面扫描速度 (mm/s),600,
+Upskin_strategy,# 上表面策略: 0=继承 | 1=线扫 | 2=矩形点 | 3=蜂窝点,0,
+Upskin_dwell_time,# 上表面点熔驻留时间 (s),0.0018,
+Thinwall_power,# 薄壁激光功率 (W),85,
+Thinwall_speed,# 薄壁中轴扫描速度 (mm/s),650,
+Thinwall_strategy,# 薄壁策略: medial (Voronoi中轴) | spot (点熔),medial,
+Thinwall_dwell_time,# 薄壁点熔补填驻留时间 (s),0.0015,
+Core_combine_layers,# Core 隔层合并系数 (1=不合并; 2=每2层合并),1,1
+Switch_island_partition,# 棋盘格岛屿分区开关 (1/0),0,0
+Island_size,# 棋盘格岛尺寸 (mm),5.0,5.0
+Island_min_area_ratio,# 碎块合并阈值 (占岛面积比例),0.15,0.15
+Switch_monotone_decomp,# 凹区/多孔单调连通分解开关 (1/0),1,0
+Switch_tsp_sort,# 区域间最近邻+2-opt TSP 空跳优化开关 (1/0),1,0
+Switch_upwind_sort,# 逆保护气流向带分层排序开关 (1/0),1,0
+Gas_flow_angle,# 保护气流向角 (deg),0,0
+Jump_speed_estimate,# 振镜空跳估算速度 (mm/s),2500,2500
+Switch_short_vec_control,# 短向量降功/等能量点熔/冷却补偿开关 (1/0),1,0
+Short_vec_min_len,# 最短有效线扫长度 L_min (mm),0.05,0.05
+Short_vec_crit_len,# 短向量功率衰减临界长度 L_crit (mm),0.40,0.40
+Short_vec_min_power_ratio,# 短向量功率下限比 alpha_min,0.55,0.55
+Thermal_relax_time,# 局部回转热弛豫时间阈值 (s),0.002,0.002
+Min_spot_dwell,# 硬件最小点熔驻留时间下限 (s),0.000050,0.000050
+Export_editable_vectors,# 导出可编辑轨迹 CSV: 0 | all | 如 '1-3',1-2,1
+Switch_create_zone_view,# 生成特征分区检查图 (1/0),1,0
+Switch_create_jump_view,# 生成空跳优化前后对比图 (1/0),1,0
+Switch_create_vector_id_view,# 生成 #vec_id 与方向箭头编号图 (1/0),1,1
+Switch_create_local spatial view,# 生成单层功率/速度着色热力图 (1/0),1,1

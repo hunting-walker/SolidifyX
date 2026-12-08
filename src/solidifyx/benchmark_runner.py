@@ -1,0 +1,234 @@
+"""SolidifyX v2.0 跨构型消融对比实验（Benchmark）调度运行器模块。"""
+
+from __future__ import annotations
+
+import csv
+import json
+import os
+import time
+import tracemalloc
+from dataclasses import asdict
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from .csv_parser import parse_csv_config, serialize_project_csv
+from .metrics import evaluate_compiled_project
+from .models import GlobalConfig, PartConfig
+from .pipeline import build_project_from_csv
+from .version_info import get_resource_root
+
+_SCHEME_SWITCHES: Dict[str, Dict[str, str]] = {
+    "Baseline": dict(zone="0", island="0", mono="0", tsp="0", upwind="0", short="0", core="1"),
+    "Scheme_A": dict(zone="0", island="1", mono="1", tsp="1", upwind="1", short="0", core="1"),
+    "Scheme_B": dict(zone="1", island="0", mono="1", tsp="1", upwind="1", short="1", core="1"),
+    "Scheme_B_HullCore": dict(zone="1", island="0", mono="1", tsp="1", upwind="1", short="1", core="2"),
+}
+
+
+def _write_benchmark_csv(
+    out_csv: str,
+    entity_cli: str,
+    support_cli: str,
+    scheme: str,
+) -> str:
+    """为指定标准构型与消融方案生成临时工艺 CSV 配置文件。"""
+    sw = _SCHEME_SWITCHES[scheme]
+    gcfg = GlobalConfig(base_plate_x_mm=120.0, base_plate_y_mm=120.0, visualize_max_dpi=120)
+    part = PartConfig(
+        part_id=1, geometry_source="cli", cli_file_path=os.path.abspath(entity_cli),
+        support_cli_file_path=os.path.abspath(support_cli) if support_cli else "",
+        coordinate_mode="keep_magics", power_hatch_w=140.0, scan_speed_hatch_mm_s=700.0,
+        line_offset_hatch_mm=0.22, line_order_hatch=1, power_contour_w=110.0,
+        scan_speed_contour_mm_s=550.0, beam_compensation_mm=0.04, contour_loops=1,
+        contour_spacing_mm=0.08, contour_hatch_overlap_mm=0.02, thinwall_threshold_mm=0.35,
+        min_skin_width_mm=0.18, island_size_mm=4.5, export_editable_vectors="all",
+        switch_create_local_view=0, switch_adaptive_zoning=int(sw["zone"]),
+        core_combine_layers=int(sw["core"]), switch_island_partition=int(sw["island"]),
+        switch_monotone_decomp=int(sw["mono"]), switch_tsp_sort=int(sw["tsp"]),
+        switch_upwind_sort=int(sw["upwind"]), switch_short_vec_control=int(sw["short"]),
+    )
+    return serialize_project_csv(gcfg, [part], out_csv)
+
+
+def _clone_csv_with_scheme(src_csv: str, out_csv: str, scheme: str) -> str:
+    """复制既有 CSV 并覆写消融开关行（保留用户原始多零件几何与核心工艺配置）。"""
+    switches = _SCHEME_SWITCHES[scheme]
+    key_override = {
+        "Switch_adaptive_zoning": switches["zone"],
+        "Switch_island_partition": switches["island"],
+        "Switch_monotone_decomp": switches["mono"],
+        "Switch_tsp_sort": switches["tsp"],
+        "Switch_upwind_sort": switches["upwind"],
+        "Switch_short_vec_control": switches["short"],
+        "Core_combine_layers": switches["core"],
+        "Switch_create_local spatial view": "0",
+        "Export_editable_vectors": "all",
+    }
+
+    with open(src_csv, "r", encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.reader(f))
+
+    src_dir = os.path.dirname(os.path.abspath(src_csv))
+    valid_part_cols: List[int] = []
+    for r in rows:
+        if r and r[0].strip() == "Parts_No":
+            valid_part_cols = [idx for idx in range(2, len(r)) if r[idx].strip()]
+            break
+    if not valid_part_cols:
+        valid_part_cols = [2]
+
+    seen_keys = set()
+    n_cols = max((len(r) for r in rows), default=max(valid_part_cols) + 1)
+    out_rows: List[List[str]] = []
+    for r in rows:
+        if not r:
+            continue
+        k = r[0].strip()
+        seen_keys.add(k)
+        new_r = list(r)
+        if k in ("Cli_file_path", "Support_cli_file_path", "Override_rules_path"):
+            for idx in range(2, len(new_r)):
+                p = new_r[idx].strip().strip('"').strip("'").strip()
+                if p:
+                    new_r[idx] = os.path.normpath(p if os.path.isabs(p) else os.path.join(src_dir, p))
+        if k in key_override:
+            while len(new_r) < max(3, n_cols):
+                new_r.append("")
+            for idx in valid_part_cols:
+                new_r[idx] = key_override[k]
+        out_rows.append(new_r)
+
+    for k, val in key_override.items():
+        if k not in seen_keys:
+            row = [k, "# Benchmark override"] + [""] * max(1, n_cols - 2)
+            for idx in valid_part_cols:
+                row[idx] = val
+            out_rows.append(row)
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_csv)), exist_ok=True)
+    with open(out_csv, "w", encoding="utf-8-sig", newline="") as f:
+        csv.writer(f).writerows(out_rows)
+    return out_csv
+
+
+def _discover_default_archetypes(repo_root: Optional[str] = None) -> List[Tuple[str, str, str]]:
+    """定位或生成标准三构型数据集 `(name, entity_cli, support_cli)`（兼容 PyInstaller 打包）。"""
+    root = repo_root or get_resource_root()
+    samples_dir = os.path.join(root, "templates", "samples")
+    expected = [
+        ("PlanarTopology", os.path.join(samples_dir, "archetype1_planar_topology.cli"), ""),
+        (
+            "OverhangBracket",
+            os.path.join(samples_dir, "archetype2_overhang_bracket.cli"),
+            os.path.join(samples_dir, "archetype2_support.cli"),
+        ),
+        ("MultiIslandLattice", os.path.join(samples_dir, "archetype3_multi_island_lattice.cli"), ""),
+    ]
+    if not all(os.path.exists(ent) and (not sup or os.path.exists(sup)) for _, ent, sup in expected):
+        script_path = os.path.join(root, "scripts", "make_sample_cli.py")
+        if os.path.exists(script_path):
+            import importlib.util
+
+            spec = importlib.util.spec_from_file_location("make_sample_cli", script_path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                gen_fn = getattr(mod, "generate_default_samples", None) or getattr(mod, "generate_all_samples", None)
+                if gen_fn is not None:
+                    gen_fn(samples_dir)
+    missing = [p for _, ent, sup in expected for p in ((ent, sup) if sup else (ent,)) if not os.path.exists(p)]
+    if missing:
+        raise FileNotFoundError(f"未找到默认 Benchmark 样例 CLI (resource_root={root}): {missing}")
+    return expected
+
+
+def run_ablation_benchmark(
+    output_dir: str,
+    csv_path: Optional[str] = None,
+    schemes: Sequence[str] = ("Baseline", "Scheme_A", "Scheme_B", "Scheme_B_HullCore"),
+) -> Dict[str, Any]:
+    """执行跨构型全自动消融对比测试（Baseline vs 方案 A vs 方案 B vs 隔层合并）。"""
+    abs_out = os.path.abspath(output_dir)
+    cfg_dir = os.path.join(abs_out, "configs")
+    runs_dir = os.path.join(abs_out, "runs")
+    os.makedirs(cfg_dir, exist_ok=True)
+    os.makedirs(runs_dir, exist_ok=True)
+
+    tasks: List[Tuple[str, str, str]] = []
+    if csv_path is not None:
+        arch_name = os.path.splitext(os.path.basename(csv_path))[0]
+        tasks.append((arch_name, os.path.abspath(csv_path), "custom_csv"))
+    else:
+        tasks.extend(_discover_default_archetypes())
+
+    records: List[Dict[str, Any]] = []
+    was_tracing = tracemalloc.is_tracing()
+    if not was_tracing:
+        tracemalloc.start()
+
+    try:
+        for arch_name, src_path, src_kind in tasks:
+            for sch in schemes:
+                run_csv = os.path.join(cfg_dir, f"{arch_name}_{sch}.csv")
+                if src_kind == "custom_csv":
+                    _clone_csv_with_scheme(src_path, run_csv, sch)
+                else:
+                    _write_benchmark_csv(run_csv, src_path, src_kind, sch)
+
+                _, parsed_parts = parse_csv_config(run_csv)
+                short_min = min((p.short_vec_min_len_mm for p in parsed_parts), default=0.05)
+                relax_t = min((p.thermal_relax_time_s for p in parsed_parts), default=0.002)
+                jump_v = max((p.jump_speed_estimate_mm_s for p in parsed_parts), default=2500.0)
+
+                tracemalloc.reset_peak()
+                t0 = time.perf_counter()
+                res = build_project_from_csv(
+                    csv_path=run_csv,
+                    output_root=runs_dir,
+                    project_name=f"{arch_name}_{sch}",
+                    allow_collision=True,
+                )
+                wall_s = time.perf_counter() - t0
+                _, peak_bytes = tracemalloc.get_traced_memory()
+                peak_mb = peak_bytes / (1024.0 * 1024.0)
+
+                m = evaluate_compiled_project(
+                    project_dir=res["project_dir"],
+                    scheme_name=sch,
+                    archetype_name=arch_name,
+                    wall_time_s=wall_s,
+                    peak_memory_mb=peak_mb,
+                    short_vec_min_len_mm=short_min,
+                    thermal_relax_time_s=relax_t,
+                    jump_speed_estimate_mm_s=jump_v,
+                    save_outputs=True,
+                )
+                records.append(asdict(m))
+    finally:
+        if not was_tracing:
+            tracemalloc.stop()
+
+    summary_csv = os.path.join(abs_out, "benchmark_summary.csv")
+    if records:
+        with open(summary_csv, "w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(records[0].keys()))
+            writer.writeheader()
+            writer.writerows(records)
+
+    report_json = os.path.join(abs_out, "benchmark_report.json")
+    with open(report_json, "w", encoding="utf-8") as f:
+        json.dump(records, f, ensure_ascii=False, indent=2)
+
+    from .visualizer_ext import render_benchmark_comparison_chart
+
+    chart_path = render_benchmark_comparison_chart(
+        records,
+        out_path=os.path.join(abs_out, "Benchmark_Ablation_Comparison.png"),
+    )
+
+    return {
+        "output_dir": abs_out,
+        "records": records,
+        "summary_csv": summary_csv,
+        "report_json": report_json,
+        "chart_path": chart_path,
+    }

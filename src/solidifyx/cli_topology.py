@@ -1,0 +1,352 @@
+"""Magics CLI 2.0 头部与单层指令解码、几何清洗及奇偶深度嵌套拓扑重建模块。
+
+功能职责：
+    1. 解析 CLI 2.0 文件头（`$$BINARY` / `$$ASCII`、`$$UNITS`、`$$HEADEREND`）；
+    2. 解码 ASCII 与 Binary 小端单层几何流（`$$POLYLINE`、`$$HATCHES`），并按 `dir=2` 及可选
+       `support_entity_ids` 拆分实体闭合环、单文件闭合支撑环、开放折线与填充线段；
+    3. `clean_polyline_points`: 清洗多段线中的连续重复点、微米级噪声微边及共线冗余中间点；
+    4. `reconstruct_multipolygon`: 利用**面积降序 + 点包含祖先深度奇偶性**重建任意多层嵌套截面多边形。
+
+坐标系约定：
+    所有输入输出坐标均以毫米（mm）表示，可根据 `shift_xy_mm` 平移至零件局部坐标系。
+"""
+
+from __future__ import annotations
+
+import math
+import struct
+from typing import Dict, List, Optional, Sequence, Set, Tuple
+
+from shapely.geometry import MultiPolygon, Point, Polygon
+from shapely.ops import unary_union
+from shapely.validation import make_valid
+
+from .models import POLYLINE_CLEAN_EPS_MM
+
+# Binary CLI 2.0 命令字常量（小端 uint16）
+BIN_CMD_LAYER_LONG = 127    # float32 z
+BIN_CMD_LAYER_SHORT = 128   # uint16 z
+BIN_CMD_POLY_SHORT = 129    # uint16 id, dir, n, coords...
+BIN_CMD_POLY_LONG = 130     # int32 id, dir, n, float32 coords...
+BIN_CMD_HATCH_SHORT = 131   # uint16 id, n, coords...
+BIN_CMD_HATCH_LONG = 132    # int32 id, n, float32 coords...
+
+
+def parse_header_bytes(raw_bytes: bytes) -> Tuple[bool, float, int]:
+    """解析 CLI 文件头部（ASCII 与 Binary 共用），返回 `(is_binary, units_mm, geom_start_offset)`。"""
+    end_marker = b"$$HEADEREND"
+    idx = raw_bytes.find(end_marker)
+    if idx < 0:
+        raise ValueError("非法 CLI 文件：缺少 $$HEADEREND 标记。")
+
+    header_text = raw_bytes[:idx].decode("ascii", errors="ignore")
+    is_binary = False
+    units_mm = 1.0
+
+    for raw_line in header_text.splitlines():
+        line = raw_line.strip()
+        upper = line.upper()
+        if upper.startswith("$$BINARY"):
+            is_binary = True
+        elif upper.startswith("$$ASCII"):
+            is_binary = False
+        elif upper.startswith("$$UNITS/"):
+            val_str = line.split("/", 1)[1].strip()
+            try:
+                units_mm = float(val_str)
+            except ValueError as exc:
+                raise ValueError(f"CLI $$UNITS 值非法: '{val_str}'") from exc
+            if units_mm <= 0.0:
+                raise ValueError(f"CLI $$UNITS 必须 > 0（当前为 {units_mm}）。")
+
+    # 跳过 $$HEADEREND 紧随的换行符，确保二进制流指针准确对齐首条 CI 记录
+    geom_start = idx + len(end_marker)
+    while geom_start < len(raw_bytes) and raw_bytes[geom_start : geom_start + 1] in (b"\r", b"\n"):
+        geom_start += 1
+
+    return is_binary, units_mm, geom_start
+
+
+def _route_polyline(
+    poly_id: int,
+    direction: int,
+    pts: List[Tuple[float, float]],
+    closed_rings: List[List[Tuple[float, float]]],
+    open_polylines: List[List[Tuple[float, float]]],
+    support_entity_ids: Optional[Set[int]],
+    out_support_rings: Optional[List[List[Tuple[float, float]]]],
+    out_closed_ids: Optional[Set[int]],
+) -> None:
+    """按 direction 与支撑 Entity ID 规则将单条多段线分流至对应几何通道。"""
+    if not pts:
+        return
+    if direction == 2:
+        open_polylines.append(pts)
+        return
+    if out_closed_ids is not None:
+        out_closed_ids.add(poly_id)
+    if support_entity_ids and poly_id in support_entity_ids and out_support_rings is not None:
+        out_support_rings.append(pts)
+    else:
+        closed_rings.append(pts)
+
+
+def parse_ascii_layer_payload(
+    text: str,
+    units_mm: float,
+    shift_xy_mm: Tuple[float, float] = (0.0, 0.0),
+    support_entity_ids: Optional[Set[int]] = None,
+    out_support_rings: Optional[List[List[Tuple[float, float]]]] = None,
+    out_closed_ids: Optional[Set[int]] = None,
+) -> Tuple[List[List[Tuple[float, float]]], List[List[Tuple[float, float]]], List[Tuple[float, float, float, float]]]:
+    """解析 ASCII CLI 单层文本体，拆分闭合实体环、单文件支撑环、开放折线与内部填充线。"""
+    sx, sy = shift_xy_mm
+    closed_rings: List[List[Tuple[float, float]]] = []
+    open_polylines: List[List[Tuple[float, float]]] = []
+    hatch_segments: List[Tuple[float, float, float, float]] = []
+
+    merged_lines: List[str] = []
+    for raw_line in text.splitlines():
+        s = raw_line.strip()
+        if not s or s.startswith("//"):
+            continue
+        if s.startswith("$$"):
+            merged_lines.append(s)
+        elif merged_lines:
+            merged_lines[-1] = merged_lines[-1] + " " + s
+
+    for line in merged_lines:
+        upper = line.upper()
+        if upper.startswith("$$POLYLINE/"):
+            nums = [tok.strip() for tok in line.split("/", 1)[1].split(",") if tok.strip()]
+            if len(nums) < 5:
+                continue
+            poly_id = int(float(nums[0]))
+            direction = int(float(nums[1]))
+            n_pts = int(float(nums[2]))
+            coord_vals = [float(v) * units_mm for v in nums[3 : 3 + 2 * n_pts]]
+            pts = [
+                (coord_vals[k] - sx, coord_vals[k + 1] - sy)
+                for k in range(0, len(coord_vals) - 1, 2)
+            ]
+            _route_polyline(
+                poly_id, direction, pts, closed_rings, open_polylines,
+                support_entity_ids, out_support_rings, out_closed_ids,
+            )
+        elif upper.startswith("$$HATCHES/"):
+            nums = [tok.strip() for tok in line.split("/", 1)[1].split(",") if tok.strip()]
+            if len(nums) < 6:
+                continue
+            n_hatches = int(float(nums[1]))
+            coord_vals = [float(v) * units_mm for v in nums[2 : 2 + 4 * n_hatches]]
+            for k in range(0, len(coord_vals) - 3, 4):
+                hatch_segments.append(
+                    (
+                        coord_vals[k] - sx,
+                        coord_vals[k + 1] - sy,
+                        coord_vals[k + 2] - sx,
+                        coord_vals[k + 3] - sy,
+                    )
+                )
+    return closed_rings, open_polylines, hatch_segments
+
+
+def parse_binary_layer_payload(
+    payload: bytes,
+    units_mm: float,
+    shift_xy_mm: Tuple[float, float] = (0.0, 0.0),
+    support_entity_ids: Optional[Set[int]] = None,
+    out_support_rings: Optional[List[List[Tuple[float, float]]]] = None,
+    out_closed_ids: Optional[Set[int]] = None,
+) -> Tuple[List[List[Tuple[float, float]]], List[List[Tuple[float, float]]], List[Tuple[float, float, float, float]]]:
+    """解析 Binary CLI 2.0 单层二进制切片体（小端字节序）。"""
+    sx, sy = shift_xy_mm
+    closed_rings: List[List[Tuple[float, float]]] = []
+    open_polylines: List[List[Tuple[float, float]]] = []
+    hatch_segments: List[Tuple[float, float, float, float]] = []
+
+    pos = 0
+    total = len(payload)
+    while pos + 2 <= total:
+        (ci,) = struct.unpack_from("<H", payload, pos)
+        pos += 2
+        if ci == BIN_CMD_LAYER_LONG:
+            pos += 4
+        elif ci == BIN_CMD_LAYER_SHORT:
+            pos += 2
+        elif ci in (BIN_CMD_POLY_SHORT, BIN_CMD_POLY_LONG):
+            fmt_hdr = "<HHH" if ci == BIN_CMD_POLY_SHORT else "<iii"
+            hdr_size = 6 if ci == BIN_CMD_POLY_SHORT else 12
+            val_fmt = "H" if ci == BIN_CMD_POLY_SHORT else "f"
+            val_size = 2 if ci == BIN_CMD_POLY_SHORT else 4
+            poly_id, direction, n_pts = struct.unpack_from(fmt_hdr, payload, pos)
+            pos += hdr_size
+            coords = struct.unpack_from(f"<{2 * n_pts}{val_fmt}", payload, pos)
+            pos += 2 * n_pts * val_size
+            pts = [
+                (coords[k] * units_mm - sx, coords[k + 1] * units_mm - sy)
+                for k in range(0, 2 * n_pts, 2)
+            ]
+            _route_polyline(
+                int(poly_id), int(direction), pts, closed_rings, open_polylines,
+                support_entity_ids, out_support_rings, out_closed_ids,
+            )
+        elif ci in (BIN_CMD_HATCH_SHORT, BIN_CMD_HATCH_LONG):
+            fmt_hdr = "<HH" if ci == BIN_CMD_HATCH_SHORT else "<ii"
+            hdr_size = 4 if ci == BIN_CMD_HATCH_SHORT else 8
+            val_fmt = "H" if ci == BIN_CMD_HATCH_SHORT else "f"
+            val_size = 2 if ci == BIN_CMD_HATCH_SHORT else 4
+            _, n_hatches = struct.unpack_from(fmt_hdr, payload, pos)
+            pos += hdr_size
+            coords = struct.unpack_from(f"<{4 * n_hatches}{val_fmt}", payload, pos)
+            pos += 4 * n_hatches * val_size
+            for k in range(0, 4 * n_hatches, 4):
+                hatch_segments.append(
+                    (
+                        coords[k] * units_mm - sx,
+                        coords[k + 1] * units_mm - sy,
+                        coords[k + 2] * units_mm - sx,
+                        coords[k + 3] * units_mm - sy,
+                    )
+                )
+        else:
+            raise ValueError(f"Binary CLI 遇到未知命令字 CI={ci}（偏移 {pos - 2}）。")
+
+    return closed_rings, open_polylines, hatch_segments
+
+
+def clean_polyline_points(
+    pts: Sequence[Tuple[float, float]],
+    eps_mm: float = POLYLINE_CLEAN_EPS_MM,
+) -> List[Tuple[float, float]]:
+    """清洗多段线中的连续重复点、低于阈值微边及共线冗余中间点。"""
+    if len(pts) < 2:
+        return list(pts)
+
+    dedup: List[Tuple[float, float]] = [pts[0]]
+    for px, py in pts[1:]:
+        lx, ly = dedup[-1]
+        if math.hypot(px - lx, py - ly) > eps_mm:
+            dedup.append((px, py))
+
+    # 若首尾闭合重合，移除末点以便统一按环形处理
+    if len(dedup) >= 2 and math.hypot(dedup[-1][0] - dedup[0][0], dedup[-1][1] - dedup[0][1]) <= eps_mm:
+        dedup.pop()
+
+    if len(dedup) < 3:
+        return dedup
+
+    cleaned: List[Tuple[float, float]] = []
+    n = len(dedup)
+    for i in range(n):
+        p_prev = dedup[(i - 1) % n]
+        p_curr = dedup[i]
+        p_next = dedup[(i + 1) % n]
+        v1x, v1y = p_curr[0] - p_prev[0], p_curr[1] - p_prev[1]
+        v2x, v2y = p_next[0] - p_curr[0], p_next[1] - p_curr[1]
+        len1 = math.hypot(v1x, v1y)
+        len2 = math.hypot(v2x, v2y)
+        if len1 <= eps_mm or len2 <= eps_mm:
+            continue
+        cross = abs(v1x * v2y - v1y * v2x)
+        if cross / max(len1, len2) > eps_mm or (v1x * v2x + v1y * v2y) < 0.0:
+            cleaned.append(p_curr)
+    return cleaned if len(cleaned) >= 3 else dedup
+
+
+def _signed_area(pts: Sequence[Tuple[float, float]]) -> float:
+    """使用鞋带公式计算闭合多边形有向面积（mm²）。"""
+    area = 0.0
+    n = len(pts)
+    for i in range(n):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % n]
+        area += x1 * y2 - x2 * y1
+    return 0.5 * area
+
+
+def _ensure_multipolygon(geom) -> MultiPolygon:
+    """将任意 Shapely 几何体规整为仅包含有效面域的 MultiPolygon。"""
+    if geom is None or geom.is_empty:
+        return MultiPolygon()
+    if not geom.is_valid:
+        geom = make_valid(geom)
+    if geom.is_empty:
+        return MultiPolygon()
+    if isinstance(geom, Polygon):
+        return MultiPolygon([geom]) if geom.area > 1e-9 else MultiPolygon()
+    if isinstance(geom, MultiPolygon):
+        polys = [p for p in geom.geoms if p.area > 1e-9]
+        return MultiPolygon(polys) if polys else MultiPolygon()
+    polys: List[Polygon] = []
+    for sub in getattr(geom, "geoms", []):
+        if isinstance(sub, Polygon) and sub.area > 1e-9:
+            polys.append(sub)
+        elif isinstance(sub, MultiPolygon):
+            polys.extend(p for p in sub.geoms if p.area > 1e-9)
+    return MultiPolygon(polys) if polys else MultiPolygon()
+
+
+def reconstruct_multipolygon(rings: Sequence[Sequence[Tuple[float, float]]]) -> MultiPolygon:
+    """基于奇偶深度包含树（Containment Tree）重建任意多层嵌套截面多边形。"""
+    valid_rings: List[Tuple[float, List[Tuple[float, float]], Polygon]] = []
+    for raw_ring in rings:
+        cleaned = clean_polyline_points(raw_ring)
+        if len(cleaned) < 3:
+            continue
+        area_abs = abs(_signed_area(cleaned))
+        if area_abs <= 1e-8:
+            continue
+        poly = Polygon(cleaned)
+        if not poly.is_valid:
+            repaired = make_valid(poly)
+            for sub in _ensure_multipolygon(repaired).geoms:
+                ext_coords = list(sub.exterior.coords)[:-1]
+                if len(ext_coords) >= 3 and sub.area > 1e-8:
+                    ext_poly = Polygon(ext_coords)
+                    valid_rings.append((ext_poly.area, ext_coords, ext_poly))
+                for interior in sub.interiors:
+                    int_coords = list(interior.coords)[:-1]
+                    if len(int_coords) >= 3:
+                        int_poly = Polygon(int_coords)
+                        if int_poly.area > 1e-8:
+                            valid_rings.append((int_poly.area, int_coords, int_poly))
+        else:
+            valid_rings.append((area_abs, cleaned, poly))
+
+    if not valid_rings:
+        return MultiPolygon()
+
+    valid_rings.sort(key=lambda item: item[0], reverse=True)
+    n = len(valid_rings)
+    depths: List[int] = [0] * n
+    parents: List[Optional[int]] = [None] * n
+
+    for i in range(n):
+        poly_i = valid_rings[i][2]
+        probe_pt: Point = poly_i.representative_point()
+        ancestors = [j for j in range(i) if valid_rings[j][2].covers(probe_pt)]
+        depths[i] = len(ancestors)
+        if ancestors:
+            parents[i] = ancestors[-1]
+
+    holes_by_shell: Dict[int, List[List[Tuple[float, float]]]] = {
+        i: [] for i in range(n) if depths[i] % 2 == 0
+    }
+    for i in range(n):
+        if depths[i] % 2 == 1 and parents[i] is not None and parents[i] in holes_by_shell:
+            holes_by_shell[parents[i]].append(valid_rings[i][1])
+
+    polygons: List[Polygon] = []
+    for shell_idx, hole_list in holes_by_shell.items():
+        poly = Polygon(valid_rings[shell_idx][1], holes=hole_list)
+        if not poly.is_valid:
+            polygons.extend(_ensure_multipolygon(make_valid(poly)).geoms)
+        elif poly.area > 1e-8:
+            polygons.append(poly)
+
+    if not polygons:
+        return MultiPolygon()
+    if len(polygons) == 1:
+        return MultiPolygon(polygons)
+    return _ensure_multipolygon(unary_union(polygons))
