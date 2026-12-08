@@ -66,6 +66,11 @@ def test_web_api_end_to_end_sse_build_open_and_layer_fallback(tmp_path: Path) ->
     js_res = client.get(js_match.group(1))
     assert js_res.status_code == 200
     assert "javascript" in js_res.headers.get("content-type", "").lower()
+    assert js_res.headers.get("cache-control") == "no-store"
+    etag = js_res.headers.get("etag", '"dummy"')
+    js_reval = client.get(js_match.group(1), headers={"If-None-Match": etag})
+    assert js_reval.status_code == 200
+    assert "javascript" in js_reval.headers.get("content-type", "").lower()
 
     # 2) 排布预览接口
     cli_path = _write_demo_cli(tmp_path / "web_part.cli")

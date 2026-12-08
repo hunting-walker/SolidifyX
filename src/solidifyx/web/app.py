@@ -61,6 +61,21 @@ def _ensure_web_mimetypes() -> None:
 _ensure_web_mimetypes()
 
 
+class _LocalNoCacheStaticFiles(StaticFiles):
+    """本地离线工作台静态资源服务：禁用 304 协商缓存以防浏览器复用旧 MIME/bundle。"""
+
+    def file_response(
+        self,
+        full_path: Any,
+        stat_result: os.stat_result,
+        scope: Any,
+        status_code: int = 200,
+    ) -> FileResponse:
+        response = FileResponse(full_path, status_code=status_code, stat_result=stat_result)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+
 def _resolve_frontend_dist() -> Optional[str]:
     """定位编译后的 Vite 前端静态资源目录（兼容源码树与 PyInstaller 打包）。"""
     cand = os.path.join(get_resource_root(), "frontend", "dist")
@@ -180,11 +195,14 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
     if dist_dir is not None:
         assets_dir = os.path.join(dist_dir, "assets")
         if os.path.isdir(assets_dir):
-            app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+            app.mount("/assets", _LocalNoCacheStaticFiles(directory=assets_dir), name="assets")
 
         @app.get("/")
         def serve_index() -> FileResponse:
-            return FileResponse(os.path.join(dist_dir, "index.html"))
+            return FileResponse(
+                os.path.join(dist_dir, "index.html"),
+                headers={"Cache-Control": "no-store"},
+            )
 
     return app
 
