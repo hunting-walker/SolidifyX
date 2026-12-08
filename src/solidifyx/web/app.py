@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import mimetypes
 import os
 import socket
 import sys
@@ -47,6 +48,19 @@ class BuildStartReq(BaseModel):
     force_export_all_vectors: bool = True
 
 
+def _ensure_web_mimetypes() -> None:
+    """强制覆盖 Windows 注册表中可能被污染为 text/plain 的静态资源 MIME 类型。"""
+    mimetypes.init()
+    mimetypes.add_type("text/javascript", ".js")
+    mimetypes.add_type("text/javascript", ".mjs")
+    mimetypes.add_type("text/css", ".css")
+    mimetypes.add_type("image/svg+xml", ".svg")
+    mimetypes.add_type("application/json", ".json")
+
+
+_ensure_web_mimetypes()
+
+
 def _resolve_frontend_dist() -> Optional[str]:
     """定位编译后的 Vite 前端静态资源目录（兼容源码树与 PyInstaller 打包）。"""
     cand = os.path.join(get_resource_root(), "frontend", "dist")
@@ -57,6 +71,7 @@ def _resolve_frontend_dist() -> Optional[str]:
 
 def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
     """构建 SolidifyX v2.0 本地 Web 工作台 FastAPI 实例。"""
+    _ensure_web_mimetypes()
     app = FastAPI(title=get_app_title(), version=get_display_version())
     job_mgr = BuildJobManager()
     init_proj = os.path.abspath(initial_project_dir) if (initial_project_dir and os.path.isdir(initial_project_dir)) else None

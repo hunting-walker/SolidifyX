@@ -61,6 +61,11 @@ def test_web_api_end_to_end_sse_build_open_and_layer_fallback(tmp_path: Path) ->
     root_html = client.get("/")
     assert root_html.status_code == 200
     assert "http://" not in root_html.text and "https://" not in root_html.text
+    js_match = re.search(r'src="(/assets/[^"]+\.js)"', root_html.text)
+    assert js_match is not None
+    js_res = client.get(js_match.group(1))
+    assert js_res.status_code == 200
+    assert "javascript" in js_res.headers.get("content-type", "").lower()
 
     # 2) 排布预览接口
     cli_path = _write_demo_cli(tmp_path / "web_part.cli")
