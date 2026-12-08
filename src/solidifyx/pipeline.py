@@ -14,7 +14,8 @@ import glob
 import json
 import os
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+import time
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .cli_loader import CliLayerSpan
 from .compiler import (
@@ -52,13 +53,10 @@ def _summarize_layer_vectors(
     """统计单层向量条数、分区分布与局部坐标包围盒，供写入 `manifest.json`。"""
     zone_counts: Dict[str, int] = {}
     spot_count = 0
-    line_count = 0
     for v in active_txt_vectors:
         zone_counts[v.zone] = zone_counts.get(v.zone, 0) + 1
         if v.is_spot:
             spot_count += 1
-        else:
-            line_count += 1
     if active_txt_vectors:
         xs = [c for v in active_txt_vectors for c in (v.x1, v.x2)]
         ys = [c for v in active_txt_vectors for c in (v.y1, v.y2)]
@@ -70,7 +68,7 @@ def _summarize_layer_vectors(
         "layer_num": layer_num,
         "total_vectors": len(layer_vectors),
         "active_vectors": len(active_txt_vectors),
-        "line_vectors": line_count,
+        "line_vectors": len(active_txt_vectors) - spot_count,
         "spot_vectors": spot_count,
         "zone_counts": zone_counts,
         "local_bounds_mm": bbox,
@@ -82,6 +80,8 @@ def compile_project_from_csv(
     output_root: str,
     project_name: Optional[str] = None,
     allow_collision: bool = True,
+    on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+    force_export_all_vectors: bool = False,
 ) -> Dict[str, Any]:
     """纯无头编译内核入口：零 `matplotlib` / 零 `visualizer` 导入完成端到端编译与审计。"""
     return build_project_from_csv(
@@ -90,6 +90,8 @@ def compile_project_from_csv(
         project_name=project_name,
         allow_collision=allow_collision,
         generate_visuals=False,
+        on_progress=on_progress,
+        force_export_all_vectors=force_export_all_vectors,
     )
 
 
@@ -99,6 +101,8 @@ def build_project_from_csv(
     project_name: Optional[str] = None,
     allow_collision: bool = True,
     generate_visuals: bool = True,
+    on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+    force_export_all_vectors: bool = False,
 ) -> Dict[str, Any]:
     """根据 CSV 配置执行端到端编译、布局检测、按需导出与协议审计。
 
@@ -121,6 +125,7 @@ def build_project_from_csv(
     edit_dir = os.path.join(laser1_dir, "EditableVectors")
     os.makedirs(laser1_dir, exist_ok=True)
 
+    t_start = time.perf_counter()
     # --------------------------------------------------------------------------
     # Pass 1: 复用共享排布内核（CLI 索引 + 全局 Z 网格 + 布局定位 + 逐层碰撞校验）
     # --------------------------------------------------------------------------
@@ -132,6 +137,15 @@ def build_project_from_csv(
     placements = prepared.placements
     eff_thick = prepared.effective_thickness_um
     conflict_report = prepared.conflict_report
+
+    if on_progress is not None:
+        on_progress({
+            "event": "layout",
+            "has_severe_collision": conflict_report.has_severe_collision,
+            "summary": conflict_report.format_summary(),
+            "floating_z_warning": prepared.floating_z_warning,
+            "elapsed_s": round(time.perf_counter() - t_start, 3),
+        })
 
     generated_plots: List[str] = []
     overview_path = ""
@@ -167,11 +181,15 @@ def build_project_from_csv(
     # --------------------------------------------------------------------------
     exported_vector_csvs: List[str] = []
     layer_summaries: List[Dict[str, Any]] = []
+    total_layer_tasks = sum(pl.layer_end - pl.layer_start + 1 for pl in placements)
+    done_layer_tasks = 0
 
     for part, placement in zip(part_configs, placements):
         pid = part.part_id
-        export_layers = parse_layer_selection(
-            part.export_editable_vectors, placement.layer_start, placement.layer_end
+        export_layers = (
+            set(range(placement.layer_start, placement.layer_end + 1))
+            if force_export_all_vectors
+            else parse_layer_selection(part.export_editable_vectors, placement.layer_start, placement.layer_end)
         )
         rep_layers = {
             placement.layer_start,
@@ -242,9 +260,19 @@ def build_project_from_csv(
                 global_cfg=global_cfg,
                 min_spot_dwell_s=part.min_spot_dwell_s,
             )
-            layer_summaries.append(
-                _summarize_layer_vectors(pid, layer_num, layer_vectors, active_txt_vectors)
-            )
+            summary_item = _summarize_layer_vectors(pid, layer_num, layer_vectors, active_txt_vectors)
+            layer_summaries.append(summary_item)
+            done_layer_tasks += 1
+            if on_progress is not None:
+                on_progress({
+                    "event": "layer",
+                    "part_id": pid,
+                    "layer_num": layer_num,
+                    "done_layers": done_layer_tasks,
+                    "total_layers": total_layer_tasks,
+                    "vectors": summary_item["active_vectors"],
+                    "elapsed_s": round(time.perf_counter() - t_start, 3),
+                })
 
             if layer_num in export_layers:
                 vec_csv = os.path.join(edit_dir, f"part_{pid}_layer_{layer_num}_vectors.csv")
@@ -292,6 +320,15 @@ def build_project_from_csv(
         base_plate_y_mm=global_cfg.base_plate_y_mm,
         min_spot_dwell_s=min((p.min_spot_dwell_s for p in part_configs), default=0.000050),
     )
+    if on_progress is not None:
+        on_progress({
+            "event": "audit",
+            "passed": audit_report.passed,
+            "checked_files": audit_report.checked_files,
+            "total_vectors": audit_report.total_vectors,
+            "errors": audit_report.errors,
+            "elapsed_s": round(time.perf_counter() - t_start, 3),
+        })
 
     return {
         "aborted": False,
@@ -330,39 +367,26 @@ def _render_layer_visuals(
 
     pid = part.part_id
     if part.switch_create_local_view == 1:
-        generated_plots.append(
-            render_layer_heatmap(layer_vectors, pid, layer_num, os.path.join(vis_dir, f"Power_Speed_Heatmap_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi)
-        )
+        generated_plots.append(render_layer_heatmap(layer_vectors, pid, layer_num, os.path.join(vis_dir, f"Power_Speed_Heatmap_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi))
     if part.switch_create_zone_view == 1 and plan_res.zones is not None:
-        generated_plots.append(
-            render_zone_partition(plan_res.zones, plan_res.thinwall_vectors, pid, layer_num, os.path.join(vis_dir, f"Zone_Partition_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi)
-        )
+        generated_plots.append(render_zone_partition(plan_res.zones, plan_res.thinwall_vectors, pid, layer_num, os.path.join(vis_dir, f"Zone_Partition_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi))
     if part.switch_create_jump_view == 1:
-        generated_plots.append(
-            render_jump_comparison(plan_res.raw_unoptimized_vectors, layer_vectors, pid, layer_num, os.path.join(vis_dir, f"Jump_Comparison_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi)
-        )
+        generated_plots.append(render_jump_comparison(plan_res.raw_unoptimized_vectors, layer_vectors, pid, layer_num, os.path.join(vis_dir, f"Jump_Comparison_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi))
     if part.switch_create_vector_id_view == 1 and (layer_num in export_layers or layer_num == layer_start):
-        generated_plots.append(
-            render_vector_id_map(layer_vectors, pid, layer_num, os.path.join(vis_dir, f"Vector_ID_Map_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi)
-        )
+        generated_plots.append(render_vector_id_map(layer_vectors, pid, layer_num, os.path.join(vis_dir, f"Vector_ID_Map_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi))
     if part.switch_create_animation == 1 and (layer_num in export_layers or layer_num == layer_start):
-        generated_plots.append(
-            render_scan_animation(active_txt_vectors, pid, layer_num, os.path.join(vis_dir, f"Scan_Animation_Part_{pid}_Layer_{layer_num}.gif"), dpi=min(dpi, 150))
-        )
+        generated_plots.append(render_scan_animation(active_txt_vectors, pid, layer_num, os.path.join(vis_dir, f"Scan_Animation_Part_{pid}_Layer_{layer_num}.gif"), dpi=min(dpi, 150)))
 
 
 def _load_global_cfg_from_project(project_dir: str) -> Tuple[GlobalConfig, Dict[str, Any]]:
     """从工程 `manifest.json` 或 sidecar JSON 恢复 GlobalConfig 与各零件审计参数。"""
     manifest_path = os.path.join(project_dir, "manifest.json")
-    sidecar_path = os.path.join(
-        project_dir, "laser1", "VisualOutput", "laser_1_visualization_params.json"
-    )
+    sidecar_path = os.path.join(project_dir, "laser1", "VisualOutput", "laser_1_visualization_params.json")
     sidecar: Dict[str, Any] = {}
     meta_cand = manifest_path if os.path.exists(manifest_path) else sidecar_path
     if os.path.exists(meta_cand):
         with open(meta_cand, "r", encoding="utf-8") as f:
             sidecar = json.load(f)
-
     global_cfg = GlobalConfig(
         base_plate_x_mm=float(sidecar.get("base_plate_x_mm", 100.0)),
         base_plate_y_mm=float(sidecar.get("base_plate_y_mm", 100.0)),
@@ -374,79 +398,46 @@ def _load_global_cfg_from_project(project_dir: str) -> Tuple[GlobalConfig, Dict[
 
 
 def export_vectors_from_project(
-    project_dir: str,
-    part_id: Optional[int] = None,
-    layer_spec: str = "all",
-    generate_visuals: bool = True,
+    project_dir: str, part_id: Optional[int] = None, layer_spec: str = "all", generate_visuals: bool = True,
 ) -> List[str]:
     """将既有工程目录中的 8 列机器 `.txt` 逆向导出为可编辑 `_vectors.csv`（可选导出编号图）。"""
     laser1_dir = os.path.join(project_dir, "laser1")
-    edit_dir = os.path.join(laser1_dir, "EditableVectors")
-    vis_dir = os.path.join(laser1_dir, "VisualOutput")
+    edit_dir, vis_dir = os.path.join(laser1_dir, "EditableVectors"), os.path.join(laser1_dir, "VisualOutput")
     global_cfg, _ = _load_global_cfg_from_project(project_dir)
-
     render_vec_map = None
     if generate_visuals:
         from .visualizer import render_vector_id_map as render_vec_map
-
     exported: List[str] = []
     for fpath in sorted(glob.glob(os.path.join(laser1_dir, "laser_1_part_*_layer_*.txt"))):
         m = _LAYER_TXT_RE.match(os.path.basename(fpath))
         if not m:
             continue
         pid, lyr = int(m.group(1)), int(m.group(2))
-        if part_id is not None and pid != part_id:
-            continue
-        if layer_spec != "all" and lyr not in parse_layer_selection(layer_spec, 1, 999999):
+        if (part_id is not None and pid != part_id) or (layer_spec != "all" and lyr not in parse_layer_selection(layer_spec, 1, 999999)):
             continue
         vecs = import_machine_txt_to_vectors(fpath)
         out_csv = os.path.join(edit_dir, f"part_{pid}_layer_{lyr}_vectors.csv")
         export_layer_vectors_csv(out_csv, vecs, time_decimals=global_cfg.time_decimal_places)
         if render_vec_map is not None:
-            render_vec_map(
-                vecs,
-                part_id=pid,
-                layer_num=lyr,
-                out_path=os.path.join(vis_dir, f"Vector_ID_Map_Part_{pid}_Layer_{lyr}.png"),
-                dpi=global_cfg.visualize_max_dpi,
-            )
+            render_vec_map(vecs, part_id=pid, layer_num=lyr, out_path=os.path.join(vis_dir, f"Vector_ID_Map_Part_{pid}_Layer_{lyr}.png"), dpi=global_cfg.visualize_max_dpi)
         exported.append(out_csv)
     return exported
 
 
 def recompile_edited_vectors(
-    project_dir: str,
-    csv_paths: Optional[Sequence[str]] = None,
-    refresh_visuals: bool = True,
+    project_dir: str, csv_paths: Optional[Sequence[str]] = None, refresh_visuals: bool = True,
 ) -> Dict[str, Any]:
-    """Stage 2：读取人工/脚本编辑后的 `_vectors.csv` 回编为机器 `.txt` 并强制过审计。
-
-    参数：
-        project_dir: 目标工程根目录（内含 `laser1/`）。
-        csv_paths: 可选显式指定回编的 `_vectors.csv` 列表；为空时自动扫描 `EditableVectors/`。
-        refresh_visuals: 是否同步刷新热力图与 `#vec_id` 编号图。
-
-    返回：
-        包含 `recompiled_files` 与 `audit_report` 的结果字典。
-    """
+    """Stage 2：读取人工/脚本编辑后的 `_vectors.csv` 回编为机器 `.txt` 并强制过审计。"""
     laser1_dir = os.path.join(project_dir, "laser1")
-    edit_dir = os.path.join(laser1_dir, "EditableVectors")
-    vis_dir = os.path.join(laser1_dir, "VisualOutput")
+    edit_dir, vis_dir = os.path.join(laser1_dir, "EditableVectors"), os.path.join(laser1_dir, "VisualOutput")
     global_cfg, sidecar = _load_global_cfg_from_project(project_dir)
     parts_meta = sidecar.get("parts", {})
-
-    if csv_paths is None:
-        targets = sorted(glob.glob(os.path.join(edit_dir, "part_*_layer_*_vectors.csv")))
-    else:
-        targets = list(csv_paths)
-
+    targets = sorted(glob.glob(os.path.join(edit_dir, "part_*_layer_*_vectors.csv"))) if csv_paths is None else list(csv_paths)
     if not targets:
         raise FileNotFoundError(f"在 '{edit_dir}' 中未找到任何可回编的 *_vectors.csv 文件。")
-
     render_hm = render_vm = None
     if refresh_visuals:
         from .visualizer import render_layer_heatmap as render_hm, render_vector_id_map as render_vm
-
     recompiled_files: List[str] = []
     for csv_file in targets:
         m = _VECTOR_CSV_RE.match(os.path.basename(csv_file))
@@ -454,7 +445,6 @@ def recompile_edited_vectors(
             raise ValueError(f"文件名 '{csv_file}' 不符合 'part_{{i}}_layer_{{j}}_vectors.csv' 规范。")
         pid, lyr = int(m.group(1)), int(m.group(2))
         min_dwell = float(parts_meta.get(str(pid), {}).get("min_spot_dwell_s", 0.000050))
-
         edited_vecs = load_edited_vectors_csv(csv_file)
         out_txt = os.path.join(laser1_dir, f"laser_1_part_{pid}_layer_{lyr}.txt")
         write_layer_txt(out_txt, edited_vecs, global_cfg=global_cfg, min_spot_dwell_s=min_dwell)
@@ -462,7 +452,6 @@ def recompile_edited_vectors(
         if render_hm is not None and render_vm is not None:
             render_hm(edited_vecs, pid, lyr, os.path.join(vis_dir, f"Power_Speed_Heatmap_Part_{pid}_Layer_{lyr}.png"), dpi=global_cfg.visualize_max_dpi)
             render_vm(edited_vecs, pid, lyr, os.path.join(vis_dir, f"Vector_ID_Map_Part_{pid}_Layer_{lyr}.png"), dpi=global_cfg.visualize_max_dpi)
-
     audit_report = audit_project_directory(project_dir, global_cfg.base_plate_x_mm, global_cfg.base_plate_y_mm)
     return {"project_dir": project_dir, "recompiled_files": recompiled_files, "audit_report": audit_report}
 

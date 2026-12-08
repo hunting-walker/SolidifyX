@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import ast
 import os
-import tkinter as tk
 from pathlib import Path
 
 from solidifyx.cli_loader import build_global_z_grid, index_cli_file, inspect_cli_summary
@@ -24,11 +23,9 @@ from solidifyx.csv_serializer import (
     clone_part_as_doe_grid,
     serialize_project_csv,
 )
-from solidifyx.gui import SolidifyXWorkbenchApp
 from solidifyx.metrics import evaluate_compiled_project
-from solidifyx.models import GlobalConfig, PartConfig, ScanVector
+from solidifyx.models import GlobalConfig, PartConfig
 from solidifyx.pipeline import build_project_from_csv
-from solidifyx.vector_io import export_layer_vectors_csv, import_machine_txt_to_vectors
 
 
 def _write_demo_cli(path: Path, box_size: float = 6.0, thin_wall: bool = False) -> None:
@@ -102,81 +99,8 @@ def test_cli_inspector_serializer_and_doe_grid_roundtrip(tmp_path: Path) -> None
     assert met.thinwall_vectors > 0
 
 
-def test_new_project_wizard_companion_pairing_and_tab1_sync(tmp_path: Path) -> None:
-    """测试新建工程向导自动配对 *_support.cli、DoE 克隆及同步 Tab 1 排布预览。"""
-    ent_cli = tmp_path / "impeller.cli"
-    sup_cli = tmp_path / "impeller_support.cli"
-    _write_demo_cli(ent_cli, box_size=6.0, thin_wall=False)
-    _write_support_cli(sup_cli)
-
-    root = tk.Tk()
-    root.withdraw()
-    try:
-        app = SolidifyXWorkbenchApp(root)
-        app.var_out_root.set(str(tmp_path / "ws_out"))
-        wiz = app.open_new_project_wizard()
-        wiz.var_proj_name.set("ImpellerDoE")
-
-        # 同时传入实体与配套支撑 CLI：应只新增 1 个实体零件并自动填充 support_cli_file_path
-        added = wiz.add_cli_files([str(ent_cli), str(sup_cli)])
-        assert len(added) == 1
-        assert os.path.abspath(added[0].support_cli_file_path) == str(sup_cli)
-
-        wiz.clone_selected_doe_grid(rows=1, cols=2, gap_mm=6.0, delta_power_w=0.0, delta_speed=120.0)
-        assert len(wiz.parts) == 2
-
-        saved_csv = wiz.save_and_finish()
-        expected_csv = tmp_path / "ws_out" / "ImpellerDoE" / "ImpellerDoE_config.csv"
-        assert Path(saved_csv) == expected_csv and expected_csv.exists()
-        assert Path(app.var_csv_path.get()) == expected_csv
-        assert app.var_proj_name.get() == "ImpellerDoE"
-    finally:
-        root.destroy()
-
-
-def test_editor_standalone_file_and_filters(tmp_path: Path) -> None:
-    """测试 Tab 2 免工程打开独立单文件、Type/Len<= 筛选与单层审计写回。"""
-    vecs = [
-        ScanVector(x1=0.0, y1=0.0, x2=1.0, y2=0.0, power_w=100.0, speed_or_dwell=500.0, is_spot=False, vec_id=1, exec_order=1),
-        ScanVector(x1=0.0, y1=0.5, x2=4.0, y2=0.5, power_w=120.0, speed_or_dwell=600.0, is_spot=False, vec_id=2, exec_order=2),
-        ScanVector(x1=2.0, y1=2.0, x2=2.0, y2=2.0, power_w=90.0, speed_or_dwell=0.002, is_spot=True, vec_id=3, exec_order=3),
-    ]
-    standalone_csv = tmp_path / "loose_part_1_layer_1_vectors.csv"
-    export_layer_vectors_csv(str(standalone_csv), vecs)
-
-    root = tk.Tk()
-    root.withdraw()
-    try:
-        app = SolidifyXWorkbenchApp(root, initial_tab=1)
-        ed = app.tab_editor
-        ed.load_standalone_file(str(standalone_csv))
-        assert ed.standalone_mode is True and len(ed.vectors) == 3
-
-        ed.var_type_filter.set("line")
-        ed.var_max_len.set("1.5")
-        ed._refresh_tree()
-        assert ed.visible_indices == [0]
-
-        ed.var_type_filter.set("all")
-        ed.var_max_len.set("")
-        ed._refresh_tree()
-        ed.select_indices([0])
-        ed.var_power_mode.set("set")
-        ed.var_power_v1.set("165.0")
-        ed.apply_current_batch_params()
-
-        rep = ed.save_and_audit_current_layer()
-        assert rep.passed and rep.total_vectors == 3
-        txt_out = tmp_path / "loose_part_1_layer_1.txt"
-        assert txt_out.exists()
-        reloaded = import_machine_txt_to_vectors(str(txt_out))
-        assert abs(reloaded[0].power_w - 165.0) < 1e-2
-    finally:
-        root.destroy()
-
-
-def test_floating_z_layer_thickness_and_hidpi_window_sizing(tmp_path: Path) -> None:
-    """验证悬空 Z_min 切片不误算首层层厚，且高分屏下 GUI 窗口自动按屏幕占比展开。"""
+def test_floating_z_layer_thickness(tmp_path: Path) -> None:
+    """验证悬空 Z_min 切片不误算首层层厚。"""
     float_cli = tmp_path / "floating_z14.cli"
     lines = ["$$HEADERSTART", "$$ASCII", "$$UNITS/1.000000", "$$VERSION/200", "$$HEADEREND", "$$GEOMETRYSTART"]
     for z in (14.0, 14.125, 14.250):
@@ -199,25 +123,11 @@ def test_floating_z_layer_thickness_and_hidpi_window_sizing(tmp_path: Path) -> N
         assert m_zg.layer_thickness_um[0] == 125.0
         assert inspect_cli_summary(str(magics_cli)).is_floating_z is True
 
-    # 高分屏自适应几何校验（withdraw 状态下按实际申请尺寸与 minsize/target 断言不退回 1280x820）
-    root = tk.Tk()
-    root.withdraw()
-    try:
-        SolidifyXWorkbenchApp(root)
-        root.update_idletasks()
-        target_w, target_h = getattr(root, "_applied_geometry")
-        min_w, _ = root.minsize()
-        assert target_w >= int(root.winfo_screenwidth() * 0.70)
-        assert target_h >= int(root.winfo_screenheight() * 0.70)
-        assert target_w > root.winfo_reqwidth() and min_w >= int(root.winfo_screenwidth() * 0.43)
-    finally:
-        root.destroy()
-
 
 def test_all_source_modules_within_line_budget_and_tk_isolated() -> None:
-    """审计 src/solidifyx 下每个源码文件均 <= 480 行且非 GUI 模块不导入 tkinter。"""
+    """审计 src/solidifyx 下每个源码文件均 <= 480 行且全包零 tkinter 导入。"""
     src_pkg = Path(__file__).resolve().parents[1] / "src" / "solidifyx"
-    gui_files = {"gui.py", "editor_gui.py", "editor_dialogs.py", "wizard_gui.py", "gui_widgets.py"}
+    gui_files: set[str] = set()
     oversized = []
     for py_file in sorted(src_pkg.rglob("*.py")):
         lines = py_file.read_text(encoding="utf-8").splitlines()

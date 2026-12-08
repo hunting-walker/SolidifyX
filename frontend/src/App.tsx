@@ -1,0 +1,714 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  exportTemplateCsv,
+  fetchHealth,
+  fetchLayerData,
+  fetchLayoutPreview,
+  openProjectDir,
+  startBuildJob,
+} from "./api";
+import { FsPickerModal } from "./components/FsPickerModal";
+import { ThreeViewport, type ViewportHandle } from "./components/ThreeViewport";
+import type {
+  CameraPreset,
+  ColorMode,
+  LayerQueryResponse,
+  LayoutPreviewResponse,
+  LogEntry,
+  ProjectOpenResponse,
+  StackMode,
+  ViewMode,
+  ZoneKey,
+} from "./types";
+import { ZONE_META } from "./types";
+
+const ALL_ZONES_ON: Record<ZoneKey, boolean> = {
+  contour: true,
+  core: true,
+  downskin: true,
+  upskin: true,
+  thinwall: true,
+  support: true,
+};
+
+export const App: React.FC = () => {
+  const viewportRef = useRef<ViewportHandle | null>(null);
+  const logSeqRef = useRef(1);
+
+  const [version, setVersion] = useState("2.0.0");
+  const [csvPath, setCsvPath] = useState("templates/SolidifyX_v2.0_Template.csv");
+  const [outputRoot, setOutputRoot] = useState("output");
+  const [projectName, setProjectName] = useState("");
+  const [allowCollision, setAllowCollision] = useState(true);
+  const [exportAllSemantics, setExportAllSemantics] = useState(true);
+  const [building, setBuilding] = useState(false);
+  const [buildProgress, setBuildProgress] = useState<{ done: number; total: number } | null>(null);
+
+  const [pickerMode, setPickerMode] = useState<"csv" | "project" | null>(null);
+  const [project, setProject] = useState<ProjectOpenResponse | null>(null);
+  const [layoutPreview, setLayoutPreview] = useState<LayoutPreviewResponse | null>(null);
+  const [displayMode, setDisplayMode] = useState<"toolpath" | "layout">("toolpath");
+
+  const [viewMode, setViewMode] = useState<ViewMode>("3d");
+  const [stackMode, setStackMode] = useState<StackMode>("cutaway3d");
+  const [partFilter, setPartFilter] = useState<number | "all">("all");
+  const [activeLayer, setActiveLayer] = useState(1);
+  const [rangeStart, setRangeStart] = useState(1);
+  const [rangeEnd, setRangeEnd] = useState(1);
+  const [ghostPrev, setGhostPrev] = useState(true);
+  const [lowerOpacity, setLowerOpacity] = useState(0.20);
+  const [lowerContourOnly, setLowerContourOnly] = useState(true);
+  const [zScale, setZScale] = useState(12);
+  const [colorMode, setColorMode] = useState<ColorMode>("zone");
+  const [visibleZones, setVisibleZones] = useState<Record<ZoneKey, boolean>>(ALL_ZONES_ON);
+  const [showSpots, setShowSpots] = useState(true);
+  const [showJumps, setShowJumps] = useState(false);
+  const [showArrows, setShowArrows] = useState(false);
+
+  const [layerData, setLayerData] = useState<LayerQueryResponse | null>(null);
+  const [playbackRatio, setPlaybackRatio] = useState(1.0);
+  const [playing, setPlaying] = useState(false);
+
+  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [logFilter, setLogFilter] = useState<"ALL" | "WARN" | "ERROR">("ALL");
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+
+  const pushLog = (level: "INFO" | "WARN" | "ERROR", message: string, ts?: string) => {
+    const stamp = ts || new Date().toTimeString().slice(0, 8);
+    setLogs((prev) => [...prev.slice(-250), { id: logSeqRef.current++, ts: stamp, level, message }]);
+  };
+
+  const loadOpenedProject = async (projDir: string) => {
+    try {
+      const res = await openProjectDir(projDir);
+      setProject(res);
+      setDisplayMode("toolpath");
+      const maxLyr = Math.max(1, res.manifest.total_layers || 1);
+      setActiveLayer(maxLyr);
+      setRangeStart(1);
+      setRangeEnd(maxLyr);
+      setPartFilter("all");
+      setPlaybackRatio(1.0);
+      setPlaying(false);
+      // 薄样件自动拉高 Z 拉伸倍率方便三维审查
+      const totalH = res.layer_z_mm[String(maxLyr)] || maxLyr * 0.03;
+      const autoScale = totalH > 0 ? Math.max(1, Math.min(24, Math.round(12 / totalH))) : 8;
+      setZScale(autoScale);
+      pushLog(
+        res.audit_report.passed ? "INFO" : "ERROR",
+        `已加载工程 [${res.project_name}]：${maxLyr} 层，总轨迹 ${res.audit_report.total_vectors} 条，审计 ${res.audit_report.passed ? "PASS" : "FAIL"}`
+      );
+      setTimeout(() => viewportRef.current?.applyCameraPreset(viewMode === "2d" ? "top" : "iso"), 80);
+    } catch (e) {
+      pushLog("ERROR", `打开工程失败: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const h = await fetchHealth();
+        setVersion(h.version);
+        const qp = new URLSearchParams(window.location.search).get("project");
+        const initProj = qp || h.initial_project_dir;
+        if (initProj) {
+          await loadOpenedProject(initProj);
+        } else {
+          pushLog("INFO", `SolidifyX ${h.version} 本地 Web 工作台就绪 (工作目录: ${h.cwd})`);
+        }
+      } catch (e) {
+        pushLog("ERROR", `连接后端失败: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    })();
+  }, []);
+
+  // 根据模式与当前层自动拉取 2D/3D 轨迹
+  useEffect(() => {
+    if (!project || displayMode !== "toolpath") return;
+    let cancelled = false;
+    const total = Math.max(1, project.manifest.total_layers || 1);
+    const lyr = Math.max(1, Math.min(total, activeLayer));
+
+    const queryParams =
+      stackMode === "cutaway3d"
+        ? { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, layerStart: 1, layerEnd: lyr }
+        : stackMode === "range"
+          ? { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, layerStart: rangeStart, layerEnd: rangeEnd }
+          : { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, includePrev: ghostPrev };
+
+    void fetchLayerData(queryParams)
+      .then((res) => {
+        if (!cancelled) setLayerData(res);
+      })
+      .catch((e) => {
+        if (!cancelled) pushLog("ERROR", `读取层轨迹失败: ${e instanceof Error ? e.message : String(e)}`);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [project, displayMode, stackMode, partFilter, activeLayer, rangeStart, rangeEnd, ghostPrev]);
+
+  // 键盘左右键快速切换层号
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLSelectElement) return;
+      if (!project) return;
+      const maxL = Math.max(1, project.manifest.total_layers || 1);
+      if (ev.key === "ArrowLeft") {
+        setActiveLayer((v) => Math.max(1, v - 1));
+      } else if (ev.key === "ArrowRight") {
+        setActiveLayer((v) => Math.min(maxL, v + 1));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [project]);
+
+  // 时序回放动画循环
+  useEffect(() => {
+    if (!playing) return;
+    const timer = window.setInterval(() => {
+      setPlaybackRatio((prev) => {
+        if (prev >= 1.0) {
+          setPlaying(false);
+          return 1.0;
+        }
+        return Math.min(1.0, prev + 0.02);
+      });
+    }, 33);
+    return () => window.clearInterval(timer);
+  }, [playing]);
+
+  const handlePreviewLayout = async () => {
+    try {
+      const rep = await fetchLayoutPreview(csvPath);
+      setLayoutPreview(rep);
+      setDisplayMode("layout");
+      setViewMode("2d");
+      pushLog(rep.has_severe_collision ? "WARN" : "INFO", `[排布预览] ${rep.summary}${rep.floating_z_warning ? "\n" + rep.floating_z_warning : ""}`);
+      setTimeout(() => viewportRef.current?.applyCameraPreset("top"), 60);
+    } catch (e) {
+      pushLog("ERROR", `排布预览失败: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const handleExportTemplate = async () => {
+    try {
+      const out = await exportTemplateCsv("output/SolidifyX_Template_Custom.csv");
+      setCsvPath(out.csv_path);
+      pushLog("INFO", `已导出标准配置模板: ${out.csv_path}`);
+    } catch (e) {
+      pushLog("ERROR", `导出模板失败: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const handleStartBuild = async () => {
+    setBuilding(true);
+    setBuildProgress(null);
+    setDrawerOpen(true);
+    try {
+      const { job_id } = await startBuildJob({
+        csv_path: csvPath,
+        output_root: outputRoot || "output",
+        project_name: projectName.trim() || undefined,
+        allow_collision: allowCollision,
+        force_export_all_vectors: exportAllSemantics,
+      });
+
+      const es = new EventSource(`/api/build/stream/${job_id}`);
+      es.onmessage = (msg) => {
+        const evt = JSON.parse(msg.data) as Record<string, unknown>;
+        if (evt.event === "log") {
+          pushLog(evt.level as "INFO" | "WARN" | "ERROR", String(evt.message), String(evt.ts || ""));
+        } else if (evt.event === "layer") {
+          setBuildProgress({
+            done: Number(evt.done_layers || 0),
+            total: Number(evt.total_layers || 1),
+          });
+        } else if (evt.event === "done") {
+          es.close();
+          setBuilding(false);
+          if (!evt.aborted && typeof evt.project_dir === "string") {
+            void loadOpenedProject(evt.project_dir);
+          }
+        } else if (evt.event === "error") {
+          es.close();
+          setBuilding(false);
+        }
+      };
+      es.onerror = () => {
+        es.close();
+        setBuilding(false);
+      };
+    } catch (e) {
+      setBuilding(false);
+      pushLog("ERROR", `启动编译失败: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const totalLayers = Math.max(1, project?.manifest.total_layers || 1);
+  const partIds = project ? Object.keys(project.manifest.parts).map(Number).sort((a, b) => a - b) : [];
+  const audit = project?.audit_report;
+  const shownLogs = logs.filter((l) => logFilter === "ALL" || l.level === logFilter);
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-title">SolidifyX</span>
+          <span className="badge">v{version}</span>
+          {project && (
+            <span className="badge">
+              {project.project_name} · {totalLayers} 层 ({project.manifest.base_plate_x_mm}×{project.manifest.base_plate_y_mm} mm)
+            </span>
+          )}
+          {audit && (
+            <span className={`badge ${audit.passed ? "pass" : "fail"}`}>
+              AUDIT {audit.passed ? "PASS" : `FAIL (${audit.errors.length})`}
+            </span>
+          )}
+        </div>
+
+        <div className="toolbar-group">
+          <div className="seg-btn">
+            <button
+              className={viewMode === "2d" ? "active" : ""}
+              onClick={() => setViewMode("2d")}
+            >
+              2D 正交审图
+            </button>
+            <button
+              className={viewMode === "3d" ? "active" : ""}
+              onClick={() => setViewMode("3d")}
+            >
+              3D 立体轨道
+            </button>
+          </div>
+          {(
+            [
+              ["iso", "等轴测"],
+              ["top", "俯视"],
+              ["front", "前视"],
+              ["right", "右视"],
+              ["fit", "适配"],
+            ] as [CameraPreset, string][]
+          ).map(([preset, lbl]) => (
+            <button
+              key={preset}
+              className="btn"
+              onClick={() => viewportRef.current?.applyCameraPreset(preset)}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      <div className="main-area">
+        <aside className="sidebar">
+          <div className="card">
+            <div className="card-title">
+              <span>工程构建与打开</span>
+              {project && (
+                <div className="seg-btn">
+                  <button
+                    className={displayMode === "toolpath" ? "active" : ""}
+                    onClick={() => setDisplayMode("toolpath")}
+                  >
+                    轨迹
+                  </button>
+                  <button
+                    className={displayMode === "layout" ? "active" : ""}
+                    onClick={() => setDisplayMode("layout")}
+                  >
+                    排布
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="field-row">
+              <label>配置 CSV 路径</label>
+              <div className="input-group">
+                <input type="text" value={csvPath} onChange={(e) => setCsvPath(e.target.value)} />
+                <button className="btn" onClick={() => setPickerMode("csv")}>浏览</button>
+              </div>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+              <div className="field-row">
+                <label>输出根目录</label>
+                <input type="text" value={outputRoot} onChange={(e) => setOutputRoot(e.target.value)} />
+              </div>
+              <div className="field-row">
+                <label>工程目录名(可选)</label>
+                <input
+                  type="text"
+                  placeholder="默认取 CSV 名"
+                  value={projectName}
+                  onChange={(e) => setProjectName(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="check-row">
+              <label className="check-label">
+                <input
+                  type="checkbox"
+                  checked={!allowCollision}
+                  onChange={(e) => setAllowCollision(!e.target.checked)}
+                />
+                严重碰撞严格中止
+              </label>
+              <label className="check-label" title="输出全层 EditableVectors 以在 3D 视口保留 6 大分区语义色">
+                <input
+                  type="checkbox"
+                  checked={exportAllSemantics}
+                  onChange={(e) => setExportAllSemantics(e.target.checked)}
+                />
+                保留全层分区语义
+              </label>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+              <button className="btn" onClick={() => void handlePreviewLayout()}>
+                预览基板排布
+              </button>
+              <button className="btn primary" disabled={building} onClick={() => void handleStartBuild()}>
+                {building ? "编译中..." : "编译并审计"}
+              </button>
+              <button className="btn" onClick={() => setPickerMode("project")}>
+                打开已有工程
+              </button>
+              <button className="btn" onClick={() => void handleExportTemplate()}>
+                导出模板 CSV
+              </button>
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-title">
+              <span>分层与三维剖切审查</span>
+              {project && (
+                <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--accent)" }}>
+                  Z={(project.layer_z_mm[String(activeLayer)] || 0).toFixed(3)} mm
+                </span>
+              )}
+            </div>
+
+            <div className="field-row">
+              <label>零件范围</label>
+              <select
+                value={String(partFilter)}
+                onChange={(e) =>
+                  setPartFilter(e.target.value === "all" ? "all" : Number(e.target.value))
+                }
+              >
+                <option value="all">全部零件（全局基板装配）</option>
+                {partIds.map((pid) => (
+                  <option key={pid} value={pid}>
+                    零件 Part {pid}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="seg-btn" style={{ width: "100%" }}>
+              {(
+                [
+                  ["cutaway3d", "3D 剖切透视"],
+                  ["single", "单层精审"],
+                  ["range", "层区间"],
+                ] as [StackMode, string][]
+              ).map(([m, lbl]) => (
+                <button
+                  key={m}
+                  style={{ flex: 1 }}
+                  className={stackMode === m ? "active" : ""}
+                  onClick={() => setStackMode(m)}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
+            {stackMode !== "range" ? (
+              <div className="field-row">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <label>当前审图顶层 (键盘 ← / →)</label>
+                  <div className="input-group" style={{ width: 120 }}>
+                    <button
+                      className="btn"
+                      style={{ padding: "2px 7px" }}
+                      onClick={() => setActiveLayer((v) => Math.max(1, v - 1))}
+                    >
+                      -
+                    </button>
+                    <input
+                      type="number"
+                      min={1}
+                      max={totalLayers}
+                      value={activeLayer}
+                      onChange={(e) => setActiveLayer(Math.max(1, Math.min(totalLayers, Number(e.target.value) || 1)))}
+                    />
+                    <button
+                      className="btn"
+                      style={{ padding: "2px 7px" }}
+                      onClick={() => setActiveLayer((v) => Math.min(totalLayers, v + 1))}
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={totalLayers}
+                  value={activeLayer}
+                  onChange={(e) => setActiveLayer(Number(e.target.value))}
+                />
+              </div>
+            ) : (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                <div className="field-row">
+                  <label>起始层</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={rangeEnd}
+                    value={rangeStart}
+                    onChange={(e) => setRangeStart(Math.max(1, Math.min(rangeEnd, Number(e.target.value) || 1)))}
+                  />
+                </div>
+                <div className="field-row">
+                  <label>终止层</label>
+                  <input
+                    type="number"
+                    min={rangeStart}
+                    max={totalLayers}
+                    value={rangeEnd}
+                    onChange={(e) => setRangeEnd(Math.max(rangeStart, Math.min(totalLayers, Number(e.target.value) || totalLayers)))}
+                  />
+                </div>
+              </div>
+            )}
+
+            {stackMode === "single" && (
+              <label className="check-label">
+                <input type="checkbox" checked={ghostPrev} onChange={(e) => setGhostPrev(e.target.checked)} />
+                叠加前一层半透明残影 (Layer k-1)
+              </label>
+            )}
+
+            {(stackMode === "cutaway3d" || (stackMode === "single" && ghostPrev)) && (
+              <div className="field-row">
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11 }}>
+                  <span style={{ color: "var(--text-muted)" }}>
+                    下层透明度 ({Math.round(lowerOpacity * 100)}%)
+                  </span>
+                  <label className="check-label" style={{ fontSize: 11 }}>
+                    <input
+                      type="checkbox"
+                      checked={lowerContourOnly}
+                      onChange={(e) => setLowerContourOnly(e.target.checked)}
+                    />
+                    下层仅显外壳/支撑
+                  </label>
+                </div>
+                <input
+                  type="range"
+                  min={0.05}
+                  max={0.60}
+                  step={0.05}
+                  value={lowerOpacity}
+                  onChange={(e) => setLowerOpacity(Number(e.target.value))}
+                />
+              </div>
+            )}
+
+            {viewMode === "3d" && (
+              <div className="field-row">
+                <label>Z 轴视觉拉伸倍率: {zScale}×</label>
+                <input
+                  type="range"
+                  min={1}
+                  max={30}
+                  step={1}
+                  value={zScale}
+                  onChange={(e) => setZScale(Number(e.target.value))}
+                />
+              </div>
+            )}
+
+            <div className="field-row">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <label>出光时序回放 ({Math.round(playbackRatio * 100)}%)</label>
+                <button
+                  className="btn"
+                  style={{ padding: "2px 8px", fontSize: 11 }}
+                  onClick={() => {
+                    if (playbackRatio >= 0.99) setPlaybackRatio(0.02);
+                    setPlaying((p) => !p);
+                  }}
+                >
+                  {playing ? "暂停" : "▶ 播放"}
+                </button>
+              </div>
+              <input
+                type="range"
+                min={0.01}
+                max={1.0}
+                step={0.01}
+                value={playbackRatio}
+                onChange={(e) => {
+                  setPlaying(false);
+                  setPlaybackRatio(Number(e.target.value));
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-title">
+              <span>通道过滤与着色映射</span>
+            </div>
+            <div className="field-row">
+              <select value={colorMode} onChange={(e) => setColorMode(e.target.value as ColorMode)}>
+                <option value="zone">按特征分区着色 (Zone)</option>
+                <option value="power">按激光功率着色 (Power W)</option>
+                <option value="speed">按扫描速度/驻留着色</option>
+                <option value="order">按出光执行序着色 (Order)</option>
+              </select>
+            </div>
+
+            <div className="zone-list">
+              {(Object.keys(ZONE_META) as ZoneKey[]).map((zk) => {
+                const cnt = layerData?.stats.zone_counts[zk] ?? 0;
+                const on = visibleZones[zk];
+                return (
+                  <button
+                    key={zk}
+                    className={`zone-chip ${on ? "" : "off"}`}
+                    onClick={() => setVisibleZones((p) => ({ ...p, [zk]: !p[zk] }))}
+                  >
+                    <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                      <span className="zone-dot" style={{ background: ZONE_META[zk].color }} />
+                      {ZONE_META[zk].label.split(" ")[0]}
+                    </span>
+                    <span style={{ fontFamily: "var(--font-mono)", color: "var(--text-muted)" }}>{cnt}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="check-row" style={{ marginTop: 2 }}>
+              <label className="check-label">
+                <input type="checkbox" checked={showSpots} onChange={(e) => setShowSpots(e.target.checked)} />
+                点熔点阵
+              </label>
+              <label className="check-label">
+                <input type="checkbox" checked={showJumps} onChange={(e) => setShowJumps(e.target.checked)} />
+                空跳连线
+              </label>
+              <label className="check-label">
+                <input type="checkbox" checked={showArrows} onChange={(e) => setShowArrows(e.target.checked)} />
+                扫描箭头
+              </label>
+            </div>
+          </div>
+        </aside>
+
+        <ThreeViewport
+          ref={viewportRef}
+          viewMode={viewMode}
+          stackMode={stackMode}
+          activeLayer={activeLayer}
+          zScale={viewMode === "2d" ? 1 : zScale}
+          lowerOpacity={lowerOpacity}
+          lowerContourOnly={lowerContourOnly}
+          colorMode={colorMode}
+          visibleZones={visibleZones}
+          showSpots={showSpots}
+          showJumps={showJumps}
+          showArrows={showArrows}
+          playbackRatio={playbackRatio}
+          basePlateX={layoutPreview?.base_plate_x_mm || project?.manifest.base_plate_x_mm || 100}
+          basePlateY={layoutPreview?.base_plate_y_mm || project?.manifest.base_plate_y_mm || 100}
+          layerData={layerData}
+          layoutPreview={layoutPreview}
+          displayMode={displayMode}
+          onPickVector={() => undefined}
+        />
+      </div>
+
+      <section className="drawer">
+        <div className="drawer-header" onClick={() => setDrawerOpen((v) => !v)}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <strong>实时编译与协议审计日志</strong>
+            {buildProgress && (
+              <span className="badge">
+                进度 {buildProgress.done} / {buildProgress.total} 层
+              </span>
+            )}
+            <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
+              点击左/右方向键快速切层 · 点击轨迹查看 8 列协议与线能量密度
+            </span>
+          </div>
+          <div className="toolbar-group" onClick={(e) => e.stopPropagation()}>
+            {(["ALL", "WARN", "ERROR"] as const).map((lvl) => (
+              <button
+                key={lvl}
+                className={`btn ${logFilter === lvl ? "primary" : ""}`}
+                style={{ padding: "2px 7px", fontSize: 11 }}
+                onClick={() => setLogFilter(lvl)}
+              >
+                {lvl}
+              </button>
+            ))}
+            <button
+              className="btn"
+              style={{ padding: "2px 7px", fontSize: 11 }}
+              onClick={() => setLogs([])}
+            >
+              清空
+            </button>
+            <button
+              className="btn"
+              style={{ padding: "2px 7px", fontSize: 11 }}
+              onClick={() => setDrawerOpen((v) => !v)}
+            >
+              {drawerOpen ? "收起" : "展开"}
+            </button>
+          </div>
+        </div>
+        {drawerOpen && (
+          <div className="drawer-body">
+            {shownLogs.map((l) => (
+              <div key={l.id} className={`log-line log-${l.level}`}>
+                [{l.ts}] [{l.level}] {l.message}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {pickerMode && (
+        <FsPickerModal
+          mode={pickerMode}
+          initialPath={pickerMode === "project" ? project?.project_dir || outputRoot : undefined}
+          onClose={() => setPickerMode(null)}
+          onSelect={(selected) => {
+            setPickerMode(null);
+            if (pickerMode === "csv") {
+              setCsvPath(selected);
+              pushLog("INFO", `已选定配置 CSV: ${selected}`);
+            } else {
+              void loadOpenedProject(selected);
+            }
+          }}
+        />
+      )}
+    </div>
+  );
+};

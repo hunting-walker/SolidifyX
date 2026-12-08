@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 import os
 import sys
-import tkinter as tk
 from pathlib import Path
 
 import pytest
@@ -19,8 +18,6 @@ from solidifyx.cli_loader import build_global_z_grid, index_cli_file, map_index_
 from solidifyx.csv_parser import parse_csv_config
 from solidifyx.csv_serializer import serialize_project_csv, validate_part_config
 from solidifyx.geometry_ops import SlidingSliceWindow
-from solidifyx.gui import SolidifyXWorkbenchApp
-from solidifyx.gui_widgets import INTERLACE_KEY_TO_CN, MELT_OPTIONS, PURE_KEY_TO_CN
 from solidifyx.models import GlobalConfig, PartConfig
 from solidifyx.pipeline import build_project_from_csv
 from solidifyx.planner.adaptive_layer import plan_single_cli_layer, plan_single_rect_layer
@@ -224,33 +221,29 @@ def test_pure_spot_and_pure_line_modes_and_validation(tmp_path: Path) -> None:
             validate_part_config(bad)
 
 
-def test_wizard_persists_new_strategies_interlace_and_pure_mode(tmp_path: Path) -> None:
-    """验证 GUI 向导纯中文无斜杠文案以及新策略、对半插空与纯度约束往返持久化。"""
-    assert all("/" not in text for text in MELT_OPTIONS)
-    assert all("/" not in text for text in INTERLACE_KEY_TO_CN.values())
-    assert all("/" not in text for text in PURE_KEY_TO_CN.values())
-
-    root = tk.Tk()
-    root.withdraw()
-    try:
-        app = SolidifyXWorkbenchApp(root)
-        app.var_out_root.set(str(tmp_path / "ws"))
-        wiz = app.open_new_project_wizard()
-        wiz.var_proj_name.set("SpiralWizard")
-        wiz.add_rect_part()
-
-        wiz.fvars["melt_strategy"].set("4 - 回形线(外→内)")
-        wiz.fvars["interlace_mode"].set("对半插空")
-        wiz.fvars["pure_mode"].set("严格全线扫")
-        wiz.fvars["wait_round"].set("0.03")
-
-        csv_out = wiz.save_and_finish()
-        _, parts = parse_csv_config(csv_out)
-        assert len(parts) == 1
-        p = parts[0]
-        assert p.melt_strategy == 4
-        assert p.line_interlace_mode == "halving"
-        assert p.pure_scan_mode == "full_line"
-        assert abs(p.wait_after_round_s - 0.03) < 1e-6
-    finally:
-        root.destroy()
+def test_new_strategies_interlace_and_pure_mode_roundtrip(tmp_path: Path) -> None:
+    """验证新策略、对半插空与纯度约束的 CSV 序列化往返持久化。"""
+    part_cfg = PartConfig(
+        part_id=1,
+        geometry_source="rect",
+        sample_size_x_mm=4.0,
+        sample_size_y_mm=4.0,
+        layer_start=1,
+        layer_end=2,
+        melt_strategy=4,
+        line_interlace_mode="halving",
+        pure_scan_mode="full_line",
+        wait_after_round_s=0.03,
+    )
+    csv_out = serialize_project_csv(
+        GlobalConfig(base_plate_x_mm=60.0, base_plate_y_mm=60.0),
+        [part_cfg],
+        str(tmp_path / "spiral_roundtrip.csv"),
+    )
+    _, parts = parse_csv_config(csv_out)
+    assert len(parts) == 1
+    p = parts[0]
+    assert p.melt_strategy == 4
+    assert p.line_interlace_mode == "halving"
+    assert p.pure_scan_mode == "full_line"
+    assert abs(p.wait_after_round_s - 0.03) < 1e-6

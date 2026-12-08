@@ -12,3 +12,7 @@ wheels/
 # Runtime outputs & test caches
 output/
 .pytest_cache/
+
+# Frontend dependencies & Vite cache
+node_modules/
+.vite/

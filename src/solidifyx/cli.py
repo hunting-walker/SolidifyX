@@ -1,13 +1,13 @@
-"""SolidifyX v2.0 命令行接口（CLI）入口模块（空参数自动启动桌面 GUI 工作台）。
+"""SolidifyX v2.0 命令行接口（CLI）入口模块（空参数或 `web` 子命令自动启动本地 Web 工作台）。
 
 支持子命令：
-    - 无参数 / `gui`: 启动三页签双语桌面工作台（Build & Layout / Vector Editor / Visualize & Benchmark）；
-    - `edit <project_dir>`: 直接打开指定工程的 Tab 2 逐轨迹精调编辑器；
+    - 无参数 / `web`: 启动 FastAPI + Three.js 本地 Web 工作台（默认浏览器打开）；
+    - `gui` / `edit <project_dir>`: 向后兼容别名，直接拉起本地 Web 工作台；
     - `build`: 从配置 CSV 编译生成湖大 PBF-LB 机器文件并自动运行 `audit` 审计；
     - `export-vectors`: 从已有工程导出一批可编辑轨迹表 `_vectors.csv` 及编号图；
     - `compile-vectors`: 将编辑后的 `_vectors.csv` 安全回编至机器 `.txt` 并审计；
     - `apply-rules`: 将跨层模板/空间 ROI `override_rules.json` 离线广播至既有工程；
-    - `visualize`: 为既有工程生成热力图/编号图、扫描动画 GIF 及纯离线 3D HTML 预览；
+    - `visualize`: 为既有工程生成离线静态热力图/编号图、扫描动画 GIF 及静态 3D HTML；
     - `benchmark`: 运行四方案（Baseline / 方案 A / 方案 B / 隔层合并）五维消融对比基准；
     - `audit`: 独立执行上机前湖大协议审计；
     - `template`: 导出标准配置 CSV 模板。
@@ -46,10 +46,16 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-V", "--version", action="version", version=get_app_title())
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_gui = sub.add_parser("gui", help="启动 SolidifyX v2.0 三页签桌面工作台")
+    p_web = sub.add_parser("web", help="启动 SolidifyX v2.0 本地 Web 2D/3D 工作台")
+    p_web.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
+    p_web.add_argument("--port", type=int, default=0, help="监听端口（默认 0 自动分配空闲端口）")
+    p_web.add_argument("--no-browser", action="store_true", help="启动服务时不自动弹出系统浏览器")
+    p_web.add_argument("--project", default=None, help="启动时自动加载的工程根目录")
+
+    p_gui = sub.add_parser("gui", help="兼容别名：启动本地 Web 工作台")
     p_gui.add_argument("--project", default=None, help="启动时自动加载的工程根目录")
 
-    p_edit = sub.add_parser("edit", help="直接进入 Tab 2 逐轨迹交互精调界面")
+    p_edit = sub.add_parser("edit", help="兼容别名：启动本地 Web 工作台并加载指定工程")
     p_edit.add_argument("project_dir", help="工程根目录路径")
 
     p_build = sub.add_parser("build", help="从配置 CSV 编译生成湖大机器文件并执行协议审计")
@@ -140,27 +146,38 @@ def _handle_visualize(args: argparse.Namespace) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    """CLI 与桌面 GUI 统一主入口函数，返回进程退出码（0 表示成功）。"""
+    """CLI 与本地 Web 工作台统一主入口函数，返回进程退出码（0 表示成功）。"""
     eff_argv = sys.argv[1:] if argv is None else list(argv)
     if not eff_argv:
-        from .gui import run_gui
+        from .web import run_web_server
 
-        run_gui()
+        run_web_server()
         return 0
 
     parser = _build_parser()
     args = parser.parse_args(eff_argv)
 
-    if args.command == "gui":
-        from .gui import run_gui
+    if args.command == "web":
+        from .web import run_web_server
 
-        run_gui(initial_project_dir=args.project, initial_tab=0)
+        run_web_server(
+            host=args.host,
+            port=args.port,
+            open_browser=not args.no_browser,
+            initial_project_dir=args.project,
+        )
+        return 0
+
+    if args.command == "gui":
+        from .web import run_web_server
+
+        run_web_server(initial_project_dir=args.project)
         return 0
 
     if args.command == "edit":
-        from .gui import run_gui
+        from .web import run_web_server
 
-        run_gui(initial_project_dir=args.project_dir, initial_tab=1)
+        run_web_server(initial_project_dir=args.project_dir)
         return 0
 
     if args.command == "build":

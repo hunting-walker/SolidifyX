@@ -17,7 +17,6 @@ import glob
 import os
 import subprocess
 import sys
-import tkinter as tk
 import tomllib
 from pathlib import Path
 
@@ -33,7 +32,6 @@ from solidifyx.cli_loader import (
 )
 from solidifyx.compiler import audit_project_directory
 from solidifyx.geometry_ops import SlidingSliceWindow
-from solidifyx.gui import SolidifyXWorkbenchApp
 from solidifyx.layout import PartPlacement, compute_part_placement, detect_layout_conflicts
 from solidifyx.metrics import _discover_default_archetypes, evaluate_compiled_project, run_ablation_benchmark
 from solidifyx.models import GlobalConfig, PartConfig, ScanVector
@@ -48,7 +46,7 @@ from solidifyx.override_rules import (
 )
 from solidifyx.pipeline import build_project_from_csv
 from solidifyx.planner.support import plan_cli_support_layer
-from solidifyx.vector_io import import_machine_txt_to_vectors
+from solidifyx.vector_io import import_machine_txt_to_vectors, load_edited_vectors_csv, save_and_audit_editor_layer
 from solidifyx.version_info import get_resource_root
 from solidifyx.visualizer import (
     render_layer_heatmap,
@@ -270,33 +268,39 @@ def test_visual_ext_metrics_and_gui_workbench(tmp_path: Path) -> None:
     rc_vis = cli_main(["visualize", str(proj_dir), "--part", "1", "--layer", "1", "--gif", "--html3d"])
     assert rc_vis == 0
 
-    # 4) 验证三页签 GUI 工作台 & Tab 2 逐轨迹改参-审计写盘闭环
-    root = tk.Tk()
-    root.withdraw()
-    try:
-        app = SolidifyXWorkbenchApp(root, initial_project_dir=str(proj_dir), initial_tab=1)
-        root.update_idletasks()
-        editor = app.tab_editor
-        assert len(editor.vectors) > 0
-        editor.select_indices([0, 1])
-        editor.var_power_mode.set("set")
-        editor.var_power_v1.set("155.5")
-        editor.var_speed_mode.set("set")
-        editor.var_speed_v1.set("777.0")
-        assert editor.apply_current_batch_params() == 2
-        assert editor.reverse_selected() == 2
-        rep = editor.save_and_audit_current_layer()
-        assert rep.passed
+    # 4) 验证无头批量改参 + 两阶段回写与协议审计闭环
+    csv_l1 = str(proj_dir / "laser1" / "EditableVectors" / "part_1_layer_1_vectors.csv")
+    vecs_l1 = load_edited_vectors_csv(csv_l1, keep_disabled=True)
+    assert len(vecs_l1) >= 2
+    assert apply_batch_edit_to_vectors(
+        vecs_l1,
+        [0, 1],
+        power_mode="set",
+        power_val=155.5,
+        speed_mode="set",
+        speed_val=777.0,
+        reverse_dir=True,
+    ) == 2
+    rep = save_and_audit_editor_layer(
+        project_dir=str(proj_dir),
+        standalone_mode=False,
+        standalone_txt_path="",
+        standalone_csv_path="",
+        vectors=vecs_l1,
+        global_cfg=build_res["global_cfg"],
+        min_dwell_by_part={1: 0.000050},
+        part_id=1,
+        layer_num=1,
+    )
+    assert rep.passed
 
-        updated_vecs = import_machine_txt_to_vectors(str(proj_dir / "laser1" / "laser_1_part_1_layer_1.txt"))
-        assert abs(updated_vecs[0].power_w - 155.5) < 1e-2
-        assert abs(updated_vecs[0].speed_or_dwell - 777.0) < 1e-2
-    finally:
-        root.destroy()
+    updated_vecs = import_machine_txt_to_vectors(str(proj_dir / "laser1" / "laser_1_part_1_layer_1.txt"))
+    assert abs(updated_vecs[0].power_w - 155.5) < 1e-2
+    assert abs(updated_vecs[0].speed_or_dwell - 777.0) < 1e-2
 
 
 def test_build_exe_dry_run_and_core_tkinter_isolation(tmp_path: Path) -> None:
-    """验证打包脚本 --dry-run、核心模块零 tkinter、全包零 pyplot 及并发出图线程安全。"""
+    """验证打包脚本 --dry-run、全包零 tkinter、全包零 pyplot 及并发出图线程安全。"""
     repo_root = Path(__file__).resolve().parents[1]
     proc = subprocess.run(
         [sys.executable, str(repo_root / "scripts" / "build_exe.py"), "--dry-run"],
@@ -304,9 +308,12 @@ def test_build_exe_dry_run_and_core_tkinter_isolation(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0
     assert "PyInstaller" in proc.stdout and "SolidifyX_v2" in proc.stdout
+    assert "--exclude-module tkinter" in proc.stdout
+    assert "--hidden-import tkinter" not in proc.stdout
+    assert "frontend" in proc.stdout
 
     src_pkg = repo_root / "src" / "solidifyx"
-    allowed_gui_files = {"gui.py", "editor_gui.py", "editor_dialogs.py", "wizard_gui.py", "gui_widgets.py"}
+    allowed_gui_files: set[str] = set()
     for py_file in src_pkg.rglob("*.py"):
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for node in ast.walk(tree):

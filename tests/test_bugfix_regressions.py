@@ -6,14 +6,13 @@ import csv
 import json
 import math
 import os
-import tkinter as tk
 from pathlib import Path
 
 import pytest
 from PIL import Image
-from shapely.geometry import MultiPolygon, Polygon, box
+from shapely.geometry import MultiPolygon, box
 
-from solidifyx.cli_loader import index_cli_file, reconstruct_multipolygon
+from solidifyx.cli_loader import reconstruct_multipolygon
 from solidifyx.csv_parser import parse_csv_config
 from solidifyx.csv_serializer import (
     PROCESS_PRESETS,
@@ -21,14 +20,13 @@ from solidifyx.csv_serializer import (
     serialize_project_csv,
     validate_part_config,
 )
-from solidifyx.editor_gui import VectorEditorPanel
-from solidifyx.gui import SolidifyXWorkbenchApp
-from solidifyx.layout import compute_part_placement, detect_layout_conflicts
+from solidifyx.layout import compute_part_placement, detect_layout_conflicts, prepare_project_layout
 from solidifyx.metrics import _clone_csv_with_scheme, evaluate_compiled_project
 from solidifyx.models import GlobalConfig, PartConfig, ScanVector
 from solidifyx.override_rules import (
     OverrideRuleSet,
     RoiOverrideRule,
+    apply_batch_edit_to_vectors,
     apply_ruleset_to_project,
 )
 from solidifyx.pipeline import build_project_from_csv
@@ -406,8 +404,8 @@ def test_bug9_partial_vectors_csv_compression_ratio_and_zone_fallback_warning(tm
     assert len(warnings) >= 1
 
 
-def test_bug10_make_valid_preserves_holes_and_gui_consistency(tmp_path: Path) -> None:
-    """Bug #10: make_valid 保留内孔；GUI 排布预览复用核心函数并支持 rect 支撑层；editor_gui 透传 min_spot_dwell_s。"""
+def test_bug10_make_valid_preserves_holes_and_layout_consistency(tmp_path: Path) -> None:
+    """Bug #10: make_valid 保留内孔；共享排布校验正确处理阶梯错层与 rect 支撑层；批改透传 min_spot_dwell_s。"""
     # 1) 自相交带孔多边形：外环带一个局部自相交结且内部含一个嵌套孔洞
     bowtie_with_hole = [
         (0.0, 0.0),
@@ -442,7 +440,7 @@ def test_bug10_make_valid_preserves_holes_and_gui_consistency(tmp_path: Path) ->
     assert len(mp2.geoms) == 1 and len(mp2.geoms[0].interiors) == 1
     assert mp2.area < 92.0
 
-    # 2) GUI 排布预览复用共享排布校验：阶梯错层不撞车应报 xy_only，rect 带支撑层起始层为 1
+    # 2) 共享排布校验：阶梯错层不撞车应报 xy_only，rect 带支撑层起始层为 1
     p1_cli = _write_ascii_cli_layers(
         tmp_path / "step1.cli",
         {0.03: [[(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]]},
@@ -457,30 +455,17 @@ def test_bug10_make_valid_preserves_holes_and_gui_consistency(tmp_path: Path) ->
         PartConfig(part_id=2, geometry_source="cli", cli_file_path=p2_cli, coordinate_mode="keep_magics"),
         PartConfig(part_id=3, geometry_source="rect", coordinate_mode="override", cx_mm=30.0, cy_mm=0.0, sample_size_x_mm=4.0, sample_size_y_mm=4.0, layer_start=3, layer_end=5, switch_support=1),
     ]
-    csv_gui = serialize_project_csv(gcfg, parts, str(tmp_path / "gui_layout.csv"))
+    csv_layout = serialize_project_csv(gcfg, parts, str(tmp_path / "shared_layout.csv"))
+    gcfg2, parts2 = parse_csv_config(csv_layout)
+    prepared = prepare_project_layout(gcfg2, parts2)
+    assert not prepared.conflict_report.has_severe_collision
+    assert len(prepared.conflict_report.xy_only) == 1
+    assert prepared.placements[2].layer_start == 1
 
-    root = tk.Tk()
-    root.withdraw()
-    try:
-        app = SolidifyXWorkbenchApp(root)
-        _, placements, rep, _ = app._collect_layout_preview(csv_gui)
-        assert not rep.has_severe_collision
-        assert len(rep.xy_only) == 1
-        assert placements[2].layer_start == 1
-
-        # 3) VectorEditorPanel reverse_selected / toggle_selected_enabled 透传 min_spot_dwell_s
-        panel = VectorEditorPanel(root)
-        panel.min_dwell_by_part = {1: 0.002}
-        panel._active_part_id = 1
-        panel._active_layer_num = 1
-        panel.vectors = [
-            ScanVector(0.0, 0.0, 0.0, 0.0, 100.0, 0.0005, is_spot=True, vec_id=1, exec_order=1),
-        ]
-        panel.selected_indices = [0]
-        panel.toggle_selected_enabled()
-        assert panel.vectors[0].speed_or_dwell >= 0.002
-        panel.vectors[0].speed_or_dwell = 0.0005
-        panel.reverse_selected()
-        assert panel.vectors[0].speed_or_dwell >= 0.002
-    finally:
-        root.destroy()
+    # 3) 无头批改向量接口透传 min_spot_dwell_s 夹紧校验
+    vecs = [ScanVector(0.0, 0.0, 0.0, 0.0, 100.0, 0.0005, is_spot=True, vec_id=1, exec_order=1)]
+    apply_batch_edit_to_vectors(vecs, [0], enabled=False, min_spot_dwell_s=0.002)
+    assert vecs[0].speed_or_dwell >= 0.002
+    vecs[0].speed_or_dwell = 0.0005
+    apply_batch_edit_to_vectors(vecs, [0], reverse_dir=True, min_spot_dwell_s=0.002)
+    assert vecs[0].speed_or_dwell >= 0.002

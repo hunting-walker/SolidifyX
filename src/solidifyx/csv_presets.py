@@ -171,6 +171,7 @@ def apply_preset_to_part(part: PartConfig, preset_key: str) -> PartConfig:
     elif preset_key == "spot_research":
         part.melt_strategy = 3
         part.pure_scan_mode = "full_spot"
+        part.thinwall_strategy = "spot"
         part.spot_offset_x_mm = 0.15
         part.spot_offset_y_mm = 0.15
         part.spot_order_x = 2

@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from .csv_parser import parse_csv_config, serialize_project_csv
 from .metrics import evaluate_compiled_project
 from .models import GlobalConfig, PartConfig
-from .pipeline import build_project_from_csv
+from .pipeline import compile_project_from_csv
 from .version_info import get_resource_root
 
 _SCHEME_SWITCHES: Dict[str, Dict[str, str]] = {
@@ -181,7 +181,7 @@ def run_ablation_benchmark(
 
                 tracemalloc.reset_peak()
                 t0 = time.perf_counter()
-                res = build_project_from_csv(
+                res = compile_project_from_csv(
                     csv_path=run_csv,
                     output_root=runs_dir,
                     project_name=f"{arch_name}_{sch}",

@@ -24,6 +24,7 @@ def build_pyinstaller_cmd(
     """组装带有完整隐藏依赖与数据目录的 PyInstaller 命令行列表。"""
     entry_script = os.path.join(repo_root, "src", "solidifyx", "__main__.py")
     templates_dir = os.path.join(repo_root, "templates")
+    frontend_dist_dir = os.path.join(repo_root, "frontend", "dist")
     dist_dir = os.path.join(repo_root, "dist")
     build_dir = os.path.join(repo_root, "build", "pyinstaller")
 
@@ -41,10 +42,8 @@ def build_pyinstaller_cmd(
         build_dir,
         "--paths",
         os.path.join(repo_root, "src"),
-        "--hidden-import",
-        "PIL._tkinter_finder",
-        "--hidden-import",
-        "matplotlib.backends.backend_tkagg",
+        "--exclude-module",
+        "tkinter",
         "--hidden-import",
         "matplotlib.backends.backend_agg",
         "--collect-submodules",
@@ -52,10 +51,16 @@ def build_pyinstaller_cmd(
         "--collect-submodules",
         "scipy",
         "--collect-submodules",
+        "fastapi",
+        "--collect-submodules",
+        "uvicorn",
+        "--collect-submodules",
         "solidifyx",
     ]
     if os.path.isdir(templates_dir):
         cmd.extend(["--add-data", f"{templates_dir}{os.pathsep}templates"])
+    if os.path.isdir(frontend_dist_dir) or True:
+        cmd.extend(["--add-data", f"{frontend_dist_dir}{os.pathsep}frontend/dist"])
     frozen_ver_file = os.path.join(build_dir, "_frozen_version.txt")
     if os.path.isfile(frozen_ver_file):
         cmd.extend(["--add-data", f"{frozen_ver_file}{os.pathsep}."])
@@ -78,6 +83,15 @@ def main(argv: List[str] | None = None) -> int:
 
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     if not args.dry_run:
+        frontend_dir = os.path.join(repo_root, "frontend")
+        frontend_index = os.path.join(frontend_dir, "dist", "index.html")
+        if os.path.isdir(frontend_dir) and not os.path.isfile(frontend_index):
+            vite_js = os.path.join(frontend_dir, "node_modules", "vite", "bin", "vite.js")
+            if os.path.isfile(vite_js):
+                subprocess.run(["node", vite_js, "build", frontend_dir], check=True)
+            else:
+                subprocess.run(["pnpm", "--dir", frontend_dir, "build"], check=True)
+
         sys.path.insert(0, os.path.join(repo_root, "src"))
         from solidifyx.version_info import resolve_display_version
 

@@ -1,0 +1,186 @@
+"""SolidifyX v2.0 Web 后台编译任务队列与 SSE 实时事件流管理器。"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Dict, Generator, List, Optional
+
+from ..pipeline import compile_project_from_csv
+
+
+def _now_ts() -> str:
+    return datetime.now().strftime("%H:%M:%S.%f")[:-3]
+
+
+@dataclass
+class BuildJob:
+    """单个异步编译任务状态与可回放事件缓冲容器。"""
+
+    job_id: str
+    csv_path: str
+    output_root: str
+    project_name: Optional[str]
+    allow_collision: bool
+    force_export_all_vectors: bool
+    events: List[Dict[str, Any]] = field(default_factory=list)
+    done: bool = False
+    _cond: threading.Condition = field(default_factory=threading.Condition)
+
+    def push(self, payload: Dict[str, Any]) -> None:
+        item = {"ts": _now_ts(), **payload}
+        with self._cond:
+            self.events.append(item)
+            self._cond.notify_all()
+
+    def log(self, level: str, message: str) -> None:
+        self.push({"event": "log", "level": level, "message": message})
+
+    def finish(self) -> None:
+        with self._cond:
+            self.done = True
+            self._cond.notify_all()
+
+
+class BuildJobManager:
+    """线程安全的构建任务调度器（支持多客户端重连回放与 SSE 推送）。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: Dict[str, BuildJob] = {}
+
+    def get(self, job_id: str) -> Optional[BuildJob]:
+        with self._lock:
+            return self._jobs.get(job_id)
+
+    def start_build(
+        self,
+        csv_path: str,
+        output_root: str,
+        project_name: Optional[str] = None,
+        allow_collision: bool = True,
+        force_export_all_vectors: bool = True,
+    ) -> BuildJob:
+        job_id = uuid.uuid4().hex[:12]
+        job = BuildJob(
+            job_id=job_id,
+            csv_path=csv_path,
+            output_root=output_root,
+            project_name=project_name,
+            allow_collision=allow_collision,
+            force_export_all_vectors=force_export_all_vectors,
+        )
+        with self._lock:
+            self._jobs[job_id] = job
+
+        job.log("INFO", f"已启动纯内核编译任务: {csv_path}")
+        thread = threading.Thread(target=self._worker, args=(job,), daemon=True)
+        thread.start()
+        return job
+
+    def _worker(self, job: BuildJob) -> None:
+        def _on_progress(evt: Dict[str, Any]) -> None:
+            ev_name = evt.get("event")
+            if ev_name == "layout":
+                if evt.get("has_severe_collision"):
+                    job.log("WARN", f"基板排布检测发现严重碰撞：\n{evt.get('summary', '')}")
+                else:
+                    job.log("INFO", f"基板排布检测完成：{evt.get('summary', '')}")
+                if evt.get("floating_z_warning"):
+                    job.log("WARN", str(evt["floating_z_warning"]).strip())
+                job.push(evt)
+            elif ev_name == "layer":
+                job.push(evt)
+                if evt.get("layer_num") == 1 or evt.get("done_layers") == evt.get("total_layers") or evt.get("done_layers", 0) % 5 == 0:
+                    job.log(
+                        "INFO",
+                        f"Part {evt.get('part_id')} Layer {evt.get('layer_num')} "
+                        f"({evt.get('done_layers')}/{evt.get('total_layers')}) -> {evt.get('vectors')} vectors",
+                    )
+            elif ev_name == "audit":
+                lvl = "INFO" if evt.get("passed") else "ERROR"
+                job.log(
+                    lvl,
+                    f"协议审计 {'通过' if evt.get('passed') else '失败'} | 文件数={evt.get('checked_files')} | 总指令={evt.get('total_vectors')}",
+                )
+                for err in evt.get("errors", []):
+                    job.log("ERROR", str(err))
+                job.push(evt)
+
+        try:
+            res = compile_project_from_csv(
+                csv_path=job.csv_path,
+                output_root=job.output_root,
+                project_name=job.project_name,
+                allow_collision=job.allow_collision,
+                on_progress=_on_progress,
+                force_export_all_vectors=job.force_export_all_vectors,
+            )
+            if res.get("aborted"):
+                rep = res["conflict_report"]
+                job.log("ERROR", f"严格防碰撞已中止编译：\n{rep.format_summary()}")
+                job.push({
+                    "event": "done",
+                    "aborted": True,
+                    "project_dir": res["project_dir"],
+                    "conflict_summary": rep.format_summary(),
+                })
+                return
+
+            rep = res["audit_report"]
+            manifest_data: Dict[str, Any] = {}
+            manifest_path = res.get("manifest_path")
+            if manifest_path:
+                with open(manifest_path, "r", encoding="utf-8") as mf:
+                    manifest_data = json.load(mf)
+            job.push({
+                "event": "done",
+                "aborted": False,
+                "project_dir": res["project_dir"],
+                "manifest": manifest_data,
+                "audit_report": {
+                    "passed": rep.passed,
+                    "checked_files": rep.checked_files,
+                    "total_vectors": rep.total_vectors,
+                    "line_vectors": rep.line_vectors,
+                    "spot_vectors": rep.spot_vectors,
+                    "errors": rep.errors,
+                    "warnings": rep.warnings,
+                },
+            })
+        except Exception as exc:
+            job.log("ERROR", f"编译异常中止: {exc}")
+            job.push({"event": "error", "message": str(exc)})
+        finally:
+            job.finish()
+
+
+def iter_sse_events(job: BuildJob) -> Generator[str, None, None]:
+    """将 `BuildJob` 事件序列按 `text/event-stream` 格式流式输出至前端。"""
+    cursor = 0
+    while True:
+        batch: List[Dict[str, Any]] = []
+        is_done = False
+        with job._cond:
+            while cursor >= len(job.events) and not job.done:
+                job._cond.wait(timeout=1.0)
+                if cursor >= len(job.events) and not job.done:
+                    break
+            if cursor < len(job.events):
+                batch = job.events[cursor:]
+                cursor = len(job.events)
+            is_done = job.done and cursor >= len(job.events)
+
+        if batch:
+            for item in batch:
+                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+        elif not is_done:
+            yield f"data: {json.dumps({'event': 'ping', 'ts': _now_ts()})}\n\n"
+
+        if is_done:
+            break
+        time.sleep(0.01)
