@@ -82,6 +82,8 @@ export function fetchLayerData(params: {
   layerEnd?: number;
   includePrev?: boolean;
   includeDisabled?: boolean;
+  lowerContourOnly?: boolean;
+  activeLayer?: number;
 }): Promise<LayerQueryResponse> {
   const qs = new URLSearchParams({ project_dir: params.projectDir });
   if (params.partId === "all") {
@@ -98,6 +100,12 @@ export function fetchLayerData(params: {
   }
   if (params.includeDisabled) {
     qs.set("include_disabled", "true");
+  }
+  if (params.lowerContourOnly) {
+    qs.set("lower_contour_only", "true");
+  }
+  if (params.activeLayer !== undefined) {
+    qs.set("active_layer", String(params.activeLayer));
   }
   return reqJson<LayerQueryResponse>(`/api/project/layer?${qs.toString()}`);
 }
@@ -177,4 +185,8 @@ export function startBenchmarkJob(payload: {
   schemes?: string[];
 }): Promise<{ job_id: string }> {
   return postJson<{ job_id: string }>("/api/benchmark/start", payload);
+}
+
+export function shutdownServer(): Promise<{ status: string }> {
+  return postJson<{ status: string }>("/api/shutdown", {});
 }

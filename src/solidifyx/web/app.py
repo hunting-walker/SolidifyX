@@ -12,8 +12,8 @@ import webbrowser
 from typing import Any, Dict, List, Optional
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -24,6 +24,7 @@ from .routes_stage2 import build_stage2_router
 from .serializers import (
     list_local_fs,
     load_compact_layers,
+    load_project_manifest_light,
     open_project_summary,
     preview_csv_layout,
 )
@@ -85,10 +86,50 @@ def _resolve_frontend_dist() -> Optional[str]:
     return None
 
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost", "testclient"}
+
+
+def _is_allowed_local_origin(origin: str) -> bool:
+    """仅放行 http://127.0.0.1:* 与 http://localhost:* 同源 POST 请求。"""
+    try:
+        parsed = urllib.parse.urlparse(origin.strip())
+    except Exception:
+        return False
+    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost"):
+        return False
+    if parsed.username or parsed.password or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return False
+    return True
+
+
+class _LocalOriginGuardMiddleware:
+    """轻量纯 ASGI 同源防护中间件（避免 BaseHTTPMiddleware 对 SSE 流式响应的缓冲影响）。"""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "http" and scope.get("method", "").upper() == "POST":
+            for k, v in scope.get("headers", []):
+                if k.lower() == b"origin":
+                    origin = v.decode("latin-1")
+                    if not _is_allowed_local_origin(origin):
+                        resp = JSONResponse(
+                            status_code=403,
+                            content={"detail": f"禁止跨源 POST 请求: {origin}"},
+                        )
+                        await resp(scope, receive, send)
+                        return
+                    break
+        await self.app(scope, receive, send)
+
+
 def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
     """构建 SolidifyX v2.0 本地 Web 工作台 FastAPI 实例。"""
     _ensure_web_mimetypes()
     app = FastAPI(title=get_app_title(), version=get_display_version())
+    app.state.uvicorn_server = None
+    app.add_middleware(_LocalOriginGuardMiddleware)
     job_mgr = BuildJobManager()
     init_proj = os.path.abspath(initial_project_dir) if (initial_project_dir and os.path.isdir(initial_project_dir)) else None
 
@@ -170,9 +211,11 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
         layer_end: Optional[int] = Query(default=None, ge=1),
         include_prev: bool = Query(default=False),
         include_disabled: bool = Query(default=False),
+        lower_contour_only: bool = Query(default=False),
+        active_layer: Optional[int] = Query(default=None, ge=1),
     ) -> Dict[str, Any]:
         try:
-            summary = open_project_summary(project_dir)
+            summary = load_project_manifest_light(project_dir)
             parts_meta = summary["manifest"].get("parts", {})
             if all_parts or part_id is None:
                 target_parts = sorted(int(k) for k in parts_meta.keys()) or [1]
@@ -187,11 +230,15 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
                 if include_prev and layer_num > 1:
                     target_layers = [layer_num - 1, layer_num]
 
+            eff_active = active_layer if active_layer is not None else (max(target_layers) if (lower_contour_only and target_layers) else None)
             return load_compact_layers(
                 summary["project_dir"],
                 target_parts,
                 target_layers,
                 include_disabled=include_disabled,
+                summary=summary,
+                lower_contour_only=lower_contour_only,
+                active_layer=eff_active,
             )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -199,6 +246,22 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     app.include_router(build_stage2_router(job_mgr))
+
+    @app.post("/api/shutdown")
+    def api_shutdown(request: Request) -> Dict[str, str]:
+        client_host = request.client.host if request.client else ""
+        if client_host not in _LOOPBACK_HOSTS:
+            raise HTTPException(status_code=403, detail="仅限本地环回请求退出工作台服务。")
+
+        def _trigger_exit() -> None:
+            srv = getattr(app.state, "uvicorn_server", None)
+            if srv is not None:
+                srv.should_exit = True
+
+        timer = threading.Timer(0.15, _trigger_exit)
+        timer.daemon = True
+        timer.start()
+        return {"status": "shutting_down"}
 
     dist_dir = _resolve_frontend_dist()
     if dist_dir is not None:
@@ -212,6 +275,19 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
                 os.path.join(dist_dir, "index.html"),
                 headers={"Cache-Control": "no-store"},
             )
+    else:
+        @app.get("/")
+        def serve_missing_frontend() -> HTMLResponse:
+            html = (
+                "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
+                "<title>SolidifyX 前端尚未构建</title></head>"
+                "<body style='font-family:sans-serif;background:#0b0f17;color:#e5edf7;padding:32px'>"
+                "<h2>SolidifyX v2.0 前端静态资源未就绪</h2>"
+                "<p>未找到 <code>frontend/dist/index.html</code>，请先在仓库根目录运行：</p>"
+                "<pre style='background:#162032;padding:12px;border-radius:6px'>pnpm --dir frontend build</pre>"
+                "<p>构建完成后刷新此页面即可使用。</p></body></html>"
+            )
+            return HTMLResponse(content=html, headers={"Cache-Control": "no-store"})
 
     return app
 
@@ -251,4 +327,6 @@ def run_web_server(
         access_log=False,
         log_level="warning",
     )
-    uvicorn.Server(cfg).run()
+    server = uvicorn.Server(cfg)
+    app.state.uvicorn_server = server
+    server.run()

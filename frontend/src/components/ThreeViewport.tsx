@@ -73,6 +73,9 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
     const dragMovedRef = useRef(false);
     const marqueeStartRef = useRef<{ x: number; y: number } | null>(null);
+    const capturedPointerIdRef = useRef<number | null>(null);
+    const playbackRatioRef = useRef(props.playbackRatio);
+    playbackRatioRef.current = props.playbackRatio;
     const pickedInfoMapRef = useRef<Map<string, PickedVectorInfo>>(new Map());
 
     const sceneRef = useRef<THREE.Scene | null>(null);
@@ -93,8 +96,57 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     const topSpotsMetaRef = useRef<{ total: number }>({ total: 0 });
     const topFocusMarkerRef = useRef<THREE.Mesh | null>(null);
     const topPickListRef = useRef<TopPickEntry[]>([]);
+    const rawBoundsRef = useRef<{
+      valid: boolean;
+      minX: number;
+      maxX: number;
+      minY: number;
+      maxY: number;
+      minZ: number;
+      maxZ: number;
+    }>({ valid: false, minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 });
     const boundsCenterRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
     const boundsRadiusRef = useRef<number>(25);
+
+    const syncScaledBounds = (scaleZ: number) => {
+      const rb = rawBoundsRef.current;
+      if (rb.valid) {
+        const cx = (rb.minX + rb.maxX) / 2;
+        const cy = (rb.minY + rb.maxY) / 2;
+        const cz = (rb.minZ + rb.maxZ) / 2;
+        boundsCenterRef.current.set(cx, cy, cz * scaleZ);
+        boundsRadiusRef.current = Math.max(
+          5,
+          Math.hypot(rb.maxX - rb.minX, rb.maxY - rb.minY, (rb.maxZ - rb.minZ) * scaleZ) * 0.55
+        );
+      } else {
+        boundsCenterRef.current.set(0, 0, 0);
+        boundsRadiusRef.current = Math.max(props.basePlateX, props.basePlateY) * 0.45;
+      }
+    };
+
+    const applyPlaybackDrawRange = () => {
+      const r = Math.max(0.01, Math.min(1, playbackRatioRef.current));
+      if (topLinesObjRef.current) {
+        const tot = topLinesMetaRef.current.total;
+        const count = Math.max(2, Math.floor((tot / 2) * r) * 2);
+        topLinesObjRef.current.geometry.setDrawRange(0, Math.min(tot, count));
+      }
+      if (topSpotsObjRef.current) {
+        const tot = topSpotsMetaRef.current.total;
+        topSpotsObjRef.current.geometry.setDrawRange(0, Math.max(1, Math.floor(tot * r)));
+      }
+      const list = topPickListRef.current;
+      const focus = topFocusMarkerRef.current;
+      if (focus && list.length > 0 && r < 0.999) {
+        const idx = Math.min(list.length - 1, Math.max(0, Math.floor((list.length - 1) * r)));
+        const item = list[idx];
+        focus.position.set(item.gx2, item.gy2, item.gz);
+        focus.visible = true;
+      } else if (focus) {
+        focus.visible = false;
+      }
+    };
 
     const applyPresetInternal = (preset: CameraPreset, modeOverride?: ViewMode) => {
       const mode = modeOverride || props.viewMode;
@@ -250,11 +302,12 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       applyPresetInternal(props.viewMode === "2d" ? "top" : "iso", props.viewMode);
     }, [props.viewMode]);
 
-    // Z 轴拉伸缩放仅改变 worldGroup.scale.z，零开销
+    // Z 轴拉伸缩放仅改变 worldGroup.scale.z，零开销，并同步更新相机锚点包围盒
     useEffect(() => {
       worldGroupRef.current.scale.set(1, 1, props.zScale);
       highlightGroupRef.current.scale.set(1, 1, props.zScale);
-    }, [props.zScale]);
+      syncScaledBounds(props.zScale);
+    }, [props.zScale, props.basePlateX, props.basePlateY]);
 
     // 构建核心工具路径或排布预览几何
     useEffect(() => {
@@ -549,18 +602,12 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       }
 
       if (Number.isFinite(minX)) {
-        const cx = (minX + maxX) / 2;
-        const cy = (minY + maxY) / 2;
-        const cz = (minZ + maxZ) / 2;
-        boundsCenterRef.current.set(cx, cy, cz * props.zScale);
-        boundsRadiusRef.current = Math.max(
-          5,
-          Math.hypot(maxX - minX, maxY - minY, (maxZ - minZ) * props.zScale) * 0.55
-        );
+        rawBoundsRef.current = { valid: true, minX, maxX, minY, maxY, minZ, maxZ };
       } else {
-        boundsCenterRef.current.set(0, 0, 0);
-        boundsRadiusRef.current = Math.max(props.basePlateX, props.basePlateY) * 0.45;
+        rawBoundsRef.current = { valid: false, minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
       }
+      syncScaledBounds(props.zScale);
+      applyPlaybackDrawRange();
     }, [
       props.layerData,
       props.layoutPreview,
@@ -578,26 +625,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
 
     // GPU 时序播放滑块零开销裁剪
     useEffect(() => {
-      const r = Math.max(0.01, Math.min(1, props.playbackRatio));
-      if (topLinesObjRef.current) {
-        const tot = topLinesMetaRef.current.total;
-        const count = Math.max(2, Math.floor((tot / 2) * r) * 2);
-        topLinesObjRef.current.geometry.setDrawRange(0, Math.min(tot, count));
-      }
-      if (topSpotsObjRef.current) {
-        const tot = topSpotsMetaRef.current.total;
-        topSpotsObjRef.current.geometry.setDrawRange(0, Math.max(1, Math.floor(tot * r)));
-      }
-      const list = topPickListRef.current;
-      const focus = topFocusMarkerRef.current;
-      if (focus && list.length > 0 && r < 0.999) {
-        const idx = Math.min(list.length - 1, Math.max(0, Math.floor((list.length - 1) * r)));
-        const item = list[idx];
-        focus.position.set(item.gx2, item.gy2, item.gz);
-        focus.visible = true;
-      } else if (focus) {
-        focus.visible = false;
-      }
+      applyPlaybackDrawRange();
     }, [props.playbackRatio, props.layerData, props.activeLayer]);
 
     // 根据选中轨迹列表与当前 ROI 框批量高亮渲染
@@ -676,6 +704,20 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       return raycaster.ray.intersectPlane(plane, hitPt) ? hitPt : null;
     };
 
+    const releaseMarqueeCapture = (el: HTMLDivElement, pointerId?: number) => {
+      const pid = pointerId ?? capturedPointerIdRef.current;
+      if (pid !== null && pid !== undefined) {
+        try {
+          if (typeof el.hasPointerCapture !== "function" || el.hasPointerCapture(pid)) {
+            el.releasePointerCapture(pid);
+          }
+        } catch {
+          /* ignore release error */
+        }
+      }
+      capturedPointerIdRef.current = null;
+    };
+
     const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       const host = hostRef.current;
       if (!host) return;
@@ -691,6 +733,12 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         (props.roiToolActive || (e.shiftKey && props.viewMode === "2d"));
       if (wantMarquee) {
         if (controlsRef.current) controlsRef.current.enabled = false;
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          capturedPointerIdRef.current = e.pointerId;
+        } catch {
+          capturedPointerIdRef.current = null;
+        }
         marqueeStartRef.current = { x: lx, y: ly };
         setMarquee({ x1: lx, y1: ly, x2: lx, y2: ly });
       }
@@ -720,7 +768,11 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       const host = hostRef.current;
       const mStart = marqueeStartRef.current;
       pointerDownPosRef.current = null;
-      if (!mStart) return;
+      releaseMarqueeCapture(e.currentTarget, e.pointerId);
+      if (!mStart) {
+        if (controlsRef.current) controlsRef.current.enabled = true;
+        return;
+      }
       marqueeStartRef.current = null;
       if (controlsRef.current) controlsRef.current.enabled = true;
       setMarquee(null);
@@ -792,6 +844,15 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       props.onRoiToolChange(false);
     };
 
+    const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+      releaseMarqueeCapture(e.currentTarget, e.pointerId);
+      pointerDownPosRef.current = null;
+      dragMovedRef.current = false;
+      marqueeStartRef.current = null;
+      if (controlsRef.current) controlsRef.current.enabled = true;
+      setMarquee(null);
+    };
+
     const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
       if (dragMovedRef.current) {
         dragMovedRef.current = false;
@@ -854,6 +915,8 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handlePointerCancel}
         onClick={handleClick}
       >
         <div ref={hostRef} className="viewport-canvas-host" />

@@ -187,8 +187,8 @@ def _recover_manifest_fallback(project_dir: str) -> Dict[str, Any]:
     }
 
 
-def open_project_summary(project_dir: str) -> Dict[str, Any]:
-    """打开已编译工程目录并返回 `manifest`、物理层 Z 映射与最新 `audit_report`。"""
+def load_project_manifest_light(project_dir: str) -> Dict[str, Any]:
+    """轻量读取工程 `manifest.json` 与物理层 Z 映射，不执行 `laser1/` 全量目录扫描。"""
     abs_proj = os.path.abspath(project_dir)
     if not _is_compiled_project_dir(abs_proj):
         raise FileNotFoundError(f"目录 '{abs_proj}' 不是有效的 SolidifyX 工程目录（缺少 layer_setting.txt 或 laser1/）。")
@@ -199,6 +199,29 @@ def open_project_summary(project_dir: str) -> Dict[str, Any]:
             manifest = json.load(f)
     else:
         manifest = _recover_manifest_fallback(abs_proj)
+
+    thicks = manifest.get("layer_thickness_um", []) or [30.0]
+    total_layers = int(manifest.get("total_layers", len(thicks)))
+    layer_z_mm: Dict[str, float] = {}
+    cum_z = 0.0
+    for lyr in range(1, max(total_layers, 1) + 1):
+        dz_um = float(thicks[min(lyr - 1, len(thicks) - 1)])
+        cum_z += dz_um / 1000.0
+        layer_z_mm[str(lyr)] = round(cum_z, 4)
+
+    return {
+        "project_dir": abs_proj,
+        "manifest": manifest,
+        "layer_z_mm": layer_z_mm,
+    }
+
+
+def open_project_summary(project_dir: str) -> Dict[str, Any]:
+    """打开已编译工程目录并返回 `manifest`、物理层 Z 映射与最新 `audit_report`。"""
+    light = load_project_manifest_light(project_dir)
+    abs_proj = light["project_dir"]
+    manifest = light["manifest"]
+    layer_z_mm = light["layer_z_mm"]
 
     audit_path = os.path.join(abs_proj, "audit_report.json")
     if os.path.isfile(audit_path):
@@ -220,16 +243,6 @@ def open_project_summary(project_dir: str) -> Dict[str, Any]:
             "errors": rep.errors,
             "warnings": rep.warnings,
         }
-
-    # 计算物理 Z 高度表（mm），用于前端真实 Z 坐标定位与 Z 拉伸倍率控制
-    thicks = manifest.get("layer_thickness_um", []) or [30.0]
-    total_layers = int(manifest.get("total_layers", len(thicks)))
-    layer_z_mm: Dict[str, float] = {}
-    cum_z = 0.0
-    for lyr in range(1, max(total_layers, 1) + 1):
-        dz_um = float(thicks[min(lyr - 1, len(thicks) - 1)])
-        cum_z += dz_um / 1000.0
-        layer_z_mm[str(lyr)] = round(cum_z, 4)
 
     laser1_dir = os.path.join(abs_proj, "laser1")
     edit_dir = os.path.join(laser1_dir, "EditableVectors")
@@ -281,12 +294,16 @@ def load_compact_layers(
     part_ids: Sequence[int],
     layers: Sequence[int],
     include_disabled: bool = False,
+    summary: Optional[Dict[str, Any]] = None,
+    lower_contour_only: bool = False,
+    active_layer: Optional[int] = None,
 ) -> Dict[str, Any]:
     """读取并序列化零抽稀紧凑分层轨迹包（TypedArray 友好，保留完整几何与工艺参数）。"""
-    summary = open_project_summary(project_dir)
-    manifest = summary["manifest"]
+    proj_meta = summary if summary is not None else load_project_manifest_light(project_dir)
+    manifest = proj_meta["manifest"]
     parts_meta = manifest.get("parts", {})
-    layer_z_map = summary["layer_z_mm"]
+    layer_z_map = proj_meta["layer_z_mm"]
+    eff_active = active_layer if active_layer is not None else (max(layers) if (lower_contour_only and layers) else None)
 
     slices: List[Dict[str, Any]] = []
     zone_counts: Dict[str, int] = {z: 0 for z in CODE_TO_ZONE}
@@ -304,8 +321,10 @@ def load_compact_layers(
         cy = float(pmeta.get("cy_mm", 0.0))
         for lyr in layers:
             vecs, source = _read_single_layer_vectors(
-                summary["project_dir"], pid, lyr, include_disabled=include_disabled
+                proj_meta["project_dir"], pid, lyr, include_disabled=include_disabled
             )
+            if lower_contour_only and eff_active is not None and lyr != eff_active:
+                vecs = [v for v in vecs if v.zone in ("contour", "support")]
             if not vecs:
                 continue
             z_mm = float(layer_z_map.get(str(lyr), round(lyr * 0.030, 4)))
@@ -366,7 +385,7 @@ def load_compact_layers(
             })
 
     return {
-        "project_dir": summary["project_dir"],
+        "project_dir": proj_meta["project_dir"],
         "zone_labels": CODE_TO_ZONE,
         "slices": slices,
         "stats": {

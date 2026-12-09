@@ -5,6 +5,7 @@ import {
   fetchLayerData,
   fetchLayoutPreview,
   openProjectDir,
+  shutdownServer,
   startBuildJob,
 } from "./api";
 import { ConfigEditorPanel } from "./components/ConfigEditorPanel";
@@ -39,6 +40,8 @@ const ALL_ZONES_ON: Record<ZoneKey, boolean> = {
 export const App: React.FC = () => {
   const viewportRef = useRef<ViewportHandle | null>(null);
   const logSeqRef = useRef(1);
+  const eventSourceRef = useRef<EventSource | null>(null);
+  const [shuttingDown, setShuttingDown] = useState(false);
 
   const [version, setVersion] = useState("2.0.0");
   const [csvPath, setCsvPath] = useState("templates/SolidifyX_v2.0_Template.csv");
@@ -107,6 +110,9 @@ export const App: React.FC = () => {
       setPartFilter("all");
       setPlaybackRatio(1.0);
       setPlaying(false);
+      if (maxLyr > 50) {
+        setStackMode("single");
+      }
       // 薄样件自动拉高 Z 拉伸倍率方便三维审查
       const totalH = res.layer_z_mm[String(maxLyr)] || maxLyr * 0.03;
       const autoScale = totalH > 0 ? Math.max(1, Math.min(24, Math.round(12 / totalH))) : 8;
@@ -115,6 +121,9 @@ export const App: React.FC = () => {
         res.audit_report.passed ? "INFO" : "ERROR",
         `已加载工程 [${res.project_name}]：${maxLyr} 层，总轨迹 ${res.audit_report.total_vectors} 条，审计 ${res.audit_report.passed ? "PASS" : "FAIL"}`
       );
+      if (maxLyr > 50) {
+        pushLog("INFO", `工程包含 ${maxLyr} 层（> 50 层大件），已默认进入「单层精审」模式以优化内存与加载速度；可手动切至「层区间」或「3D 剖切透视」`);
+      }
       setTimeout(() => viewportRef.current?.applyCameraPreset(viewMode === "2d" ? "top" : "iso"), 80);
     } catch (e) {
       pushLog("ERROR", `打开工程失败: ${e instanceof Error ? e.message : String(e)}`);
@@ -139,6 +148,8 @@ export const App: React.FC = () => {
     })();
   }, []);
 
+  const fetchLowerContourOnly = stackMode === "cutaway3d" && lowerContourOnly;
+
   // 根据模式与当前层自动拉取 2D/3D 轨迹
   useEffect(() => {
     if (!project || displayMode !== "toolpath") return;
@@ -148,7 +159,16 @@ export const App: React.FC = () => {
 
     const queryParams =
       stackMode === "cutaway3d"
-        ? { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, layerStart: 1, layerEnd: lyr, includeDisabled }
+        ? {
+            projectDir: project.project_dir,
+            partId: partFilter,
+            layerNum: lyr,
+            layerStart: 1,
+            layerEnd: lyr,
+            includeDisabled,
+            lowerContourOnly: fetchLowerContourOnly,
+            activeLayer: lyr,
+          }
         : stackMode === "range"
           ? { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, layerStart: rangeStart, layerEnd: rangeEnd, includeDisabled }
           : { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, includePrev: ghostPrev, includeDisabled };
@@ -164,7 +184,7 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [project, displayMode, stackMode, partFilter, activeLayer, rangeStart, rangeEnd, ghostPrev, includeDisabled, layerReloadSeq]);
+  }, [project, displayMode, stackMode, partFilter, activeLayer, rangeStart, rangeEnd, ghostPrev, includeDisabled, fetchLowerContourOnly, layerReloadSeq]);
 
   // 键盘左右键快速切换层号
   useEffect(() => {
@@ -220,8 +240,29 @@ export const App: React.FC = () => {
     }
   };
 
+  const closeActiveEventSource = () => {
+    if (eventSourceRef.current) {
+      eventSourceRef.current.close();
+      eventSourceRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      closeActiveEventSource();
+    };
+  }, []);
+
   const attachJobStream = (jobId: string, kind: "build" | "benchmark") => {
+    closeActiveEventSource();
     const es = new EventSource(`/api/build/stream/${jobId}`);
+    eventSourceRef.current = es;
+    const closeCurrent = () => {
+      es.close();
+      if (eventSourceRef.current === es) {
+        eventSourceRef.current = null;
+      }
+    };
     es.onmessage = (msg) => {
       const evt = JSON.parse(msg.data) as Record<string, unknown>;
       if (evt.event === "log") {
@@ -232,31 +273,48 @@ export const App: React.FC = () => {
           total: Number(evt.total_layers || 1),
         });
       } else if (evt.event === "done") {
-        es.close();
+        closeCurrent();
         setBuilding(false);
         if (!evt.aborted && typeof evt.project_dir === "string") {
           void loadOpenedProject(evt.project_dir);
         }
       } else if (evt.event === "benchmark_done") {
-        es.close();
+        closeCurrent();
         setBenchmarkRunning(false);
         setBenchmarkRecords((evt.records as SchemeMetrics[]) || []);
         setRightOpen(true);
         setRightTab("eval");
       } else if (evt.event === "error") {
-        es.close();
+        closeCurrent();
         if (kind === "build") setBuilding(false);
         else setBenchmarkRunning(false);
       }
     };
     es.onerror = () => {
-      es.close();
+      closeCurrent();
+      pushLog("WARN", `${kind === "build" ? "编译" : "消融评测"} SSE 实时日志流连接中断或已断开 (${jobId})`);
       if (kind === "build") setBuilding(false);
       else setBenchmarkRunning(false);
     };
   };
 
+  const handleShutdown = async () => {
+    if (shuttingDown) return;
+    if (!window.confirm("确定要关闭 SolidifyX 本地工作台服务进程吗？")) return;
+    setShuttingDown(true);
+    closeActiveEventSource();
+    try {
+      await shutdownServer();
+      pushLog("INFO", "已请求退出 SolidifyX 本地工作台服务，可安全关闭此浏览器标签页。");
+      window.close();
+    } catch (e) {
+      setShuttingDown(false);
+      pushLog("ERROR", `退出工作台失败: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
   const handleStartBuild = async (overrideCsv?: string) => {
+    closeActiveEventSource();
     setBuilding(true);
     setBuildProgress(null);
     setDrawerOpen(true);
@@ -335,6 +393,13 @@ export const App: React.FC = () => {
             onClick={() => setRightOpen((v) => !v)}
           >
             精调与评估{selectedVectors.length > 0 ? ` (${selectedVectors.length})` : ""}
+          </button>
+          <button
+            className="btn"
+            disabled={shuttingDown}
+            onClick={() => void handleShutdown()}
+          >
+            {shuttingDown ? "正在退出..." : "退出工作台"}
           </button>
         </div>
       </header>

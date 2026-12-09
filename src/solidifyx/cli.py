@@ -160,6 +160,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "web":
         from .web import run_web_server
 
+        host_norm = str(args.host).strip().lower()
+        if host_norm not in ("127.0.0.1", "localhost", "::1"):
+            if getattr(sys.stderr, "write", None) is not None:
+                print(
+                    f"[SECURITY WARNING] 正在非本地环回地址 ({args.host}) 上启动 Web 工作台，"
+                    "本地文件浏览、配置读写与编译接口将暴露到外部网络！",
+                    file=sys.stderr,
+                    flush=True,
+                )
         run_web_server(
             host=args.host,
             port=args.port,

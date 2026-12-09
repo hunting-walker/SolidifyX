@@ -365,3 +365,138 @@ def test_web_api_stage2_layer_vector_edit_roi_rules_metrics_and_benchmark(tmp_pa
     done_b = [e for e in b_events if e.get("event") == "benchmark_done"]
     assert len(done_b) == 1 and len(done_b[0]["records"]) == 2
     assert all(r["audit_passed"] for r in done_b[0]["records"])
+
+
+def test_web_api_lower_contour_only_origin_guard_shutdown_and_job_eviction(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """回归验证：lower_contour_only 下层过滤、跨源 POST 403 防护、/api/shutdown、缺失前端提示与任务淘汰。"""
+    from solidifyx.web import app as web_app_mod
+    from solidifyx.web.jobs import BuildJob, BuildJobManager
+
+    app = create_app()
+    client = TestClient(app)
+
+    # 1) 跨源 POST 防护：外部 Origin 拒绝 403，本地环回 Origin 放行 200
+    tpl_csv = tmp_path / "origin_tpl.csv"
+    bad1 = client.post(
+        "/api/template/export",
+        json={"out_path": str(tpl_csv)},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert bad1.status_code == 403
+    bad2 = client.post(
+        "/api/template/export",
+        json={"out_path": str(tpl_csv)},
+        headers={"Origin": "http://localhost.evil.example"},
+    )
+    assert bad2.status_code == 403
+    ok_local = client.post(
+        "/api/template/export",
+        json={"out_path": str(tpl_csv)},
+        headers={"Origin": "http://127.0.0.1:5173"},
+    )
+    assert ok_local.status_code == 200 and tpl_csv.exists()
+
+    # 2) lower_contour_only=true&active_layer=2 时下层仅返回 contour/support，顶层保留全量
+    cli_path = _write_demo_cli(tmp_path / "lco_part.cli")
+    p1 = PartConfig(
+        part_id=1,
+        geometry_source="cli",
+        cli_file_path=cli_path,
+        coordinate_mode="keep_magics",
+        line_offset_hatch_mm=0.45,
+        export_editable_vectors="all",
+    )
+    cfg_csv = serialize_project_csv(GlobalConfig(60.0, 60.0), [p1], str(tmp_path / "lco_cfg.csv"))
+    start_res = client.post(
+        "/api/build/start",
+        json={"csv_path": cfg_csv, "output_root": str(tmp_path / "lco_out"), "project_name": "LcoDemo", "force_export_all_vectors": True},
+    )
+    assert start_res.status_code == 200
+    job_id = start_res.json()["job_id"]
+    events: list[dict] = []
+    with client.stream("GET", f"/api/build/stream/{job_id}") as stream:
+        for line in stream.iter_lines():
+            if line.startswith("data: "):
+                events.append(json.loads(line[6:]))
+    proj_dir = [e for e in events if e.get("event") == "done"][0]["project_dir"]
+
+    full_res = client.get(
+        "/api/project/layer",
+        params={"project_dir": proj_dir, "part_id": 1, "layer_start": 1, "layer_end": 2},
+    ).json()
+    lco_res = client.get(
+        "/api/project/layer",
+        params={
+            "project_dir": proj_dir,
+            "part_id": 1,
+            "layer_start": 1,
+            "layer_end": 2,
+            "lower_contour_only": True,
+            "active_layer": 2,
+        },
+    ).json()
+
+    zlabels = lco_res["zone_labels"]
+    full_l1 = next(s for s in full_res["slices"] if s["layer_num"] == 1)
+    lco_l1 = next(s for s in lco_res["slices"] if s["layer_num"] == 1)
+    l1_zones = {zlabels[lco_l1["meta"][i * 6 + 2]] for i in range(lco_l1["count"])}
+    assert 0 < lco_l1["count"] < full_l1["count"]
+    assert l1_zones.issubset({"contour", "support"})
+
+    full_l2 = next(s for s in full_res["slices"] if s["layer_num"] == 2)
+    lco_l2 = next(s for s in lco_res["slices"] if s["layer_num"] == 2)
+    assert lco_l2["count"] == full_l2["count"]
+
+    # 3) /api/shutdown 仅限环回并触发 uvicorn_server.should_exit = True
+    class _DummyServer:
+        should_exit = False
+
+    dummy_srv = _DummyServer()
+    app.state.uvicorn_server = dummy_srv
+    shut = client.post("/api/shutdown")
+    assert shut.status_code == 200 and shut.json()["status"] == "shutting_down"
+    import time
+    deadline = time.time() + 2.0
+    while not dummy_srv.should_exit and time.time() < deadline:
+        time.sleep(0.02)
+    assert dummy_srv.should_exit is True
+
+    # 4) 缺失 frontend/dist 时 GET / 返回中文构建指引页
+    monkeypatch.setattr(web_app_mod, "_resolve_frontend_dist", lambda: None)
+    missing_app = create_app()
+    missing_client = TestClient(missing_app)
+    idx_resp = missing_client.get("/")
+    assert idx_resp.status_code == 200
+    assert "pnpm --dir frontend build" in idx_resp.text
+
+    # 5) BuildJobManager 超过上限（20 个已完成任务）时自动淘汰最旧已完成任务，保留未完成任务
+    mgr = BuildJobManager(max_completed_jobs=20)
+    active_job = BuildJob(
+        job_id="active_keep",
+        csv_path="",
+        output_root="",
+        project_name=None,
+        allow_collision=True,
+        force_export_all_vectors=False,
+    )
+    mgr._jobs[active_job.job_id] = active_job
+    for idx in range(25):
+        jb = BuildJob(
+            job_id=f"done_{idx}",
+            csv_path="",
+            output_root="",
+            project_name=None,
+            allow_collision=True,
+            force_export_all_vectors=False,
+        )
+        mgr._jobs[jb.job_id] = jb
+        jb.finish()
+        mgr._on_job_finished(jb.job_id)
+
+    assert mgr.get("active_keep") is not None
+    for idx in range(5):
+        assert mgr.get(f"done_{idx}") is None
+    for idx in range(5, 25):
+        assert mgr.get(f"done_{idx}") is not None

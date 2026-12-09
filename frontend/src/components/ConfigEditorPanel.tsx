@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   applyPresetToPartConfig,
   fetchDefaultConfig,
@@ -28,10 +28,99 @@ interface ConfigEditorPanelProps {
 function parseFloatListInput(raw: string, fallback: number[]): number[] {
   const arr = raw
     .split(",")
-    .map((s) => Number(s.trim()))
+    .map((s) => s.trim())
+    .filter((s) => s !== "")
+    .map((s) => Number(s))
     .filter((n) => Number.isFinite(n));
   return arr.length > 0 ? arr : fallback;
 }
+
+function parseIntListInput(raw: string): number[] {
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s !== "")
+    .map((s) => Number(s))
+    .filter((n) => Number.isInteger(n));
+}
+
+interface DraftNumberInputProps {
+  value: number;
+  fallback: number;
+  onCommit: (val: number) => void;
+  min?: number;
+  max?: number;
+  integer?: boolean;
+  disabled?: boolean;
+  syncKey?: string | number;
+}
+
+const DraftNumberInput: React.FC<DraftNumberInputProps> = ({
+  value,
+  fallback,
+  onCommit,
+  min,
+  max,
+  integer = false,
+  disabled = false,
+  syncKey,
+}) => {
+  const [draft, setDraft] = useState(String(value));
+  const focusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setDraft(String(value));
+    }
+  }, [value, syncKey]);
+
+  const clampValue = (n: number): number => {
+    let v = integer ? Math.round(n) : n;
+    if (min !== undefined && v < min) v = min;
+    if (max !== undefined && v > max) v = max;
+    return v;
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode={integer ? "numeric" : "decimal"}
+      disabled={disabled}
+      value={draft}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const trimmed = raw.trim();
+        if (
+          trimmed === "" ||
+          trimmed === "-" ||
+          trimmed === "." ||
+          trimmed === "-." ||
+          trimmed.endsWith(".")
+        ) {
+          return;
+        }
+        const parsed = Number(trimmed);
+        if (!Number.isFinite(parsed)) return;
+        const val = integer ? Math.round(parsed) : parsed;
+        if (min !== undefined && val < min) return;
+        if (max !== undefined && val > max) return;
+        onCommit(val);
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        const trimmed = draft.trim();
+        const parsed = trimmed === "" ? NaN : Number(trimmed);
+        const finalVal = clampValue(Number.isFinite(parsed) ? parsed : fallback);
+        onCommit(finalVal);
+        setDraft(String(finalVal));
+      }}
+    />
+  );
+};
 
 export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
   initialCsvPath,
@@ -57,6 +146,11 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
   const [doeGapY, setDoeGapY] = useState(5);
   const [doeDeltaPower, setDoeDeltaPower] = useState(15);
   const [doeDeltaSpeed, setDoeDeltaSpeed] = useState(100);
+  const [layerThicknessDraft, setLayerThicknessDraft] = useState("30");
+  const [waitAfterDraft, setWaitAfterDraft] = useState("0");
+  const [waitBeforeDraft, setWaitBeforeDraft] = useState("0");
+  const [spotDwellDraft, setSpotDwellDraft] = useState("0.002");
+  const [supportIdsDraft, setSupportIdsDraft] = useState("");
 
   const loadFromPathOrDefault = async (targetPath?: string) => {
     setBusy(true);
@@ -89,6 +183,60 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
   }, []);
 
   const currentPart = parts[activeIdx] || null;
+
+  const globalThicknessKey = globalCfg ? globalCfg.layer_thickness_um.join(",") : "";
+  const globalWaitAfterKey = globalCfg ? globalCfg.wait_after_layer_s.join(",") : "";
+  const globalWaitBeforeKey = globalCfg ? globalCfg.wait_before_layer_s.join(",") : "";
+  const partDwellKey = currentPart ? currentPart.spot_dwell_time_s.join(",") : "";
+  const partSupportIdsKey = currentPart ? currentPart.support_entity_ids.join(",") : "";
+
+  useEffect(() => {
+    if (!globalCfg) return;
+    setLayerThicknessDraft(globalThicknessKey);
+    setWaitAfterDraft(globalWaitAfterKey);
+    setWaitBeforeDraft(globalWaitBeforeKey);
+  }, [globalThicknessKey, globalWaitAfterKey, globalWaitBeforeKey]);
+
+  useEffect(() => {
+    if (!currentPart) return;
+    setSpotDwellDraft(partDwellKey);
+    setSupportIdsDraft(partSupportIdsKey);
+  }, [activeIdx, partDwellKey, partSupportIdsKey]);
+
+  const flushDraftsToConfig = (): { nextGlobalCfg: GlobalConfigForm; nextParts: PartConfigForm[] } => {
+    if (!globalCfg) {
+      return { nextGlobalCfg: globalCfg as unknown as GlobalConfigForm, nextParts: parts };
+    }
+    const nextThickness = parseFloatListInput(layerThicknessDraft, globalCfg.layer_thickness_um);
+    const nextWaitAfter = parseFloatListInput(waitAfterDraft, globalCfg.wait_after_layer_s);
+    const nextWaitBefore = parseFloatListInput(waitBeforeDraft, [0]);
+    const nextGlobalCfg: GlobalConfigForm = {
+      ...globalCfg,
+      layer_thickness_um: nextThickness,
+      wait_after_layer_s: nextWaitAfter,
+      wait_before_layer_s: nextWaitBefore,
+    };
+    setLayerThicknessDraft(nextThickness.join(","));
+    setWaitAfterDraft(nextWaitAfter.join(","));
+    setWaitBeforeDraft(nextWaitBefore.join(","));
+    setGlobalCfg(nextGlobalCfg);
+
+    const nextParts = parts.map((p, idx) => {
+      if (idx !== activeIdx) return p;
+      const dwellFallback = p.spot_dwell_time_s.length > 0 ? p.spot_dwell_time_s : [0.002];
+      const nextDwell = parseFloatListInput(spotDwellDraft, dwellFallback);
+      const nextSupportIds = parseIntListInput(supportIdsDraft);
+      setSpotDwellDraft(nextDwell.join(","));
+      setSupportIdsDraft(nextSupportIds.join(","));
+      return {
+        ...p,
+        spot_dwell_time_s: nextDwell,
+        support_entity_ids: nextSupportIds,
+      };
+    });
+    setParts(nextParts);
+    return { nextGlobalCfg, nextParts };
+  };
 
   useEffect(() => {
     if (!currentPart || currentPart.geometry_source !== "cli" || !currentPart.cli_file_path) {
@@ -167,14 +315,16 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
 
   const handleDuplicateCurrent = () => {
     if (!currentPart) return;
+    const { nextParts } = flushDraftsToConfig();
+    const basePart = nextParts[activeIdx] || currentPart;
     const copy: PartConfigForm = {
-      ...currentPart,
-      part_id: parts.length + 1,
+      ...basePart,
+      part_id: nextParts.length + 1,
       coordinate_mode: "override",
-      cx_mm: Number((currentPart.cx_mm + 12).toFixed(2)),
+      cx_mm: Number((basePart.cx_mm + 12).toFixed(2)),
     };
-    setParts((prev) => [...prev, copy]);
-    setActiveIdx(parts.length);
+    setParts([...nextParts, copy]);
+    setActiveIdx(nextParts.length);
   };
 
   const handleDeleteCurrent = () => {
@@ -191,10 +341,12 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
 
   const handleApplyPreset = async () => {
     if (!currentPart) return;
+    const { nextParts } = flushDraftsToConfig();
+    const targetPart = nextParts[activeIdx] || currentPart;
     try {
-      const res = await applyPresetToPartConfig(currentPart, selectedPreset);
-      updateCurrentPart({ ...res.part, export_editable_vectors: currentPart.export_editable_vectors || "all" });
-      onLog("INFO", `Part ${currentPart.part_id} 已套用预设 [${selectedPreset}]`);
+      const res = await applyPresetToPartConfig(targetPart, selectedPreset);
+      updateCurrentPart({ ...res.part, export_editable_vectors: targetPart.export_editable_vectors || "all" });
+      onLog("INFO", `Part ${targetPart.part_id} 已套用预设 [${selectedPreset}]`);
     } catch (e) {
       onLog("ERROR", `套用预设失败: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -202,10 +354,12 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
 
   const handleGenerateDoe = async (replaceAll: boolean) => {
     if (!currentPart) return;
+    const { nextParts } = flushDraftsToConfig();
+    const targetPart = nextParts[activeIdx] || currentPart;
     try {
-      const startId = replaceAll ? 1 : parts.length + 1;
+      const startId = replaceAll ? 1 : nextParts.length + 1;
       const res = await generateDoeGrid({
-        part: currentPart,
+        part: targetPart,
         rows: doeRows,
         cols: doeCols,
         gap_x_mm: doeGapX,
@@ -218,7 +372,7 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
         setParts(res.parts);
         setActiveIdx(0);
       } else {
-        setParts((prev) => [...prev, ...res.parts].map((p, idx) => ({ ...p, part_id: idx + 1 })));
+        setParts([...nextParts, ...res.parts].map((p, idx) => ({ ...p, part_id: idx + 1 })));
       }
       onLog("INFO", `已生成 ${doeRows}×${doeCols} = ${res.parts.length} 件 DoE 正交试样阵列`);
     } catch (e) {
@@ -228,9 +382,10 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
 
   const saveAndPreview = async (compileAfter: boolean) => {
     if (!globalCfg || parts.length === 0) return;
+    const { nextGlobalCfg, nextParts } = flushDraftsToConfig();
     setBusy(true);
     try {
-      const res = await saveCsvConfig(csvPath, globalCfg, parts);
+      const res = await saveCsvConfig(csvPath, nextGlobalCfg, nextParts);
       setCsvPath(res.csv_path);
       setGlobalCfg(res.global_config);
       setParts(res.parts);
@@ -308,46 +463,46 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
           <div className="grid-2">
             <div className="field-row">
               <label>基板 X (mm)</label>
-              <input
-                type="number"
-                step={5}
+              <DraftNumberInput
                 value={globalCfg.base_plate_x_mm}
-                onChange={(e) => setGlobalCfg({ ...globalCfg, base_plate_x_mm: Number(e.target.value) || 100 })}
+                fallback={100}
+                min={1}
+                onCommit={(v) => setGlobalCfg((prev) => (prev ? { ...prev, base_plate_x_mm: v } : prev))}
               />
             </div>
             <div className="field-row">
               <label>基板 Y (mm)</label>
-              <input
-                type="number"
-                step={5}
+              <DraftNumberInput
                 value={globalCfg.base_plate_y_mm}
-                onChange={(e) => setGlobalCfg({ ...globalCfg, base_plate_y_mm: Number(e.target.value) || 100 })}
+                fallback={100}
+                min={1}
+                onCommit={(v) => setGlobalCfg((prev) => (prev ? { ...prev, base_plate_y_mm: v } : prev))}
               />
             </div>
             <div className="field-row">
               <label>名义层厚 (um)</label>
               <input
                 type="text"
-                value={globalCfg.layer_thickness_um.join(",")}
-                onChange={(e) =>
-                  setGlobalCfg({
-                    ...globalCfg,
-                    layer_thickness_um: parseFloatListInput(e.target.value, globalCfg.layer_thickness_um),
-                  })
-                }
+                value={layerThicknessDraft}
+                onChange={(e) => setLayerThicknessDraft(e.target.value)}
+                onBlur={() => {
+                  const parsed = parseFloatListInput(layerThicknessDraft, globalCfg.layer_thickness_um);
+                  setLayerThicknessDraft(parsed.join(","));
+                  setGlobalCfg((prev) => (prev ? { ...prev, layer_thickness_um: parsed } : prev));
+                }}
               />
             </div>
             <div className="field-row">
               <label>层后等待 (s)</label>
               <input
                 type="text"
-                value={globalCfg.wait_after_layer_s.join(",")}
-                onChange={(e) =>
-                  setGlobalCfg({
-                    ...globalCfg,
-                    wait_after_layer_s: parseFloatListInput(e.target.value, globalCfg.wait_after_layer_s),
-                  })
-                }
+                value={waitAfterDraft}
+                onChange={(e) => setWaitAfterDraft(e.target.value)}
+                onBlur={() => {
+                  const parsed = parseFloatListInput(waitAfterDraft, globalCfg.wait_after_layer_s);
+                  setWaitAfterDraft(parsed.join(","));
+                  setGlobalCfg((prev) => (prev ? { ...prev, wait_after_layer_s: parsed } : prev));
+                }}
               />
             </div>
           </div>
@@ -358,23 +513,24 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
                 <label>层前等待 (s)</label>
                 <input
                   type="text"
-                  value={globalCfg.wait_before_layer_s.join(",")}
-                  onChange={(e) =>
-                    setGlobalCfg({
-                      ...globalCfg,
-                      wait_before_layer_s: parseFloatListInput(e.target.value, [0]),
-                    })
-                  }
+                  value={waitBeforeDraft}
+                  onChange={(e) => setWaitBeforeDraft(e.target.value)}
+                  onBlur={() => {
+                    const parsed = parseFloatListInput(waitBeforeDraft, [0]);
+                    setWaitBeforeDraft(parsed.join(","));
+                    setGlobalCfg((prev) => (prev ? { ...prev, wait_before_layer_s: parsed } : prev));
+                  }}
                 />
               </div>
               <div className="field-row">
                 <label>时间小数位</label>
-                <input
-                  type="number"
+                <DraftNumberInput
+                  value={globalCfg.time_decimal_places}
+                  fallback={6}
                   min={3}
                   max={6}
-                  value={globalCfg.time_decimal_places}
-                  onChange={(e) => setGlobalCfg({ ...globalCfg, time_decimal_places: Number(e.target.value) || 6 })}
+                  integer
+                  onCommit={(v) => setGlobalCfg((prev) => (prev ? { ...prev, time_decimal_places: v } : prev))}
                 />
               </div>
               <div className="field-row">
@@ -418,7 +574,12 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
                 key={p.part_id}
                 className={`btn ${idx === activeIdx ? "primary" : ""}`}
                 style={{ padding: "3px 8px", fontSize: 11 }}
-                onClick={() => setActiveIdx(idx)}
+                onClick={() => {
+                  if (idx !== activeIdx) {
+                    flushDraftsToConfig();
+                    setActiveIdx(idx);
+                  }
+                }}
               >
                 P{p.part_id} ({p.geometry_source})
               </button>
@@ -515,38 +676,44 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
             <div className="grid-2">
               <div className="field-row">
                 <label>矩形宽 X (mm)</label>
-                <input
-                  type="number"
-                  step={0.5}
+                <DraftNumberInput
+                  syncKey={activeIdx}
                   value={currentPart.sample_size_x_mm}
-                  onChange={(e) => updateCurrentPart({ sample_size_x_mm: Number(e.target.value) || 4 })}
+                  fallback={4}
+                  min={0.1}
+                  onCommit={(v) => updateCurrentPart({ sample_size_x_mm: v })}
                 />
               </div>
               <div className="field-row">
                 <label>矩形深 Y (mm)</label>
-                <input
-                  type="number"
-                  step={0.5}
+                <DraftNumberInput
+                  syncKey={activeIdx}
                   value={currentPart.sample_size_y_mm}
-                  onChange={(e) => updateCurrentPart({ sample_size_y_mm: Number(e.target.value) || 4 })}
+                  fallback={4}
+                  min={0.1}
+                  onCommit={(v) => updateCurrentPart({ sample_size_y_mm: v })}
                 />
               </div>
               <div className="field-row">
                 <label>起始层</label>
-                <input
-                  type="number"
-                  min={1}
+                <DraftNumberInput
+                  syncKey={activeIdx}
                   value={currentPart.layer_start}
-                  onChange={(e) => updateCurrentPart({ layer_start: Number(e.target.value) || 1 })}
+                  fallback={1}
+                  min={1}
+                  integer
+                  onCommit={(v) => updateCurrentPart({ layer_start: v })}
                 />
               </div>
               <div className="field-row">
                 <label>终止层</label>
-                <input
-                  type="number"
-                  min={1}
+                <DraftNumberInput
+                  syncKey={activeIdx}
                   value={currentPart.layer_end}
-                  onChange={(e) => updateCurrentPart({ layer_end: Number(e.target.value) || 1 })}
+                  fallback={1}
+                  min={1}
+                  integer
+                  onCommit={(v) => updateCurrentPart({ layer_end: v })}
                 />
               </div>
             </div>
@@ -555,22 +722,22 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
           <div className="grid-2">
             <div className="field-row">
               <label>中心 X (mm)</label>
-              <input
-                type="number"
-                step={1}
-                disabled={currentPart.geometry_source === "cli" && currentPart.coordinate_mode === "keep_magics"}
+              <DraftNumberInput
+                syncKey={activeIdx}
                 value={currentPart.cx_mm}
-                onChange={(e) => updateCurrentPart({ cx_mm: Number(e.target.value) || 0 })}
+                fallback={0}
+                disabled={currentPart.geometry_source === "cli" && currentPart.coordinate_mode === "keep_magics"}
+                onCommit={(v) => updateCurrentPart({ cx_mm: v })}
               />
             </div>
             <div className="field-row">
               <label>中心 Y (mm)</label>
-              <input
-                type="number"
-                step={1}
-                disabled={currentPart.geometry_source === "cli" && currentPart.coordinate_mode === "keep_magics"}
+              <DraftNumberInput
+                syncKey={activeIdx}
                 value={currentPart.cy_mm}
-                onChange={(e) => updateCurrentPart({ cy_mm: Number(e.target.value) || 0 })}
+                fallback={0}
+                disabled={currentPart.geometry_source === "cli" && currentPart.coordinate_mode === "keep_magics"}
+                onCommit={(v) => updateCurrentPart({ cy_mm: v })}
               />
             </div>
             <div className="field-row">
@@ -599,11 +766,12 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
             </div>
             <div className="field-row">
               <label>填充功率 (W)</label>
-              <input
-                type="number"
-                step={5}
+              <DraftNumberInput
+                syncKey={activeIdx}
                 value={currentPart.power_hatch_w}
-                onChange={(e) => updateCurrentPart({ power_hatch_w: Number(e.target.value) || 0 })}
+                fallback={0}
+                min={0}
+                onCommit={(v) => updateCurrentPart({ power_hatch_w: v })}
               />
             </div>
             {currentPart.melt_strategy === 2 || currentPart.melt_strategy === 3 ? (
@@ -611,30 +779,36 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
                 <label>点熔驻留时间 (s)</label>
                 <input
                   type="text"
-                  value={currentPart.spot_dwell_time_s.join(",")}
-                  onChange={(e) =>
-                    updateCurrentPart({ spot_dwell_time_s: parseFloatListInput(e.target.value, [0.002]) })
-                  }
+                  value={spotDwellDraft}
+                  onChange={(e) => setSpotDwellDraft(e.target.value)}
+                  onBlur={() => {
+                    const fallback = currentPart.spot_dwell_time_s.length > 0 ? currentPart.spot_dwell_time_s : [0.002];
+                    const parsed = parseFloatListInput(spotDwellDraft, fallback);
+                    setSpotDwellDraft(parsed.join(","));
+                    updateCurrentPart({ spot_dwell_time_s: parsed });
+                  }}
                 />
               </div>
             ) : (
               <div className="field-row">
                 <label>线扫速度 (mm/s)</label>
-                <input
-                  type="number"
-                  step={25}
+                <DraftNumberInput
+                  syncKey={activeIdx}
                   value={currentPart.scan_speed_hatch_mm_s}
-                  onChange={(e) => updateCurrentPart({ scan_speed_hatch_mm_s: Number(e.target.value) || 100 })}
+                  fallback={100}
+                  min={0.001}
+                  onCommit={(v) => updateCurrentPart({ scan_speed_hatch_mm_s: v })}
                 />
               </div>
             )}
             <div className="field-row">
               <label>扫描线间距 h (mm)</label>
-              <input
-                type="number"
-                step={0.02}
+              <DraftNumberInput
+                syncKey={activeIdx}
                 value={currentPart.line_offset_hatch_mm}
-                onChange={(e) => updateCurrentPart({ line_offset_hatch_mm: Number(e.target.value) || 0.1 })}
+                fallback={0.1}
+                min={0.001}
+                onCommit={(v) => updateCurrentPart({ line_offset_hatch_mm: v })}
               />
             </div>
             <div className="field-row">
@@ -671,19 +845,19 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
             <div className="details-body grid-3">
               <div className="field-row">
                 <label>跳线步数</label>
-                <input type="number" min={1} value={currentPart.line_order_hatch} onChange={(e) => updateCurrentPart({ line_order_hatch: Number(e.target.value) || 1 })} />
+                <DraftNumberInput syncKey={activeIdx} value={currentPart.line_order_hatch} fallback={1} min={1} integer onCommit={(v) => updateCurrentPart({ line_order_hatch: v })} />
               </div>
               <div className="field-row">
                 <label>点距 X/Y (mm)</label>
-                <input type="number" step={0.02} value={currentPart.spot_offset_x_mm} onChange={(e) => updateCurrentPart({ spot_offset_x_mm: Number(e.target.value) || 0.1, spot_offset_y_mm: Number(e.target.value) || 0.1 })} />
+                <DraftNumberInput syncKey={activeIdx} value={currentPart.spot_offset_x_mm} fallback={0.1} min={0.001} onCommit={(v) => updateCurrentPart({ spot_offset_x_mm: v, spot_offset_y_mm: v })} />
               </div>
               <div className="field-row">
                 <label>层间旋转步长(°)</label>
-                <input type="number" value={currentPart.interlayer_rotate_step_deg} onChange={(e) => updateCurrentPart({ interlayer_rotate_step_deg: Number(e.target.value) || 0 })} />
+                <DraftNumberInput syncKey={activeIdx} value={currentPart.interlayer_rotate_step_deg} fallback={0} onCommit={(v) => updateCurrentPart({ interlayer_rotate_step_deg: v })} />
               </div>
               <div className="field-row">
                 <label>轮次末冷却 (s)</label>
-                <input type="number" step={0.005} value={currentPart.wait_after_round_s} onChange={(e) => updateCurrentPart({ wait_after_round_s: Number(e.target.value) || 0 })} />
+                <DraftNumberInput syncKey={activeIdx} value={currentPart.wait_after_round_s} fallback={0} min={0} onCommit={(v) => updateCurrentPart({ wait_after_round_s: v })} />
               </div>
               <div className="field-row">
                 <label>隔行模式</label>
@@ -694,7 +868,7 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
               </div>
               <div className="field-row">
                 <label>点熔轮次跳步 X</label>
-                <input type="number" min={1} value={currentPart.spot_order_x} onChange={(e) => updateCurrentPart({ spot_order_x: Number(e.target.value) || 1 })} />
+                <DraftNumberInput syncKey={activeIdx} value={currentPart.spot_order_x} fallback={1} min={1} integer onCommit={(v) => updateCurrentPart({ spot_order_x: v })} />
               </div>
             </div>
           </details>
@@ -704,39 +878,37 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
             <div className="details-body grid-3">
               <div className="field-row">
                 <label>轮廓功率 (W)</label>
-                <input type="number" value={currentPart.power_contour_w} onChange={(e) => updateCurrentPart({ power_contour_w: Number(e.target.value) || 0 })} />
+                <DraftNumberInput syncKey={activeIdx} value={currentPart.power_contour_w} fallback={0} min={0} onCommit={(v) => updateCurrentPart({ power_contour_w: v })} />
               </div>
               <div className="field-row">
                 <label>轮廓速度 (mm/s)</label>
-                <input type="number" value={currentPart.scan_speed_contour_mm_s} onChange={(e) => updateCurrentPart({ scan_speed_contour_mm_s: Number(e.target.value) || 1 })} />
+                <DraftNumberInput syncKey={activeIdx} value={currentPart.scan_speed_contour_mm_s} fallback={1} min={0.001} onCommit={(v) => updateCurrentPart({ scan_speed_contour_mm_s: v })} />
               </div>
               <div className="field-row">
                 <label>光斑补偿 (mm)</label>
-                <input type="number" step={0.01} value={currentPart.beam_compensation_mm} onChange={(e) => updateCurrentPart({ beam_compensation_mm: Number(e.target.value) || 0 })} />
+                <DraftNumberInput syncKey={activeIdx} value={currentPart.beam_compensation_mm} fallback={0} onCommit={(v) => updateCurrentPart({ beam_compensation_mm: v })} />
               </div>
               <div className="field-row">
                 <label>支撑实体 IDs</label>
                 <input
                   type="text"
                   placeholder="如 2,3"
-                  value={currentPart.support_entity_ids.join(",")}
-                  onChange={(e) =>
-                    updateCurrentPart({
-                      support_entity_ids: e.target.value
-                        .split(",")
-                        .map((s) => Number(s.trim()))
-                        .filter((n) => Number.isInteger(n)),
-                    })
-                  }
+                  value={supportIdsDraft}
+                  onChange={(e) => setSupportIdsDraft(e.target.value)}
+                  onBlur={() => {
+                    const parsed = parseIntListInput(supportIdsDraft);
+                    setSupportIdsDraft(parsed.join(","));
+                    updateCurrentPart({ support_entity_ids: parsed });
+                  }}
                 />
               </div>
               <div className="field-row">
                 <label>支撑功率 (W)</label>
-                <input type="number" value={currentPart.power_support_w} onChange={(e) => updateCurrentPart({ power_support_w: Number(e.target.value) || 0 })} />
+                <DraftNumberInput syncKey={activeIdx} value={currentPart.power_support_w} fallback={0} min={0} onCommit={(v) => updateCurrentPart({ power_support_w: v })} />
               </div>
               <div className="field-row">
                 <label>支撑速度 (mm/s)</label>
-                <input type="number" value={currentPart.scan_speed_support_mm_s} onChange={(e) => updateCurrentPart({ scan_speed_support_mm_s: Number(e.target.value) || 1 })} />
+                <DraftNumberInput syncKey={activeIdx} value={currentPart.scan_speed_support_mm_s} fallback={1} min={0.001} onCommit={(v) => updateCurrentPart({ scan_speed_support_mm_s: v })} />
               </div>
             </div>
           </details>
@@ -746,15 +918,15 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
             <div className="details-body grid-3">
               <div className="field-row">
                 <label>Downskin 功率</label>
-                <input type="number" value={currentPart.downskin_power_w} onChange={(e) => updateCurrentPart({ downskin_power_w: Number(e.target.value) || 0 })} />
+                <DraftNumberInput syncKey={activeIdx} value={currentPart.downskin_power_w} fallback={0} min={0} onCommit={(v) => updateCurrentPart({ downskin_power_w: v })} />
               </div>
               <div className="field-row">
                 <label>Upskin 功率</label>
-                <input type="number" value={currentPart.upskin_power_w} onChange={(e) => updateCurrentPart({ upskin_power_w: Number(e.target.value) || 0 })} />
+                <DraftNumberInput syncKey={activeIdx} value={currentPart.upskin_power_w} fallback={0} min={0} onCommit={(v) => updateCurrentPart({ upskin_power_w: v })} />
               </div>
               <div className="field-row">
                 <label>薄壁阈值 (mm)</label>
-                <input type="number" step={0.05} value={currentPart.thinwall_threshold_mm} onChange={(e) => updateCurrentPart({ thinwall_threshold_mm: Number(e.target.value) || 0.25 })} />
+                <DraftNumberInput syncKey={activeIdx} value={currentPart.thinwall_threshold_mm} fallback={0.25} min={0.01} onCommit={(v) => updateCurrentPart({ thinwall_threshold_mm: v })} />
               </div>
               <div className="field-row">
                 <label>薄壁策略</label>
@@ -765,11 +937,11 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
               </div>
               <div className="field-row">
                 <label>短线门槛 (mm)</label>
-                <input type="number" step={0.01} value={currentPart.short_vec_min_len_mm} onChange={(e) => updateCurrentPart({ short_vec_min_len_mm: Number(e.target.value) || 0.05 })} />
+                <DraftNumberInput syncKey={activeIdx} value={currentPart.short_vec_min_len_mm} fallback={0.05} min={0} onCommit={(v) => updateCurrentPart({ short_vec_min_len_mm: v })} />
               </div>
               <div className="field-row">
                 <label>核心合层</label>
-                <input type="number" min={1} value={currentPart.core_combine_layers} onChange={(e) => updateCurrentPart({ core_combine_layers: Number(e.target.value) || 1 })} />
+                <DraftNumberInput syncKey={activeIdx} value={currentPart.core_combine_layers} fallback={1} min={1} integer onCommit={(v) => updateCurrentPart({ core_combine_layers: v })} />
               </div>
             </div>
             <div className="check-row" style={{ marginTop: 6 }}>
@@ -798,23 +970,23 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
               <div className="grid-3">
                 <div className="field-row">
                   <label>行数 (ΔP)</label>
-                  <input type="number" min={1} max={8} value={doeRows} onChange={(e) => setDoeRows(Number(e.target.value) || 1)} />
+                  <DraftNumberInput value={doeRows} fallback={1} min={1} max={8} integer onCommit={setDoeRows} />
                 </div>
                 <div className="field-row">
                   <label>列数 (Δv/τ)</label>
-                  <input type="number" min={1} max={8} value={doeCols} onChange={(e) => setDoeCols(Number(e.target.value) || 1)} />
+                  <DraftNumberInput value={doeCols} fallback={1} min={1} max={8} integer onCommit={setDoeCols} />
                 </div>
                 <div className="field-row">
                   <label>间距 X/Y (mm)</label>
-                  <input type="number" step={1} value={doeGapX} onChange={(e) => { const v = Number(e.target.value) || 2; setDoeGapX(v); setDoeGapY(v); }} />
+                  <DraftNumberInput value={doeGapX} fallback={2} min={0} onCommit={(v) => { setDoeGapX(v); setDoeGapY(v); }} />
                 </div>
                 <div className="field-row">
                   <label>ΔPower/行 (W)</label>
-                  <input type="number" step={5} value={doeDeltaPower} onChange={(e) => setDoeDeltaPower(Number(e.target.value) || 0)} />
+                  <DraftNumberInput value={doeDeltaPower} fallback={0} onCommit={setDoeDeltaPower} />
                 </div>
                 <div className="field-row">
                   <label>ΔSpeed 或 Dwell</label>
-                  <input type="number" step={10} value={doeDeltaSpeed} onChange={(e) => setDoeDeltaSpeed(Number(e.target.value) || 0)} />
+                  <DraftNumberInput value={doeDeltaSpeed} fallback={0} onCommit={setDoeDeltaSpeed} />
                 </div>
               </div>
               <div className="grid-2">

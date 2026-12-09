@@ -104,6 +104,10 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
   const [rulePowerScaleStr, setRulePowerScaleStr] = useState("");
   const [ruleSpeedStr, setRuleSpeedStr] = useState("");
   const [ruleSpeedScaleStr, setRuleSpeedScaleStr] = useState("");
+  const [ruleBeforeWaitStr, setRuleBeforeWaitStr] = useState("");
+  const [ruleAfterWaitStr, setRuleAfterWaitStr] = useState("");
+  const [ruleReverseDir, setRuleReverseDir] = useState(false);
+  const [ruleEnabledOpt, setRuleEnabledOpt] = useState<"keep" | "enable" | "disable">("keep");
   const [ruleNote, setRuleNote] = useState("");
   const [rulesHistory, setRulesHistory] = useState<RulesResponse | null>(null);
 
@@ -233,10 +237,10 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
       power_scale: rulePowerScaleStr.trim() === "" ? null : Number(rulePowerScaleStr),
       speed_or_dwell: ruleSpeedStr.trim() === "" ? null : Number(ruleSpeedStr),
       speed_scale: ruleSpeedScaleStr.trim() === "" ? null : Number(ruleSpeedScaleStr),
-      before_wait_s: beforeWaitStr.trim() === "" ? null : Number(beforeWaitStr),
-      after_wait_s: afterWaitStr.trim() === "" ? null : Number(afterWaitStr),
-      reverse_dir: reverseDir,
-      enabled: enabledOpt === "keep" ? null : enabledOpt === "enable",
+      before_wait_s: ruleBeforeWaitStr.trim() === "" ? null : Number(ruleBeforeWaitStr),
+      after_wait_s: ruleAfterWaitStr.trim() === "" ? null : Number(ruleAfterWaitStr),
+      reverse_dir: ruleReverseDir,
+      enabled: ruleEnabledOpt === "keep" ? null : ruleEnabledOpt === "enable",
       layer_parity: parity,
       vector_kind: vecKind,
       note: ruleNote.trim(),
@@ -302,9 +306,16 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
 
   const handleClearRules = async () => {
     if (!project) return;
-    const res = await applyProjectRule({ project_dir: project.project_dir, action: "clear" });
-    setRulesHistory(res);
-    onLog("INFO", `已清空规则历史文件: ${res.rules_path}`);
+    setBusy(true);
+    try {
+      const res = await applyProjectRule({ project_dir: project.project_dir, action: "clear" });
+      setRulesHistory(res);
+      onLog("INFO", `已清空规则历史文件: ${res.rules_path}`);
+    } catch (e) {
+      onLog("ERROR", `清空规则历史失败: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleEvaluateMetrics = async () => {
@@ -630,6 +641,32 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
                 </div>
               </div>
 
+              <div className="grid-2">
+                <div className="field-row">
+                  <label>出光前等待 (s, 留空保持)</label>
+                  <input type="text" placeholder="保持" value={ruleBeforeWaitStr} onChange={(e) => setRuleBeforeWaitStr(e.target.value)} />
+                </div>
+                <div className="field-row">
+                  <label>出光后等待 (s, 留空保持)</label>
+                  <input type="text" placeholder="保持" value={ruleAfterWaitStr} onChange={(e) => setRuleAfterWaitStr(e.target.value)} />
+                </div>
+              </div>
+
+              <div className="grid-2">
+                <div className="field-row">
+                  <label>启用开关</label>
+                  <select value={ruleEnabledOpt} onChange={(e) => setRuleEnabledOpt(e.target.value as "keep" | "enable" | "disable")}>
+                    <option value="keep">保持原状</option>
+                    <option value="enable">全部启用 (1)</option>
+                    <option value="disable">全部禁用 (0)</option>
+                  </select>
+                </div>
+                <label className="check-label" style={{ alignSelf: "end", paddingBottom: 6 }}>
+                  <input type="checkbox" checked={ruleReverseDir} onChange={(e) => setRuleReverseDir(e.target.checked)} />
+                  翻转线扫方向
+                </label>
+              </div>
+
               <div className="field-row">
                 <label>规则备注 (note)</label>
                 <input type="text" placeholder="如 悬垂微区降功" value={ruleNote} onChange={(e) => setRuleNote(e.target.value)} />
@@ -644,7 +681,7 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
               <div className="card">
                 <div className="card-title">
                   <span>override_rules.json ({rulesHistory.ruleset.roi_rules.length + rulesHistory.ruleset.template_rules.length} 条)</span>
-                  <button className="btn" style={{ padding: "2px 6px", fontSize: 11 }} onClick={() => void handleClearRules()}>
+                  <button className="btn" disabled={busy} style={{ padding: "2px 6px", fontSize: 11 }} onClick={() => void handleClearRules()}>
                     清空记录
                   </button>
                 </div>

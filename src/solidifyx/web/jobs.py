@@ -50,9 +50,31 @@ class BuildJob:
 class BuildJobManager:
     """线程安全的构建任务调度器（支持多客户端重连回放与 SSE 推送）。"""
 
-    def __init__(self) -> None:
+    def __init__(self, max_completed_jobs: int = 20) -> None:
         self._lock = threading.Lock()
         self._jobs: Dict[str, BuildJob] = {}
+        self._max_completed_jobs = max(1, int(max_completed_jobs))
+        self._completed_order: List[str] = []
+
+    def _prune_completed_locked(self) -> None:
+        """在锁内淘汰超出上限的最早已完成任务，避免内存无限增长。"""
+        self._completed_order = [jid for jid in self._completed_order if jid in self._jobs]
+        known = set(self._completed_order)
+        for jid, job in list(self._jobs.items()):
+            if job.done and jid not in known:
+                self._completed_order.append(jid)
+                known.add(jid)
+        while len(self._completed_order) > self._max_completed_jobs:
+            oldest_id = self._completed_order.pop(0)
+            old_job = self._jobs.get(oldest_id)
+            if old_job is not None and old_job.done:
+                del self._jobs[oldest_id]
+
+    def _on_job_finished(self, job_id: str) -> None:
+        with self._lock:
+            if job_id in self._jobs and job_id not in self._completed_order:
+                self._completed_order.append(job_id)
+            self._prune_completed_locked()
 
     def get(self, job_id: str) -> Optional[BuildJob]:
         with self._lock:
@@ -76,6 +98,7 @@ class BuildJobManager:
             force_export_all_vectors=force_export_all_vectors,
         )
         with self._lock:
+            self._prune_completed_locked()
             self._jobs[job_id] = job
 
         job.log("INFO", f"已启动纯内核编译任务: {csv_path}")
@@ -158,6 +181,7 @@ class BuildJobManager:
             job.push({"event": "error", "message": str(exc)})
         finally:
             job.finish()
+            self._on_job_finished(job.job_id)
 
     def start_benchmark(
         self,
@@ -176,6 +200,7 @@ class BuildJobManager:
             force_export_all_vectors=False,
         )
         with self._lock:
+            self._prune_completed_locked()
             self._jobs[job_id] = job
 
         target_schemes = tuple(schemes) if schemes else ("Baseline", "Scheme_A", "Scheme_B", "Scheme_B_HullCore")
@@ -214,6 +239,7 @@ class BuildJobManager:
             job.push({"event": "error", "message": str(exc)})
         finally:
             job.finish()
+            self._on_job_finished(job.job_id)
 
 
 def iter_sse_events(job: BuildJob) -> Generator[str, None, None]:

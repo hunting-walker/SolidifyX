@@ -59,7 +59,7 @@ def build_pyinstaller_cmd(
     ]
     if os.path.isdir(templates_dir):
         cmd.extend(["--add-data", f"{templates_dir}{os.pathsep}templates"])
-    if os.path.isdir(frontend_dist_dir) or True:
+    if os.path.isdir(frontend_dist_dir):
         cmd.extend(["--add-data", f"{frontend_dist_dir}{os.pathsep}frontend/dist"])
     frozen_ver_file = os.path.join(build_dir, "_frozen_version.txt")
     if os.path.isfile(frozen_ver_file):
@@ -76,6 +76,7 @@ def main(argv: List[str] | None = None) -> int:
     """构建脚本 CLI 主入口，支持 `--dry-run` 校对打包命令。"""
     parser = argparse.ArgumentParser(description="Build SolidifyX v2.0 standalone Windows EXE")
     parser.add_argument("--dry-run", action="store_true", help="仅打印并校验 PyInstaller 命令，不执行打包")
+    parser.add_argument("--skip-frontend", action="store_true", help="跳过自动重建前端，直接打包已有 frontend/dist")
     parser.add_argument("--windowed", action="store_true", help="构建无控制台纯桌面 GUI EXE")
     parser.add_argument("--onedir", action="store_true", help="使用 onedir 目录形式替代单文件 onefile")
     parser.add_argument("--name", default="SolidifyX_v2", help="产物名称（默认 SolidifyX_v2）")
@@ -84,13 +85,16 @@ def main(argv: List[str] | None = None) -> int:
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     if not args.dry_run:
         frontend_dir = os.path.join(repo_root, "frontend")
-        frontend_index = os.path.join(frontend_dir, "dist", "index.html")
-        if os.path.isdir(frontend_dir) and not os.path.isfile(frontend_index):
+        if not args.skip_frontend and os.path.isdir(frontend_dir):
+            tsc_js = os.path.join(frontend_dir, "node_modules", "typescript", "bin", "tsc")
             vite_js = os.path.join(frontend_dir, "node_modules", "vite", "bin", "vite.js")
             if os.path.isfile(vite_js):
+                if os.path.isfile(tsc_js):
+                    subprocess.run(["node", tsc_js, "--noEmit", "-p", os.path.join(frontend_dir, "tsconfig.json")], check=True)
                 subprocess.run(["node", vite_js, "build", frontend_dir], check=True)
             else:
-                subprocess.run(["pnpm", "--dir", frontend_dir, "build"], check=True)
+                pnpm_cmd = "pnpm.exe" if os.name == "nt" else "pnpm"
+                subprocess.run([pnpm_cmd, "--dir", frontend_dir, "build"], check=True)
 
         sys.path.insert(0, os.path.join(repo_root, "src"))
         from solidifyx.version_info import resolve_display_version
