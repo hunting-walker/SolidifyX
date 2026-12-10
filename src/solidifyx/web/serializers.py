@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from ..compiler import _parse_kv_blocks, audit_project_directory
 from ..csv_parser import parse_csv_config
 from ..layout import prepare_project_layout
-from ..models import GlobalConfig, ScanVector
+from ..models import GlobalConfig, PartConfig, ScanVector
 from ..planner.optimizer import compute_total_jump_distance_mm
 from ..vector_io import import_machine_txt_to_vectors, load_edited_vectors_csv
 from ..version_info import get_resource_root
@@ -105,11 +105,12 @@ def _polygon_rings_payload(poly: Any) -> Dict[str, Any]:
     return {"exterior": ext, "holes": holes}
 
 
-def preview_csv_layout(csv_path: str) -> Dict[str, Any]:
-    """调用共享 `prepare_project_layout` 序列化基板尺寸、真实带孔轮廓与三级碰撞状态。"""
-    if not os.path.isfile(csv_path):
-        raise FileNotFoundError(f"未找到配置文件: {csv_path}")
-    gcfg, parts = parse_csv_config(csv_path)
+def preview_layout_from_configs(
+    gcfg: GlobalConfig,
+    parts: Sequence[PartConfig],
+    csv_path: str = "",
+) -> Dict[str, Any]:
+    """基于内存中的 `(GlobalConfig, List[PartConfig])` 调用共享 `prepare_project_layout` 计算排布与碰撞。"""
     prep = prepare_project_layout(gcfg, parts)
     rep = prep.conflict_report
 
@@ -131,6 +132,7 @@ def preview_csv_layout(csv_path: str) -> Dict[str, Any]:
         parts_payload.append({
             "part_id": pl.part_id,
             "geometry_source": cfg.geometry_source,
+            "coordinate_mode": cfg.coordinate_mode,
             "melt_strategy": cfg.melt_strategy,
             "cx_mm": round(pl.global_cx_mm, 3),
             "cy_mm": round(pl.global_cy_mm, 3),
@@ -141,7 +143,7 @@ def preview_csv_layout(csv_path: str) -> Dict[str, Any]:
         })
 
     return {
-        "csv_path": os.path.abspath(csv_path),
+        "csv_path": os.path.abspath(csv_path) if csv_path.strip() else "",
         "base_plate_x_mm": gcfg.base_plate_x_mm,
         "base_plate_y_mm": gcfg.base_plate_y_mm,
         "has_severe_collision": rep.has_severe_collision,
@@ -152,6 +154,14 @@ def preview_csv_layout(csv_path: str) -> Dict[str, Any]:
         "out_of_bounds": [{"part_id": pid, "reason": rsn} for pid, rsn in rep.out_of_bounds],
         "parts": parts_payload,
     }
+
+
+def preview_csv_layout(csv_path: str) -> Dict[str, Any]:
+    """读取 CSV 配置并转发至 `preview_layout_from_configs` 序列化基板尺寸、轮廓与碰撞状态。"""
+    if not os.path.isfile(csv_path):
+        raise FileNotFoundError(f"未找到配置文件: {csv_path}")
+    gcfg, parts = parse_csv_config(csv_path)
+    return preview_layout_from_configs(gcfg, parts, csv_path=csv_path)
 
 
 def _recover_manifest_fallback(project_dir: str) -> Dict[str, Any]:

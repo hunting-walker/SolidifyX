@@ -15,6 +15,7 @@ from .config_service import (
     get_default_config_payload,
     inspect_cli_payload,
     load_csv_config_payload,
+    preview_config_layout_payload,
     save_csv_config_payload,
 )
 from .edit_service import (
@@ -36,6 +37,13 @@ class CsvPathOnlyReq(BaseModel):
 
 class SaveCsvConfigReq(BaseModel):
     csv_path: str
+    global_config: Dict[str, Any]
+    parts: List[Dict[str, Any]]
+    path_mode: Literal["relative", "absolute"] = "relative"
+
+
+class PreviewLayoutReq(BaseModel):
+    csv_path: str = ""
     global_config: Dict[str, Any]
     parts: List[Dict[str, Any]]
 
@@ -119,7 +127,23 @@ def build_stage2_router(job_mgr: BuildJobManager) -> APIRouter:
     @router.post("/api/config/save")
     def api_config_save(req: SaveCsvConfigReq) -> Dict[str, Any]:
         try:
-            return save_csv_config_payload(req.csv_path, req.global_config, req.parts)
+            return save_csv_config_payload(
+                req.csv_path,
+                req.global_config,
+                req.parts,
+                path_mode=req.path_mode,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/config/preview-layout")
+    def api_config_preview_layout(req: PreviewLayoutReq) -> Dict[str, Any]:
+        try:
+            return preview_config_layout_payload(
+                global_data=req.global_config,
+                parts_data=req.parts,
+                csv_path=req.csv_path,
+            )
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

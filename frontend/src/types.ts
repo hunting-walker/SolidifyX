@@ -43,6 +43,7 @@ export interface LayoutPolygon {
 export interface LayoutPartPreview {
   part_id: number;
   geometry_source: string;
+  coordinate_mode?: "keep_magics" | "override";
   melt_strategy: number;
   cx_mm: number;
   cy_mm: number;
@@ -307,6 +308,20 @@ export interface CsvConfigPayload {
 }
 
 export interface CsvSaveResponse extends CsvConfigPayload {
+  layout_preview: LayoutPreviewResponse | null;
+  layout_error: string;
+}
+
+export interface ConfigValidationError {
+  scope: "global" | "part";
+  part_id: number | null;
+  field: string;
+  message: string;
+}
+
+export interface PreviewConfigLayoutResponse {
+  valid: boolean;
+  errors: ConfigValidationError[];
   layout_preview: LayoutPreviewResponse | null;
   layout_error: string;
 }

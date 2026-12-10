@@ -11,6 +11,7 @@ import type {
   LayoutPreviewResponse,
   PartConfigForm,
   PresetOption,
+  PreviewConfigLayoutResponse,
   ProjectOpenResponse,
   RulesResponse,
   SchemeMetrics,
@@ -126,12 +127,26 @@ export function loadCsvConfig(csvPath: string): Promise<CsvConfigPayload> {
 export function saveCsvConfig(
   csvPath: string,
   globalConfig: GlobalConfigForm,
-  parts: PartConfigForm[]
+  parts: PartConfigForm[],
+  pathMode: "relative" | "absolute" = "relative"
 ): Promise<CsvSaveResponse> {
   return postJson<CsvSaveResponse>("/api/config/save", {
     csv_path: csvPath,
     global_config: globalConfig,
     parts,
+    path_mode: pathMode,
+  });
+}
+
+export function previewConfigLayout(params: {
+  csvPath?: string;
+  globalConfig: GlobalConfigForm;
+  parts: PartConfigForm[];
+}): Promise<PreviewConfigLayoutResponse> {
+  return postJson<PreviewConfigLayoutResponse>("/api/config/preview-layout", {
+    csv_path: params.csvPath || "",
+    global_config: params.globalConfig,
+    parts: params.parts,
   });
 }
 

@@ -410,6 +410,14 @@ export const App: React.FC = () => {
             initialCsvPath={csvPath}
             onClose={() => setConfigOpen(false)}
             onLog={pushLog}
+            onLayoutPreviewChange={(preview, fitTop) => {
+              setLayoutPreview(preview);
+              setDisplayMode("layout");
+              if (fitTop) {
+                setViewMode("2d");
+                setTimeout(() => viewportRef.current?.applyCameraPreset("top"), 60);
+              }
+            }}
             onConfigSaved={(res) => {
               setCsvPath(res.csv_path);
               if (res.layout_preview) {
@@ -503,6 +511,7 @@ export const App: React.FC = () => {
                 onClick={() => {
                   setConfigOpen(true);
                   setDisplayMode("layout");
+                  setViewMode("2d");
                 }}
               >
                 可视化配置 CSV

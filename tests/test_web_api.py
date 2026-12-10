@@ -500,3 +500,113 @@ def test_web_api_lower_contour_only_origin_guard_shutdown_and_job_eviction(
         assert mgr.get(f"done_{idx}") is None
     for idx in range(5, 25):
         assert mgr.get(f"done_{idx}") is not None
+
+
+def test_web_api_p0_preview_layout_bool_coerce_and_relative_path_save(tmp_path: Path) -> None:
+    """P0 验收：_coerce_value bool 解析、无落盘内存排布预览（含碰撞与非法参数 200）、相对路径保存。"""
+    import csv as _csv
+    import pytest
+    from solidifyx.csv_parser import parse_csv_config
+    from solidifyx.pipeline import compile_project_from_csv
+    from solidifyx.web.config_service import _coerce_value
+
+    # 1) _coerce_value bool 字符串解析修复
+    assert _coerce_value("true", False, "flag") is True
+    assert _coerce_value("1", False, "flag") is True
+    assert _coerce_value("yes", False, "flag") is True
+    assert _coerce_value("false", True, "flag") is False
+    assert _coerce_value("0", True, "flag") is False
+    assert _coerce_value("no", True, "flag") is False
+    assert _coerce_value("", True, "flag") is False
+    with pytest.raises(ValueError):
+        _coerce_value("maybe", False, "flag")
+
+    app = create_app()
+    client = TestClient(app)
+
+    sub_dir = tmp_path / "parts"
+    sub_dir.mkdir(parents=True, exist_ok=True)
+    cli_path = _write_demo_cli(sub_dir / "p0_demo.cli")
+    csv_target = tmp_path / "p0_cfg.csv"
+    assert not csv_target.exists()
+
+    def_data = client.get("/api/config/default").json()
+    gcfg = dict(def_data["global_config"])
+    gcfg["base_plate_x_mm"] = 80.0
+    gcfg["base_plate_y_mm"] = 80.0
+    base_part = dict(def_data["parts"][0])
+    base_part.update({
+        "geometry_source": "cli",
+        "cli_file_path": "parts/p0_demo.cli",
+        "coordinate_mode": "override",
+        "cx_mm": -15.0,
+        "cy_mm": 0.0,
+        "line_offset_hatch_mm": 0.45,
+    })
+
+    # 2a) 正常双件排布预览（不写盘）
+    p2_ok = dict(base_part)
+    p2_ok.update({"part_id": 2, "cx_mm": 15.0, "cy_mm": 0.0})
+    r_ok = client.post(
+        "/api/config/preview-layout",
+        json={"csv_path": str(csv_target), "global_config": gcfg, "parts": [base_part, p2_ok]},
+    )
+    assert r_ok.status_code == 200
+    d_ok = r_ok.json()
+    assert d_ok["valid"] is True
+    assert d_ok["errors"] == []
+    assert d_ok["layout_preview"] is not None
+    assert d_ok["layout_preview"]["has_severe_collision"] is False
+    assert len(d_ok["layout_preview"]["parts"]) == 2
+    assert d_ok["layout_preview"]["parts"][0]["coordinate_mode"] == "override"
+    assert not csv_target.exists()
+
+    # 2b) 两件重叠返回 has_severe_collision=True
+    p2_hit = dict(base_part)
+    p2_hit.update({"part_id": 2, "cx_mm": -14.0, "cy_mm": 0.0})
+    r_hit = client.post(
+        "/api/config/preview-layout",
+        json={"csv_path": str(csv_target), "global_config": gcfg, "parts": [base_part, p2_hit]},
+    )
+    assert r_hit.status_code == 200
+    d_hit = r_hit.json()
+    assert d_hit["valid"] is True
+    assert d_hit["layout_preview"]["has_severe_collision"] is True
+    assert not csv_target.exists()
+
+    # 2c) 非法参数（time_decimal_places=3 且 min_spot_dwell_s < 1e-3）返回 HTTP 200 + valid=False + errors
+    g_bad = dict(gcfg)
+    g_bad["time_decimal_places"] = 3
+    p_bad = dict(base_part)
+    p_bad["min_spot_dwell_s"] = 0.00005
+    r_bad = client.post(
+        "/api/config/preview-layout",
+        json={"csv_path": str(csv_target), "global_config": g_bad, "parts": [p_bad]},
+    )
+    assert r_bad.status_code == 200
+    d_bad = r_bad.json()
+    assert d_bad["valid"] is False
+    assert len(d_bad["errors"]) >= 1
+    assert any(err["field"] == "min_spot_dwell_s" and err["part_id"] == 1 for err in d_bad["errors"])
+    assert not csv_target.exists()
+
+    # 3) 相对路径保存：写入磁盘的 Cli_file_path 为相对路径，且可重新 parse 与编译过审计
+    p_abs = dict(base_part)
+    p_abs["cli_file_path"] = cli_path
+    save_res = client.post(
+        "/api/config/save",
+        json={"csv_path": str(csv_target), "global_config": gcfg, "parts": [p_abs]},
+    )
+    assert save_res.status_code == 200
+    assert csv_target.exists()
+
+    with open(csv_target, "r", encoding="utf-8-sig") as f:
+        rows = {row[0]: row[2:] for row in _csv.reader(f) if len(row) >= 3}
+    saved_cli_cell = rows["Cli_file_path"][0]
+    assert saved_cli_cell == "parts/p0_demo.cli"
+    assert not os.path.isabs(saved_cli_cell)
+
+    _, parsed_parts = parse_csv_config(str(csv_target))
+    assert os.path.abspath(parsed_parts[0].cli_file_path) == os.path.abspath(cli_path)
+    comp = compile_project_from_csv(str(csv_target), str(tmp_path / "p0_out"), project_name="P0Proj")
+    assert comp["audit_report"].passed is True

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import os
 from dataclasses import asdict, fields
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 from ..cli_loader import inspect_cli_summary
 from ..csv_parser import parse_csv_config
@@ -17,7 +18,7 @@ from ..csv_serializer import (
 )
 from ..models import GlobalConfig, PartConfig
 from ..version_info import get_resource_root
-from .serializers import preview_csv_layout
+from .serializers import preview_csv_layout, preview_layout_from_configs
 
 
 def _parse_float_seq(raw: Any, default: List[float]) -> List[float]:
@@ -41,17 +42,131 @@ def _parse_int_seq(raw: Any, default: List[int]) -> List[int]:
 
 
 def _coerce_value(val: Any, default_val: Any, field_name: str) -> Any:
+    if val is None:
+        return default_val
     if field_name in ("layer_thickness_um", "wait_before_layer_s", "wait_after_layer_s", "spot_dwell_time_s"):
         return _parse_float_seq(val, list(default_val))
     if field_name == "support_entity_ids":
         return _parse_int_seq(val, list(default_val))
     if isinstance(default_val, bool):
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            norm = val.strip().lower()
+            if norm in ("true", "1", "yes"):
+                return True
+            if norm in ("false", "0", "no", ""):
+                return False
+            raise ValueError(f"字段 '{field_name}' 布尔字符串 '{val}' 无效。")
         return bool(val)
     if isinstance(default_val, int):
         return int(float(val))
     if isinstance(default_val, float):
         return float(val)
     return str(val)
+
+
+def resolve_path_against_csv(raw_path: str, csv_path: str = "") -> str:
+    """将可能相对 CSV 所在目录的路径解析为标准化绝对路径；空串保持为空。"""
+    cleaned = raw_path.replace('"', "").strip()
+    if not cleaned:
+        return ""
+    if os.path.isabs(cleaned):
+        return os.path.normpath(cleaned)
+    if csv_path.strip():
+        csv_dir = os.path.dirname(os.path.abspath(csv_path))
+        cand = os.path.normpath(os.path.join(csv_dir, cleaned))
+        if os.path.exists(cand) or not os.path.exists(cleaned):
+            return cand
+    return os.path.abspath(cleaned)
+
+
+def normalize_path_for_csv(
+    raw_path: str,
+    csv_path: str,
+    path_mode: Literal["relative", "absolute"] = "relative",
+) -> str:
+    """按 `path_mode` 规范化路径：同盘符且向上回溯 `<= 3` 层时写入 `/` 分隔相对路径。"""
+    abs_src = resolve_path_against_csv(raw_path, csv_path)
+    if not abs_src:
+        return ""
+    if path_mode == "absolute":
+        return abs_src
+    csv_dir = os.path.dirname(os.path.abspath(csv_path))
+    if os.path.splitdrive(abs_src)[0].lower() != os.path.splitdrive(csv_dir)[0].lower():
+        return abs_src
+    rel = os.path.relpath(abs_src, csv_dir).replace("\\", "/")
+    up_levels = sum(1 for seg in rel.split("/") if seg == "..")
+    return rel if up_levels <= 3 else abs_src
+
+
+_GLOBAL_KEY_TO_FIELD: Dict[str, str] = {
+    "Base_plate_size_x": "base_plate_x_mm",
+    "Base_plate_size_y": "base_plate_y_mm",
+    "Layer_thickness": "layer_thickness_um",
+    "Wait_time_before_layer": "wait_before_layer_s",
+    "Wait_time_after_layer": "wait_after_layer_s",
+    "Time_decimal_places": "time_decimal_places",
+    "Empty_layer_policy": "empty_layer_policy",
+    "Visualize_max_dpi": "visualize_max_dpi",
+}
+_PART_KEY_TO_FIELD: Dict[str, str] = {
+    "Parts_No": "part_id",
+    "Melt_strategy": "melt_strategy",
+    "Power_hatch": "power_hatch_w",
+    "Power_contour": "power_contour_w",
+    "Power_support": "power_support_w",
+    "Power_": "power_hatch_w",
+    "Wait_time_before_melt": "wait_before_melt_s",
+    "Wait_time_after_melt": "wait_after_melt_s",
+    "Wait_time_after_round": "wait_after_round_s",
+    "Wait_time_": "wait_before_melt_s",
+    "Min_spot_dwell": "min_spot_dwell_s",
+    "Short_vec_min_len": "short_vec_min_len_mm",
+    "Short_vec_crit_len": "short_vec_crit_len_mm",
+    "Short_vec_min_power_ratio": "short_vec_min_power_ratio",
+    "Jump_speed_estimate": "jump_speed_estimate_mm_s",
+    "Downskin_strategy": "downskin_strategy",
+    "Upskin_strategy": "upskin_strategy",
+    "Core_combine_layers": "core_combine_layers",
+    "Support_entity_ids": "support_entity_ids",
+    "Cli_file_path": "cli_file_path",
+    "Beam_compensation": "beam_compensation_mm",
+    "Contour_spacing": "contour_spacing_mm",
+    "Contour_loops": "contour_loops",
+    "Contour_offset": "contour_offset_mm",
+    "Sample_size_x": "sample_size_x_mm",
+    "Sample_size_y": "sample_size_y_mm",
+    "Part_layer_start": "layer_start",
+    "Part_layer_end": "layer_end",
+    "Pure_scan_mode": "pure_scan_mode",
+    "Line_offset_hatch": "line_offset_hatch_mm",
+    "Line_order_hatch": "line_order_hatch",
+    "Scan_speed_hatch": "scan_speed_hatch_mm_s",
+    "Spot_offset_x": "spot_offset_x_mm",
+    "Spot_offset_y": "spot_offset_y_mm",
+    "Spot_order_x": "spot_order_x",
+    "Spot_order_y": "spot_order_y",
+    "Spot_dwell_time": "spot_dwell_time_s",
+    "Scan_speed_contour": "scan_speed_contour_mm_s",
+    "Scan_speed_support": "scan_speed_support_mm_s",
+}
+
+
+def _infer_error_field(msg: str, scope: str) -> str:
+    """从校验错误消息中推断关联的表单字段名。"""
+    key_map = _GLOBAL_KEY_TO_FIELD if scope == "global" else _PART_KEY_TO_FIELD
+    for key, fld in key_map.items():
+        if key in msg:
+            return fld
+    if scope == "part":
+        if "起止层" in msg:
+            return "layer_start"
+        if "轮廓内缩" in msg:
+            return "contour_offset_mm"
+        if "Down/Up-skin" in msg or "Thin-wall" in msg:
+            return "downskin_power_w"
+    return "base_plate_x_mm" if scope == "global" else "melt_strategy"
 
 
 def dict_to_global_config(data: Dict[str, Any]) -> GlobalConfig:
@@ -116,22 +231,34 @@ def save_csv_config_payload(
     csv_path: str,
     global_data: Dict[str, Any],
     parts_data: Sequence[Dict[str, Any]],
+    path_mode: Literal["relative", "absolute"] = "relative",
 ) -> Dict[str, Any]:
-    """校验、回写标准多列 `.csv` 配置文件，并同步返回最新基板排布与碰撞预览。"""
+    """校验、回写标准多列 `.csv` 配置文件（可选相对路径规范化），并返回最新排布预览。"""
     if not csv_path.strip():
         raise ValueError("保存 CSV 路径不能为空。")
     if not parts_data:
         raise ValueError("至少需要配置 1 个成形零件。")
 
+    abs_csv = os.path.abspath(csv_path)
     gcfg = dict_to_global_config(global_data)
     validate_global_config(gcfg)
     parts: List[PartConfig] = []
+    disk_parts: List[PartConfig] = []
     for idx, pd in enumerate(parts_data, start=1):
         part = dict_to_part_config(pd, part_id=idx)
+        part.cli_file_path = resolve_path_against_csv(part.cli_file_path, abs_csv)
+        part.support_cli_file_path = resolve_path_against_csv(part.support_cli_file_path, abs_csv)
+        part.override_rules_path = resolve_path_against_csv(part.override_rules_path, abs_csv)
         validate_part_config(part, time_decimal_places=gcfg.time_decimal_places)
         parts.append(part)
 
-    saved_path = serialize_project_csv(gcfg, parts, csv_path)
+        disk_p = copy.deepcopy(part)
+        disk_p.cli_file_path = normalize_path_for_csv(part.cli_file_path, abs_csv, path_mode=path_mode)
+        disk_p.support_cli_file_path = normalize_path_for_csv(part.support_cli_file_path, abs_csv, path_mode=path_mode)
+        disk_p.override_rules_path = normalize_path_for_csv(part.override_rules_path, abs_csv, path_mode=path_mode)
+        disk_parts.append(disk_p)
+
+    saved_path = serialize_project_csv(gcfg, disk_parts, abs_csv)
     layout_preview = None
     layout_error = ""
     try:
@@ -146,6 +273,79 @@ def save_csv_config_payload(
         "layout_preview": layout_preview,
         "layout_error": layout_error,
     }
+
+
+def preview_config_layout_payload(
+    global_data: Dict[str, Any],
+    parts_data: Sequence[Dict[str, Any]],
+    csv_path: str = "",
+) -> Dict[str, Any]:
+    """不落盘纯内存执行配置校验与基板排布预览，校验失败时返回结构化 `errors`。"""
+    errors: List[Dict[str, Any]] = []
+    gcfg: Optional[GlobalConfig] = None
+    try:
+        gcfg = dict_to_global_config(global_data)
+        validate_global_config(gcfg)
+    except Exception as exc:
+        msg = str(exc)
+        errors.append({
+            "scope": "global",
+            "part_id": None,
+            "field": _infer_error_field(msg, "global"),
+            "message": msg,
+        })
+
+    if not parts_data:
+        errors.append({
+            "scope": "part",
+            "part_id": 1,
+            "field": "part_id",
+            "message": "至少需要配置 1 个成形零件。",
+        })
+
+    td = gcfg.time_decimal_places if gcfg is not None else 6
+    valid_parts: List[PartConfig] = []
+    for idx, pd in enumerate(parts_data, start=1):
+        try:
+            part = dict_to_part_config(pd, part_id=idx)
+            if csv_path.strip():
+                part.cli_file_path = resolve_path_against_csv(part.cli_file_path, csv_path)
+                part.support_cli_file_path = resolve_path_against_csv(part.support_cli_file_path, csv_path)
+                part.override_rules_path = resolve_path_against_csv(part.override_rules_path, csv_path)
+            validate_part_config(part, time_decimal_places=td)
+            valid_parts.append(part)
+        except Exception as exc:
+            msg = str(exc)
+            errors.append({
+                "scope": "part",
+                "part_id": idx,
+                "field": _infer_error_field(msg, "part"),
+                "message": msg,
+            })
+
+    if errors or gcfg is None:
+        return {
+            "valid": False,
+            "errors": errors,
+            "layout_preview": None,
+            "layout_error": "",
+        }
+
+    try:
+        layout_preview = preview_layout_from_configs(gcfg, valid_parts, csv_path=csv_path)
+        return {
+            "valid": True,
+            "errors": [],
+            "layout_preview": layout_preview,
+            "layout_error": "",
+        }
+    except Exception as exc:
+        return {
+            "valid": True,
+            "errors": [],
+            "layout_preview": None,
+            "layout_error": str(exc),
+        }
 
 
 def apply_preset_payload(part_data: Dict[str, Any], preset_key: str) -> Dict[str, Any]:

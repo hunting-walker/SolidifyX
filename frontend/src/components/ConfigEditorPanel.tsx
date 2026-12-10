@@ -6,12 +6,15 @@ import {
   generateDoeGrid,
   inspectCliFile,
   loadCsvConfig,
+  previewConfigLayout,
   saveCsvConfig,
 } from "../api";
 import type {
   CliInspectResponse,
+  ConfigValidationError,
   CsvSaveResponse,
   GlobalConfigForm,
+  LayoutPreviewResponse,
   PartConfigForm,
   PresetOption,
 } from "../types";
@@ -20,6 +23,7 @@ import { FsPickerModal, type FsPickerMode } from "./FsPickerModal";
 interface ConfigEditorPanelProps {
   initialCsvPath: string;
   onClose: () => void;
+  onLayoutPreviewChange?: (preview: LayoutPreviewResponse, fitTop?: boolean) => void;
   onConfigSaved: (res: CsvSaveResponse) => void;
   onCompileSaved: (csvPath: string) => void;
   onLog: (level: "INFO" | "WARN" | "ERROR", msg: string) => void;
@@ -125,6 +129,7 @@ const DraftNumberInput: React.FC<DraftNumberInputProps> = ({
 export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
   initialCsvPath,
   onClose,
+  onLayoutPreviewChange,
   onConfigSaved,
   onCompileSaved,
   onLog,
@@ -140,6 +145,16 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
     null | { mode: FsPickerMode; target: "csv_load" | "csv_save" | "cli_add" | "cli_cur" | "support_cur" }
   >(null);
   const [busy, setBusy] = useState(false);
+  const [lockSpotXY, setLockSpotXY] = useState(false);
+  const [validationErrors, setValidationErrors] = useState<ConfigValidationError[]>([]);
+  const [layoutError, setLayoutError] = useState("");
+  const [diskSnapshot, setDiskSnapshot] = useState<{
+    csvPath: string;
+    globalCfg: GlobalConfigForm;
+    parts: PartConfigForm[];
+  } | null>(null);
+  const previewSeqRef = useRef(0);
+  const skipNextDebounceRef = useRef(false);
   const [doeRows, setDoeRows] = useState(2);
   const [doeCols, setDoeCols] = useState(2);
   const [doeGapX, setDoeGapX] = useState(5);
@@ -152,26 +167,67 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
   const [spotDwellDraft, setSpotDwellDraft] = useState("0.002");
   const [supportIdsDraft, setSupportIdsDraft] = useState("");
 
+  const runInMemoryPreview = async (
+    gcfg: GlobalConfigForm,
+    partsList: PartConfigForm[],
+    targetCsvPath: string,
+    fitTop = false
+  ) => {
+    const seq = ++previewSeqRef.current;
+    try {
+      const res = await previewConfigLayout({
+        csvPath: targetCsvPath,
+        globalConfig: gcfg,
+        parts: partsList,
+      });
+      if (seq !== previewSeqRef.current) return;
+      setValidationErrors(res.errors || []);
+      setLayoutError(res.layout_error || "");
+      if (res.layout_preview && onLayoutPreviewChange) {
+        onLayoutPreviewChange(res.layout_preview, fitTop);
+      }
+    } catch (e) {
+      if (seq !== previewSeqRef.current) return;
+      setLayoutError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const applyDiskBaseline = (nextPath: string, gcfg: GlobalConfigForm, partsList: PartConfigForm[]) => {
+    setDiskSnapshot({
+      csvPath: nextPath,
+      globalCfg: JSON.parse(JSON.stringify(gcfg)) as GlobalConfigForm,
+      parts: JSON.parse(JSON.stringify(partsList)) as PartConfigForm[],
+    });
+  };
+
   const loadFromPathOrDefault = async (targetPath?: string) => {
     setBusy(true);
     try {
       const cfg = targetPath ? await loadCsvConfig(targetPath) : await fetchDefaultConfig();
+      skipNextDebounceRef.current = true;
       setCsvPath(cfg.csv_path);
       setGlobalCfg(cfg.global_config);
       setParts(cfg.parts);
       setActiveIdx(0);
       setCliInfo(null);
       if (targetPath) {
+        applyDiskBaseline(cfg.csv_path, cfg.global_config, cfg.parts);
         onLog("INFO", `已加载配置 CSV (${cfg.parts.length} 个零件): ${cfg.csv_path}`);
+      } else {
+        setDiskSnapshot(null);
       }
+      await runInMemoryPreview(cfg.global_config, cfg.parts, cfg.csv_path, true);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       onLog("WARN", `无法读取 '${targetPath || ""}' (${msg})，已初始化默认配置模板`);
       const def = await fetchDefaultConfig();
+      skipNextDebounceRef.current = true;
       setCsvPath(def.csv_path);
       setGlobalCfg(def.global_config);
       setParts(def.parts);
       setActiveIdx(0);
+      setDiskSnapshot(null);
+      await runInMemoryPreview(def.global_config, def.parts, def.csv_path, true);
     } finally {
       setBusy(false);
     }
@@ -260,25 +316,60 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
     setParts((prev) => prev.map((p, idx) => (idx === activeIdx ? { ...p, ...patch } : p)));
   };
 
+  useEffect(() => {
+    if (!globalCfg || parts.length === 0) return;
+    if (skipNextDebounceRef.current) {
+      skipNextDebounceRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void runInMemoryPreview(globalCfg, parts, csvPath, false);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [globalCfg, parts, csvPath]);
+
+  const isDirty = Boolean(
+    globalCfg &&
+      (!diskSnapshot ||
+        diskSnapshot.csvPath !== csvPath ||
+        JSON.stringify(diskSnapshot.globalCfg) !== JSON.stringify(globalCfg) ||
+        JSON.stringify(diskSnapshot.parts) !== JSON.stringify(parts))
+  );
+
+  const handleRevertToDisk = () => {
+    if (!diskSnapshot) return;
+    const restoredGlobal = JSON.parse(JSON.stringify(diskSnapshot.globalCfg)) as GlobalConfigForm;
+    const restoredParts = JSON.parse(JSON.stringify(diskSnapshot.parts)) as PartConfigForm[];
+    skipNextDebounceRef.current = true;
+    setCsvPath(diskSnapshot.csvPath);
+    setGlobalCfg(restoredGlobal);
+    setParts(restoredParts);
+    setActiveIdx(0);
+    void runInMemoryPreview(restoredGlobal, restoredParts, diskSnapshot.csvPath, true);
+    onLog("INFO", `已还原到磁盘版本: ${diskSnapshot.csvPath}`);
+  };
+
   const handleAddCliPart = async (cliPath: string) => {
+    const { nextParts } = flushDraftsToConfig();
     setBusy(true);
     try {
       const info = await inspectCliFile(cliPath);
-      const baseTemplate = currentPart
-        ? { ...currentPart }
+      const basePart = nextParts[activeIdx] || currentPart;
+      const baseTemplate = basePart
+        ? { ...basePart }
         : (await fetchDefaultConfig()).parts[0];
       const presetRes = await applyPresetToPartConfig(baseTemplate, selectedPreset || "scheme_b");
       const newPart: PartConfigForm = {
         ...presetRes.part,
-        part_id: parts.length + 1,
+        part_id: nextParts.length + 1,
         geometry_source: "cli",
         cli_file_path: info.file_path,
         support_cli_file_path: info.suggested_support_cli || "",
-        coordinate_mode: parts.length === 0 ? "keep_magics" : "override",
+        coordinate_mode: nextParts.length === 0 ? "keep_magics" : "override",
         export_editable_vectors: "all",
       };
-      setParts((prev) => [...prev, newPart]);
-      setActiveIdx(parts.length);
+      setParts([...nextParts, newPart]);
+      setActiveIdx(nextParts.length);
       setCliInfo(info);
       onLog(
         info.is_floating_z ? "WARN" : "INFO",
@@ -294,23 +385,25 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
 
   const handleAddRectPart = () => {
     if (!currentPart) return;
-    const nextId = parts.length + 1;
+    const { nextParts } = flushDraftsToConfig();
+    const basePart = nextParts[activeIdx] || currentPart;
+    const nextId = nextParts.length + 1;
     const copy: PartConfigForm = {
-      ...currentPart,
+      ...basePart,
       part_id: nextId,
       geometry_source: "rect",
       cli_file_path: "",
       support_cli_file_path: "",
       coordinate_mode: "override",
-      cx_mm: Number((currentPart.cx_mm + 12).toFixed(2)),
+      cx_mm: Number((basePart.cx_mm + 12).toFixed(2)),
       sample_size_x_mm: 5,
       sample_size_y_mm: 5,
       layer_start: 1,
       layer_end: 5,
       export_editable_vectors: "all",
     };
-    setParts((prev) => [...prev, copy]);
-    setActiveIdx(parts.length);
+    setParts([...nextParts, copy]);
+    setActiveIdx(nextParts.length);
   };
 
   const handleDuplicateCurrent = () => {
@@ -328,11 +421,12 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
   };
 
   const handleDeleteCurrent = () => {
-    if (parts.length <= 1) {
+    const { nextParts } = flushDraftsToConfig();
+    if (nextParts.length <= 1) {
       onLog("WARN", "至少保留 1 个零件");
       return;
     }
-    const next = parts
+    const next = nextParts
       .filter((_, idx) => idx !== activeIdx)
       .map((p, idx) => ({ ...p, part_id: idx + 1 }));
     setParts(next);
@@ -386,9 +480,13 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
     setBusy(true);
     try {
       const res = await saveCsvConfig(csvPath, nextGlobalCfg, nextParts);
+      skipNextDebounceRef.current = true;
       setCsvPath(res.csv_path);
       setGlobalCfg(res.global_config);
       setParts(res.parts);
+      applyDiskBaseline(res.csv_path, res.global_config, res.parts);
+      setValidationErrors([]);
+      setLayoutError(res.layout_error || "");
       onConfigSaved(res);
       if (res.layout_error) {
         onLog("WARN", `CSV 已保存，但排布预览未完成: ${res.layout_error}`);
@@ -423,11 +521,47 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
       <div className="config-scroll">
         <div className="card">
           <div className="card-title">
-            <span>CSV 双向可视化配置器</span>
-            <button className="btn" style={{ padding: "2px 8px", fontSize: 11 }} onClick={onClose}>
-              ← 返回审图栏
-            </button>
+            <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <span>CSV 双向可视化配置器</span>
+              {isDirty && <span className="badge warn-badge">未保存 ●</span>}
+            </span>
+            <div style={{ display: "flex", gap: 4 }}>
+              {diskSnapshot && isDirty && (
+                <button
+                  className="btn"
+                  style={{ padding: "2px 7px", fontSize: 11 }}
+                  onClick={handleRevertToDisk}
+                >
+                  还原到磁盘版本
+                </button>
+              )}
+              <button className="btn" style={{ padding: "2px 8px", fontSize: 11 }} onClick={onClose}>
+                ← 返回审图栏
+              </button>
+            </div>
           </div>
+          {(validationErrors.length > 0 || layoutError) && (
+            <div
+              style={{
+                background: "rgba(239, 68, 68, 0.12)",
+                border: "1px solid rgba(239, 68, 68, 0.45)",
+                borderRadius: 6,
+                padding: "6px 8px",
+                fontSize: 11,
+                color: "#fca5a5",
+                display: "flex",
+                flexDirection: "column",
+                gap: 3,
+              }}
+            >
+              {validationErrors.map((err, i) => (
+                <div key={`${err.scope}-${err.part_id}-${err.field}-${i}`}>
+                  • {err.scope === "global" ? "[全局]" : `[P${err.part_id}]`} {err.message}
+                </div>
+              ))}
+              {layoutError && <div>• [排布] {layoutError}</div>}
+            </div>
+          )}
           <div className="field-row">
             <label>当前配置 CSV 路径</label>
             <div className="input-group">
@@ -848,8 +982,38 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
                 <DraftNumberInput syncKey={activeIdx} value={currentPart.line_order_hatch} fallback={1} min={1} integer onCommit={(v) => updateCurrentPart({ line_order_hatch: v })} />
               </div>
               <div className="field-row">
-                <label>点距 X/Y (mm)</label>
-                <DraftNumberInput syncKey={activeIdx} value={currentPart.spot_offset_x_mm} fallback={0.1} min={0.001} onCommit={(v) => updateCurrentPart({ spot_offset_x_mm: v, spot_offset_y_mm: v })} />
+                <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span>点距 X (mm)</span>
+                  <label className="check-label" style={{ fontSize: 10 }}>
+                    <input
+                      type="checkbox"
+                      checked={lockSpotXY}
+                      onChange={(e) => setLockSpotXY(e.target.checked)}
+                    />
+                    锁定 X=Y
+                  </label>
+                </label>
+                <DraftNumberInput
+                  syncKey={activeIdx}
+                  value={currentPart.spot_offset_x_mm}
+                  fallback={0.1}
+                  min={0.001}
+                  onCommit={(v) =>
+                    updateCurrentPart(lockSpotXY ? { spot_offset_x_mm: v, spot_offset_y_mm: v } : { spot_offset_x_mm: v })
+                  }
+                />
+              </div>
+              <div className="field-row">
+                <label>点距 Y (mm)</label>
+                <DraftNumberInput
+                  syncKey={activeIdx}
+                  value={currentPart.spot_offset_y_mm}
+                  fallback={0.1}
+                  min={0.001}
+                  onCommit={(v) =>
+                    updateCurrentPart(lockSpotXY ? { spot_offset_x_mm: v, spot_offset_y_mm: v } : { spot_offset_y_mm: v })
+                  }
+                />
               </div>
               <div className="field-row">
                 <label>层间旋转步长(°)</label>
@@ -1010,7 +1174,15 @@ export const ConfigEditorPanel: React.FC<ConfigEditorPanelProps> = ({
       {pickerTarget && (
         <FsPickerModal
           mode={pickerTarget.mode}
-          initialPath={csvPath}
+          initialPath={
+            pickerTarget.target === "cli_cur"
+              ? currentPart.cli_file_path || csvPath
+              : pickerTarget.target === "support_cur"
+                ? currentPart.support_cli_file_path || currentPart.cli_file_path || csvPath
+                : pickerTarget.target === "cli_add"
+                  ? currentPart.cli_file_path || csvPath
+                  : csvPath
+          }
           onClose={() => setPickerTarget(null)}
           onSelect={(sel) => {
             const tgt = pickerTarget.target;

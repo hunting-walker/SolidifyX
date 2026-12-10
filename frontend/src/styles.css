@@ -88,6 +88,12 @@ html, body, #root {
   color: #f87171;
 }
 
+.badge.warn-badge {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #fbbf24;
+}
+
 .toolbar-group {
   display: flex;
   align-items: center;
