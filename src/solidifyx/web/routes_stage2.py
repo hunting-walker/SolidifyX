@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from ..override_rules import EditMode
+from ..project_init import create_project_from_cli_specs, inspect_cli_batch
 from .config_service import (
     apply_preset_payload,
     generate_doe_grid_payload,
@@ -29,6 +30,27 @@ from .jobs import BuildJobManager
 
 class CliInspectReq(BaseModel):
     cli_path: str
+
+
+class CliBatchInspectReq(BaseModel):
+    cli_paths: List[str] = []
+    directory: Optional[str] = None
+
+
+class InitFromCliReq(BaseModel):
+    project_name: str = "solidifyx_project"
+    save_dir: str = "output"
+    parts_specs: List[Dict[str, Any]]
+    layout_mode: Literal["keep_magics", "auto_grid", "doe_grid"] = "keep_magics"
+    doe_params: Optional[Dict[str, Any]] = None
+    preset_key: str = "scheme_b"
+    plate_xy_mm: List[float] = [100.0, 100.0]
+    layer_thickness_um: Optional[float] = None
+    quick_overrides: Optional[Dict[str, Any]] = None
+    copy_cli_into_project: bool = False
+    path_mode: Literal["relative", "absolute"] = "relative"
+    gap_x_mm: float = 5.0
+    gap_y_mm: float = 5.0
 
 
 class CsvPathOnlyReq(BaseModel):
@@ -106,6 +128,40 @@ def build_stage2_router(job_mgr: BuildJobManager) -> APIRouter:
     def api_cli_inspect(req: CliInspectReq) -> Dict[str, Any]:
         try:
             return inspect_cli_payload(req.cli_path)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/cli/inspect-batch")
+    def api_cli_inspect_batch(req: CliBatchInspectReq) -> Dict[str, Any]:
+        try:
+            return inspect_cli_batch(cli_paths=req.cli_paths, directory=req.directory)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/project/init-from-cli")
+    def api_project_init_from_cli(req: InitFromCliReq) -> Dict[str, Any]:
+        try:
+            px = float(req.plate_xy_mm[0]) if len(req.plate_xy_mm) >= 1 else 100.0
+            py = float(req.plate_xy_mm[1]) if len(req.plate_xy_mm) >= 2 else px
+            return create_project_from_cli_specs(
+                project_name=req.project_name,
+                save_dir=req.save_dir,
+                parts_specs=req.parts_specs,
+                layout_mode=req.layout_mode,
+                doe_params=req.doe_params,
+                preset_key=req.preset_key,
+                plate_xy_mm=(px, py),
+                layer_thickness_um=req.layer_thickness_um,
+                quick_overrides=req.quick_overrides,
+                copy_cli_into_project=req.copy_cli_into_project,
+                path_mode=req.path_mode,
+                gap_x_mm=req.gap_x_mm,
+                gap_y_mm=req.gap_y_mm,
+            )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:

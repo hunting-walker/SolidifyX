@@ -2,13 +2,14 @@ import React, { useEffect, useState } from "react";
 import { fetchFsList } from "../api";
 import type { FsEntry, FsListResponse } from "../types";
 
-export type FsPickerMode = "csv" | "project" | "cli" | "csv_save";
+export type FsPickerMode = "csv" | "project" | "cli" | "csv_save" | "cli_multi" | "dir";
 
 interface FsPickerModalProps {
   mode: FsPickerMode;
   title?: string;
   initialPath?: string;
   onSelect: (path: string) => void;
+  onSelectMulti?: (paths: string[]) => void;
   onClose: () => void;
 }
 
@@ -17,10 +18,12 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
   title,
   initialPath,
   onSelect,
+  onSelectMulti,
   onClose,
 }) => {
   const [data, setData] = useState<FsListResponse | null>(null);
   const [pathInput, setPathInput] = useState(initialPath || "");
+  const [selectedMulti, setSelectedMulti] = useState<string[]>([]);
   const [saveFileName, setSaveFileName] = useState(() => {
     if (mode !== "csv_save" || !initialPath) return "custom_config.csv";
     const base = initialPath.replace(/^.*[\\/]/, "");
@@ -54,7 +57,21 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
       onSelect(entry.path);
     } else if (mode === "cli" && entry.ext === ".cli") {
       onSelect(entry.path);
+    } else if (mode === "cli_multi" && entry.ext === ".cli") {
+      setSelectedMulti((prev) =>
+        prev.includes(entry.path) ? prev.filter((p) => p !== entry.path) : [...prev, entry.path]
+      );
     }
+  };
+
+  const selectAllCliInDir = () => {
+    if (!data) return;
+    const cliPaths = data.entries.filter((e) => e.kind === "file" && e.ext === ".cli").map((e) => e.path);
+    setSelectedMulti((prev) => {
+      const next = new Set(prev);
+      cliPaths.forEach((p) => next.add(p));
+      return Array.from(next);
+    });
   };
 
   const handleSaveHere = () => {
@@ -73,7 +90,11 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
         ? "选择配置 CSV 保存位置"
         : mode === "cli"
           ? "选择 Magics 切片 .cli 文件"
-          : "选择已编译 SolidifyX 工程目录";
+          : mode === "cli_multi"
+            ? "多选 Magics 切片 .cli 文件"
+            : mode === "dir"
+              ? "选择目标目录"
+              : "选择已编译 SolidifyX 工程目录";
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -114,6 +135,16 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
                 打开当前工程
               </button>
             )}
+            {mode === "dir" && data && (
+              <button className="btn primary" onClick={() => onSelect(data.current_path)}>
+                选择当前目录
+              </button>
+            )}
+            {mode === "cli_multi" && data && (
+              <button className="btn" onClick={selectAllCliInDir}>
+                全选本目录 .cli
+              </button>
+            )}
           </div>
           {data && (
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
@@ -134,18 +165,27 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
 
         <div className="modal-body">
           {data?.entries.map((item) => {
+            const isCli = item.kind === "file" && item.ext === ".cli";
             const clickable =
               item.kind === "dir" ||
               ((mode === "csv" || mode === "csv_save") && item.ext === ".csv") ||
-              (mode === "cli" && item.ext === ".cli");
+              ((mode === "cli" || mode === "cli_multi") && isCli);
+            const checked = mode === "cli_multi" && isCli && selectedMulti.includes(item.path);
             return (
               <div
                 key={item.path}
                 className="fs-entry"
-                style={{ opacity: clickable ? 1 : 0.45 }}
+                style={{
+                  opacity: clickable ? 1 : 0.45,
+                  borderColor: checked ? "var(--accent)" : undefined,
+                  background: checked ? "rgba(56, 189, 248, 0.10)" : undefined,
+                }}
                 onClick={() => clickable && handleEntryClick(item)}
               >
-                <span>
+                <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  {mode === "cli_multi" && isCli && (
+                    <input type="checkbox" readOnly checked={checked} />
+                  )}
                   {item.kind === "dir" ? (item.is_project ? "📦 " : "📁 ") : "📄 "}
                   {item.name}
                 </span>
@@ -177,6 +217,38 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
             />
             <button className="btn primary" style={{ whiteSpace: "nowrap" }} onClick={handleSaveHere}>
               保存至此目录
+            </button>
+          </div>
+        )}
+        {mode === "cli_multi" && (
+          <div style={{ padding: "8px 14px", borderTop: "1px solid var(--border)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+              已选择 <strong style={{ color: "var(--text-main)" }}>{selectedMulti.length}</strong> 个 .cli 文件
+            </span>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button className="btn" onClick={() => setSelectedMulti([])} disabled={selectedMulti.length === 0}>
+                清空
+              </button>
+              <button
+                className="btn primary"
+                disabled={selectedMulti.length === 0}
+                onClick={() => {
+                  if (onSelectMulti) onSelectMulti(selectedMulti);
+                  else if (selectedMulti[0]) onSelect(selectedMulti[0]);
+                }}
+              >
+                确认导入 ({selectedMulti.length})
+              </button>
+            </div>
+          </div>
+        )}
+        {mode === "dir" && data && (
+          <div style={{ padding: "8px 14px", borderTop: "1px solid var(--border)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <span style={{ fontSize: 11, color: "var(--text-muted)", fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              当前目录: {data.current_path}
+            </span>
+            <button className="btn primary" style={{ whiteSpace: "nowrap" }} onClick={() => onSelect(data.current_path)}>
+              确定选择此目录
             </button>
           </div>
         )}

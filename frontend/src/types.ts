@@ -326,6 +326,32 @@ export interface PreviewConfigLayoutResponse {
   layout_error: string;
 }
 
+export interface CliBatchPartItem extends CliInspectResponse {
+  part_id: number;
+  name: string;
+  cli_file_path: string;
+  support_cli_file_path: string;
+  support_entity_ids: number[];
+}
+
+export interface CliBatchInspectResponse {
+  parts: CliBatchPartItem[];
+  unmatched_supports: string[];
+  recommended_layer_thickness_um: number;
+  thickness_mismatch_warning: string;
+  floating_parts: { part_id: number; name: string; z_min_mm: number; cli_file_path: string }[];
+  recommended_plate_xy_mm: [number, number];
+}
+
+export interface InitFromCliResponse {
+  csv_path: string;
+  project_name: string;
+  slices_dir: string;
+  global_config: GlobalConfigForm;
+  parts: PartConfigForm[];
+  layout_preview: LayoutPreviewResponse;
+}
+
 export interface RoiBoxLocal {
   part_id: number;
   layer_num: number;

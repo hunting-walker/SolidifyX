@@ -31,6 +31,7 @@ from .pipeline import (
     export_vectors_from_project,
     recompile_edited_vectors,
 )
+from .project_init import create_project_from_cli_specs, inspect_cli_batch
 from .vector_io import import_machine_txt_to_vectors
 from .version_info import get_app_title
 
@@ -105,7 +106,67 @@ def _build_parser() -> argparse.ArgumentParser:
     p_tpl = sub.add_parser("template", help="导出标准 SolidifyX v2.0 配置 CSV 模板")
     p_tpl.add_argument("out_path", help="模板 CSV 输出路径")
 
+    p_init = sub.add_parser("init", help="从 .cli 切片文件（或目录）新建工程配置 CSV")
+    p_init.add_argument("inputs", nargs="+", help="一个或多个 .cli 文件路径，或单个包含 .cli 的目录")
+    p_init.add_argument("-o", "--output", default="output/new_project_config.csv", help="输出配置 CSV 路径")
+    p_init.add_argument("--name", default=None, help="工程名称（默认取输出 CSV 名称）")
+    p_init.add_argument("--preset", default="scheme_b", help="工艺预设名（默认 scheme_b）")
+    p_init.add_argument("--layout", choices=["keep_magics", "auto_grid", "doe_grid"], default="auto_grid", help="排布方式")
+    p_init.add_argument("--plate", default="100,100", help="基板尺寸 W,H（mm，如 100,100）")
+    p_init.add_argument("--thickness", type=float, default=None, help="名义层厚（um，默认由 CLI 推导）")
+    p_init.add_argument("--gap", type=float, default=5.0, help="自动排布/DoE 零件间距（mm）")
+    p_init.add_argument("--doe", default=None, help="DoE 参数 rows,cols,deltaP,deltaV（如 2,2,15,100）")
+    p_init.add_argument("--copy-cli", action="store_true", help="复制 .cli 到工程子目录（便携模式）")
+    p_init.add_argument("--path-mode", choices=["relative", "absolute"], default="relative", help="CSV 路径写入格式")
+
     return parser
+
+
+def _handle_init(args: argparse.Namespace) -> int:
+    """执行 `solidifyx init` 从 `.cli` 批量预检并创建工程 CSV。"""
+    cli_files = [p for p in args.inputs if not os.path.isdir(p)]
+    dirs = [p for p in args.inputs if os.path.isdir(p)]
+    if len(dirs) > 1 or (dirs and cli_files):
+        raise ValueError("init 输入支持多个 .cli 文件或单个扫描目录，不可混传多个目录。")
+    batch = inspect_cli_batch(cli_paths=cli_files, directory=dirs[0] if dirs else None)
+    plate_toks = [float(s.strip()) for s in str(args.plate).split(",") if s.strip()]
+    px = plate_toks[0] if len(plate_toks) >= 1 else 100.0
+    py = plate_toks[1] if len(plate_toks) >= 2 else px
+
+    doe_params = None
+    if args.doe:
+        dtoks = [float(s.strip()) for s in str(args.doe).split(",") if s.strip()]
+        doe_params = {
+            "rows": int(dtoks[0]) if len(dtoks) >= 1 else 2,
+            "cols": int(dtoks[1]) if len(dtoks) >= 2 else 2,
+            "delta_power_row_w": float(dtoks[2]) if len(dtoks) >= 3 else 15.0,
+            "delta_speed_col": float(dtoks[3]) if len(dtoks) >= 4 else 100.0,
+        }
+
+    out_csv = os.path.abspath(args.output)
+    stem = os.path.splitext(os.path.basename(out_csv))[0]
+    proj_name = args.name or (stem[:-7] if stem.endswith("_config") else stem)
+    res = create_project_from_cli_specs(
+        project_name=proj_name,
+        save_dir=os.path.dirname(out_csv),
+        parts_specs=batch["parts"],
+        layout_mode=args.layout,
+        doe_params=doe_params,
+        preset_key=args.preset,
+        plate_xy_mm=(px, py),
+        layer_thickness_um=args.thickness or batch["recommended_layer_thickness_um"],
+        copy_cli_into_project=bool(args.copy_cli),
+        path_mode=args.path_mode,
+        gap_x_mm=float(args.gap),
+        gap_y_mm=float(args.gap),
+        out_csv_path=out_csv,
+    )
+    if batch["thickness_mismatch_warning"]:
+        print(f"[WARN] {batch['thickness_mismatch_warning']}")
+    if batch["floating_parts"]:
+        print(f"[WARN] 存在 {len(batch['floating_parts'])} 件悬空起始 Z 且未配对支撑的零件。")
+    print(f"[Init Done] CSV={res['csv_path']} | Parts={len(res['parts'])} | {res['layout_preview']['summary']}")
+    return 0
 
 
 def _handle_visualize(args: argparse.Namespace) -> int:
@@ -271,6 +332,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         saved = export_starter_template(args.out_path)
         print(f"Template written to: {saved}")
         return 0
+
+    if args.command == "init":
+        return _handle_init(args)
 
     return 1
 

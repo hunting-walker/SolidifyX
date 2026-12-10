@@ -583,3 +583,123 @@ input[type="range"] {
   background: var(--bg-input);
   color: var(--text-muted);
 }
+
+/* Wizard & Alert Banners */
+.wizard-modal {
+  width: 860px;
+  max-width: 94vw;
+  max-height: 88vh;
+}
+
+.wizard-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.wizard-steps {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  border-bottom: 1px solid var(--border);
+  background: #0f1623;
+}
+
+.wizard-step-tab {
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 8px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: center;
+}
+
+.wizard-step-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 700;
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.wizard-step-tab.done {
+  color: #34d399;
+}
+
+.wizard-step-tab:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wizard-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+  background: #0f1623;
+}
+
+.wizard-part-card {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wizard-mode-card {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  cursor: pointer;
+}
+
+.wizard-mode-card.active {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.wizard-mode-card.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.alert-banner {
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 12px;
+}
+
+.alert-banner.warn {
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fcd34d;
+}
+
+.alert-banner.err {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+
+.chip-btn {
+  border: 1px solid var(--border-bright);
+  background: var(--bg-card);
+  color: var(--text-main);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.chip-btn.active {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
+}

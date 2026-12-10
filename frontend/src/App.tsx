@@ -10,6 +10,7 @@ import {
 } from "./api";
 import { ConfigEditorPanel } from "./components/ConfigEditorPanel";
 import { FsPickerModal } from "./components/FsPickerModal";
+import { NewProjectWizardModal } from "./components/NewProjectWizardModal";
 import { RightWorkbenchDrawer, type RightDrawerTab } from "./components/RightWorkbenchDrawer";
 import { ThreeViewport, vectorKeyOf, type ViewportHandle } from "./components/ThreeViewport";
 import type {
@@ -83,6 +84,7 @@ export const App: React.FC = () => {
 
   // Stage 2 交互配置、选区编辑、跨层规则与五维评测状态
   const [configOpen, setConfigOpen] = useState(false);
+  const [wizardOpen, setWizardOpen] = useState(false);
   const [rightOpen, setRightOpen] = useState(false);
   const [rightTab, setRightTab] = useState<RightDrawerTab>("edit");
   const [selectedVectors, setSelectedVectors] = useState<PickedVectorInfo[]>([]);
@@ -500,6 +502,13 @@ export const App: React.FC = () => {
             </div>
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+              <button
+                className="btn primary"
+                style={{ gridColumn: "1 / -1" }}
+                onClick={() => setWizardOpen(true)}
+              >
+                + 从 .cli 新建工程
+              </button>
               <button className="btn" onClick={() => void handlePreviewLayout()}>
                 预览基板排布
               </button>
@@ -923,6 +932,28 @@ export const App: React.FC = () => {
             } else {
               void loadOpenedProject(selected);
             }
+          }}
+        />
+      )}
+      {wizardOpen && (
+        <NewProjectWizardModal
+          defaultOutputDir={outputRoot}
+          onClose={() => setWizardOpen(false)}
+          onLog={pushLog}
+          onCreatedForEdit={(res) => {
+            setWizardOpen(false);
+            setCsvPath(res.csv_path);
+            setLayoutPreview(res.layout_preview);
+            setDisplayMode("layout");
+            setViewMode("2d");
+            setConfigOpen(true);
+            setTimeout(() => viewportRef.current?.applyCameraPreset("top"), 60);
+          }}
+          onCreatedForBuild={(res) => {
+            setWizardOpen(false);
+            setCsvPath(res.csv_path);
+            setLayoutPreview(res.layout_preview);
+            void handleStartBuild(res.csv_path);
           }}
         />
       )}

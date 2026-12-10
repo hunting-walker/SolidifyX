@@ -1,10 +1,12 @@
 import type {
+  CliBatchInspectResponse,
   CliInspectResponse,
   CsvConfigPayload,
   CsvSaveResponse,
   FsListResponse,
   GlobalConfigForm,
   HealthInfo,
+  InitFromCliResponse,
   LayerEditPayload,
   LayerEditResponse,
   LayerQueryResponse,
@@ -114,6 +116,45 @@ export function fetchLayerData(params: {
 // Stage 2 APIs
 export function inspectCliFile(cliPath: string): Promise<CliInspectResponse> {
   return postJson<CliInspectResponse>("/api/cli/inspect", { cli_path: cliPath });
+}
+
+export function inspectCliBatch(params: {
+  cliPaths?: string[];
+  directory?: string;
+}): Promise<CliBatchInspectResponse> {
+  return postJson<CliBatchInspectResponse>("/api/cli/inspect-batch", {
+    cli_paths: params.cliPaths || [],
+    directory: params.directory || null,
+  });
+}
+
+export function initProjectFromCli(payload: {
+  project_name: string;
+  save_dir: string;
+  parts_specs: {
+    cli_file_path: string;
+    support_cli_file_path?: string;
+    support_entity_ids?: number[];
+  }[];
+  layout_mode: "keep_magics" | "auto_grid" | "doe_grid";
+  doe_params?: {
+    rows: number;
+    cols: number;
+    gap_x_mm: number;
+    gap_y_mm: number;
+    delta_power_row_w: number;
+    delta_speed_col: number;
+  };
+  preset_key: string;
+  plate_xy_mm: [number, number];
+  layer_thickness_um?: number;
+  quick_overrides?: Record<string, unknown>;
+  copy_cli_into_project: boolean;
+  path_mode?: "relative" | "absolute";
+  gap_x_mm?: number;
+  gap_y_mm?: number;
+}): Promise<InitFromCliResponse> {
+  return postJson<InitFromCliResponse>("/api/project/init-from-cli", payload);
 }
 
 export function fetchDefaultConfig(): Promise<CsvConfigPayload> {
