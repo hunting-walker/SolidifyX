@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { ColorMode, ZoneKey } from "../types";
+import type { ColorMode, LayoutPartPreview, ZoneKey } from "../types";
 
 export const ZONE_PALETTE: Record<ZoneKey, [number, number, number]> = {
   contour: [0.22, 0.74, 0.97],
@@ -168,4 +168,31 @@ export function colorForVector(
     return jetColor((speedOrDwell - rng[0]) / span);
   }
   return jetColor((order - 1) / Math.max(totalInSlice - 1, 1));
+}
+
+export function pointInRing2D(px: number, py: number, ring: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    const intersect = (yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+export function pointInLayoutPart(px: number, py: number, part: LayoutPartPreview): boolean {
+  for (const poly of part.polygons) {
+    if (poly.exterior.length >= 3 && pointInRing2D(px, py, poly.exterior)) {
+      let inHole = false;
+      for (const hole of poly.holes) {
+        if (hole.length >= 3 && pointInRing2D(px, py, hole)) {
+          inHole = true;
+          break;
+        }
+      }
+      if (!inHole) return true;
+    }
+  }
+  return false;
 }

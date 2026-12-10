@@ -1,6 +1,7 @@
 import type {
   CliBatchInspectResponse,
   CliInspectResponse,
+  ConfigSchemaResponse,
   CsvConfigPayload,
   CsvSaveResponse,
   FsListResponse,
@@ -159,6 +160,10 @@ export function initProjectFromCli(payload: {
 
 export function fetchDefaultConfig(): Promise<CsvConfigPayload> {
   return reqJson<CsvConfigPayload>("/api/config/default");
+}
+
+export function fetchConfigSchema(): Promise<ConfigSchemaResponse> {
+  return reqJson<ConfigSchemaResponse>("/api/config/schema");
 }
 
 export function loadCsvConfig(csvPath: string): Promise<CsvConfigPayload> {

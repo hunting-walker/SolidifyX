@@ -19,6 +19,7 @@ import {
   createSpotSpriteTexture,
   disposeThreeGroup,
   distToSegmentSq2D,
+  pointInLayoutPart,
 } from "./threeHelpers";
 
 export interface ViewportHandle {
@@ -49,6 +50,9 @@ interface ThreeViewportProps {
   onSelectionChange: (selected: PickedVectorInfo[], primary: PickedVectorInfo | null) => void;
   onRoiSelected: (roi: RoiBoxLocal, matched: PickedVectorInfo[]) => void;
   onRoiToolChange: (active: boolean) => void;
+  selectedLayoutPartId?: number | null;
+  onLayoutPartSelect?: (partId: number) => void;
+  onLayoutPartMove?: (partId: number, nextCx: number, nextCy: number) => void;
 }
 
 export function vectorKeyOf(v: PickedVectorInfo): string {
@@ -96,6 +100,22 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     const topSpotsMetaRef = useRef<{ total: number }>({ total: 0 });
     const topFocusMarkerRef = useRef<THREE.Mesh | null>(null);
     const topPickListRef = useRef<TopPickEntry[]>([]);
+    const layoutPartGroupsRef = useRef<Map<number, THREE.Group>>(new Map());
+    const layoutLabelRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+    const layoutDragRef = useRef<{
+      partId: number;
+      startWorldX: number;
+      startWorldY: number;
+      origCx: number;
+      origCy: number;
+      curCx: number;
+      curCy: number;
+      canDrag: boolean;
+    } | null>(null);
+    const [layoutHudNotice, setLayoutHudNotice] = useState<string>("");
+    const [layoutDragHud, setLayoutDragHud] = useState<{ partId: number; cx: number; cy: number; snap: string } | null>(null);
+    const propsRef = useRef(props);
+    propsRef.current = props;
     const rawBoundsRef = useRef<{
       valid: boolean;
       minX: number;
@@ -257,6 +277,23 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         controls.update();
         if (activeCamRef.current) {
           renderer.render(scene, activeCamRef.current);
+          const lp = propsRef.current.layoutPreview;
+          if (propsRef.current.displayMode === "layout" && lp) {
+            const cw = host.clientWidth || 1;
+            const ch = host.clientHeight || 1;
+            const projV = new THREE.Vector3();
+            for (const pt of lp.parts) {
+              const el = layoutLabelRefs.current.get(pt.part_id);
+              if (!el) continue;
+              const grp = layoutPartGroupsRef.current.get(pt.part_id);
+              const gx = pt.cx_mm + (grp ? grp.position.x : 0);
+              const gy = pt.cy_mm + (grp ? grp.position.y : 0);
+              projV.set(gx, gy, 0.12).project(activeCamRef.current);
+              const sx = (projV.x * 0.5 + 0.5) * cw;
+              const sy = (-projV.y * 0.5 + 0.5) * ch;
+              el.style.transform = `translate(-50%, -50%) translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px)`;
+            }
+          }
         }
         rafId = requestAnimationFrame(tick);
       };
@@ -302,6 +339,13 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       applyPresetInternal(props.viewMode === "2d" ? "top" : "iso", props.viewMode);
     }, [props.viewMode]);
 
+    useEffect(() => {
+      if (props.displayMode !== "layout") {
+        setLayoutHudNotice("");
+        setLayoutDragHud(null);
+      }
+    }, [props.displayMode]);
+
     // Z 轴拉伸缩放仅改变 worldGroup.scale.z，零开销，并同步更新相机锚点包围盒
     useEffect(() => {
       worldGroupRef.current.scale.set(1, 1, props.zScale);
@@ -332,13 +376,16 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       };
 
       if (props.displayMode === "layout" && props.layoutPreview) {
+        layoutPartGroupsRef.current.clear();
         for (const pt of props.layoutPreview.parts) {
+          const isSelected = props.selectedLayoutPartId === pt.part_id;
           const col =
             pt.status === "collision" || pt.status === "out_of_bounds"
               ? 0xef4444
               : pt.status === "xy_only"
                 ? 0xf59e0b
                 : 0x38bdf8;
+          const partGrp = new THREE.Group();
           for (const poly of pt.polygons) {
             if (poly.exterior.length < 3) continue;
             const shape = new THREE.Shape(poly.exterior.map(([x, y]) => new THREE.Vector2(x, y)));
@@ -350,15 +397,31 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
             const geom = new THREE.ShapeGeometry(shape);
             const mesh = new THREE.Mesh(
               geom,
-              new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.34, side: THREE.DoubleSide })
+              new THREE.MeshBasicMaterial({
+                color: col,
+                transparent: true,
+                opacity: isSelected ? 0.46 : 0.30,
+                side: THREE.DoubleSide,
+              })
             );
             mesh.position.z = 0.04;
-            grp.add(mesh);
+            partGrp.add(mesh);
 
-            const edgePts = poly.exterior.map(([x, y]) => new THREE.Vector3(x, y, 0.08));
+            const edgePts = poly.exterior.map(([x, y]) => new THREE.Vector3(x, y, isSelected ? 0.11 : 0.08));
             poly.exterior.forEach(([x, y]) => expandBox(x, y, 0));
-            grp.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(edgePts), new THREE.LineBasicMaterial({ color: col })));
+            partGrp.add(
+              new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints(edgePts),
+                new THREE.LineBasicMaterial({ color: isSelected ? 0x67e8f9 : col })
+              )
+            );
           }
+          const activeDrag = layoutDragRef.current;
+          if (activeDrag && activeDrag.canDrag && activeDrag.partId === pt.part_id) {
+            partGrp.position.set(activeDrag.curCx - activeDrag.origCx, activeDrag.curCy - activeDrag.origCy, 0);
+          }
+          layoutPartGroupsRef.current.set(pt.part_id, partGrp);
+          grp.add(partGrp);
         }
       } else if (props.layerData && props.layerData.slices.length > 0) {
         const { slices, zone_labels, stats } = props.layerData;
@@ -611,6 +674,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     }, [
       props.layerData,
       props.layoutPreview,
+      props.selectedLayoutPartId,
       props.displayMode,
       props.stackMode,
       props.activeLayer,
@@ -698,7 +762,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
       const raycaster = new THREE.Raycaster();
       raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), cam);
-      const targetZ = (topPickListRef.current[0]?.gz ?? 0) * props.zScale;
+      const targetZ = props.displayMode === "layout" ? 0 : (topPickListRef.current[0]?.gz ?? 0) * props.zScale;
       const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -targetZ);
       const hitPt = new THREE.Vector3();
       return raycaster.ray.intersectPlane(plane, hitPt) ? hitPt : null;
@@ -726,6 +790,58 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       const ly = e.clientY - rect.top;
       pointerDownPosRef.current = { x: lx, y: ly };
       dragMovedRef.current = false;
+
+      if (e.button === 0 && props.displayMode === "layout" && props.layoutPreview) {
+        const hitPt = unprojectToBuildPlane(e.clientX, e.clientY);
+        if (hitPt) {
+          const hitPart = [...props.layoutPreview.parts]
+            .reverse()
+            .find((pt) => pointInLayoutPart(hitPt.x, hitPt.y, pt));
+          if (hitPart) {
+            props.onLayoutPartSelect?.(hitPart.part_id);
+            const isKeepMagics =
+              hitPart.geometry_source === "cli" && hitPart.coordinate_mode !== "override";
+            if (props.viewMode === "2d") {
+              setLayoutHudNotice("");
+              if (isKeepMagics) {
+                layoutDragRef.current = {
+                  partId: hitPart.part_id,
+                  startWorldX: hitPt.x,
+                  startWorldY: hitPt.y,
+                  origCx: hitPart.cx_mm,
+                  origCy: hitPart.cy_mm,
+                  curCx: hitPart.cx_mm,
+                  curCy: hitPart.cy_mm,
+                  canDrag: false,
+                };
+              } else {
+                setLayoutHudNotice("");
+                if (controlsRef.current) controlsRef.current.enabled = false;
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  capturedPointerIdRef.current = e.pointerId;
+                } catch {
+                  capturedPointerIdRef.current = null;
+                }
+                layoutDragRef.current = {
+                  partId: hitPart.part_id,
+                  startWorldX: hitPt.x,
+                  startWorldY: hitPt.y,
+                  origCx: hitPart.cx_mm,
+                  origCy: hitPart.cy_mm,
+                  curCx: hitPart.cx_mm,
+                  curCy: hitPart.cy_mm,
+                  canDrag: true,
+                };
+                setLayoutDragHud({ partId: hitPart.part_id, cx: hitPart.cx_mm, cy: hitPart.cy_mm, snap: "" });
+              }
+            }
+            return;
+          } else {
+            setLayoutHudNotice("");
+          }
+        }
+      }
 
       const wantMarquee =
         e.button === 0 &&
@@ -761,6 +877,30 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       const hitPt = unprojectToBuildPlane(e.clientX, e.clientY);
       if (hitPt) {
         setCursorXY([hitPt.x, hitPt.y]);
+        const drag = layoutDragRef.current;
+        if (drag && drag.canDrag) {
+          let nextCx = drag.origCx + (hitPt.x - drag.startWorldX);
+          let nextCy = drag.origCy + (hitPt.y - drag.startWorldY);
+          let snapLabel = "";
+          if (e.altKey) {
+            nextCx = Math.round(nextCx / 5) * 5;
+            nextCy = Math.round(nextCy / 5) * 5;
+            snapLabel = "Alt: 5 mm 吸附";
+          } else if (e.shiftKey) {
+            nextCx = Math.round(nextCx);
+            nextCy = Math.round(nextCy);
+            snapLabel = "Shift: 1 mm 吸附";
+          }
+          drag.curCx = Number(nextCx.toFixed(3));
+          drag.curCy = Number(nextCy.toFixed(3));
+          const partGrp = layoutPartGroupsRef.current.get(drag.partId);
+          if (partGrp) {
+            partGrp.position.set(drag.curCx - drag.origCx, drag.curCy - drag.origCy, 0);
+          }
+          setLayoutDragHud({ partId: drag.partId, cx: drag.curCx, cy: drag.curCy, snap: snapLabel });
+        } else if (drag && !drag.canDrag && dragMovedRef.current) {
+          setLayoutHudNotice("当前为 keep_magics 模式，请先切换为 override 坐标映射");
+        }
       }
     };
 
@@ -769,6 +909,20 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       const mStart = marqueeStartRef.current;
       pointerDownPosRef.current = null;
       releaseMarqueeCapture(e.currentTarget, e.pointerId);
+
+      const drag = layoutDragRef.current;
+      if (drag) {
+        layoutDragRef.current = null;
+        if (controlsRef.current) controlsRef.current.enabled = true;
+        if (drag.canDrag) {
+          setLayoutDragHud(null);
+          if (Math.hypot(drag.curCx - drag.origCx, drag.curCy - drag.origCy) > 1e-4) {
+            props.onLayoutPartMove?.(drag.partId, drag.curCx, drag.curCy);
+          }
+        }
+        return;
+      }
+
       if (!mStart) {
         if (controlsRef.current) controlsRef.current.enabled = true;
         return;
@@ -849,6 +1003,8 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       pointerDownPosRef.current = null;
       dragMovedRef.current = false;
       marqueeStartRef.current = null;
+      layoutDragRef.current = null;
+      setLayoutDragHud(null);
       if (controlsRef.current) controlsRef.current.enabled = true;
       setMarquee(null);
     };
@@ -856,6 +1012,9 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
       if (dragMovedRef.current) {
         dragMovedRef.current = false;
+        return;
+      }
+      if (props.displayMode === "layout") {
         return;
       }
       const host = hostRef.current;
@@ -920,6 +1079,45 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         onClick={handleClick}
       >
         <div ref={hostRef} className="viewport-canvas-host" />
+
+        {props.displayMode === "layout" && props.layoutPreview && (
+          <div className="layout-label-layer">
+            {props.layoutPreview.parts.map((pt) => {
+              const isSelected = props.selectedLayoutPartId === pt.part_id;
+              const isLocked = pt.geometry_source === "cli" && pt.coordinate_mode !== "override";
+              return (
+                <div
+                  key={pt.part_id}
+                  ref={(el) => {
+                    if (el) layoutLabelRefs.current.set(pt.part_id, el);
+                    else layoutLabelRefs.current.delete(pt.part_id);
+                  }}
+                  className={`layout-part-badge ${isSelected ? "selected" : ""} status-${pt.status}`}
+                >
+                  P{pt.part_id}
+                  {isLocked ? " 🔒" : ""}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {props.displayMode === "layout" && (
+          <div className="viewport-top-pill" onClick={(ev) => ev.stopPropagation()} onPointerDown={(ev) => ev.stopPropagation()}>
+            <span className="badge">
+              2D 基板排布：点击选中 · {props.viewMode === "2d" ? "拖动 override/rect 零件调整位置 (Shift 1mm / Alt 5mm)" : "切至 2D 正交审图可拖拽"}
+            </span>
+            {layoutDragHud && (
+              <span className="badge pass">
+                P{layoutDragHud.partId}: ({layoutDragHud.cx.toFixed(2)}, {layoutDragHud.cy.toFixed(2)}) mm
+                {layoutDragHud.snap ? ` · ${layoutDragHud.snap}` : ""}
+              </span>
+            )}
+            {layoutHudNotice && (
+              <span className="badge warn-badge">{layoutHudNotice}</span>
+            )}
+          </div>
+        )}
 
         {props.displayMode === "toolpath" && (
           <div className="viewport-top-pill" onClick={(ev) => ev.stopPropagation()} onPointerDown={(ev) => ev.stopPropagation()}>

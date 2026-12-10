@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 from ..cli_loader import inspect_cli_summary
 from ..csv_parser import parse_csv_config
 from ..csv_presets import PROCESS_PRESETS, apply_preset_to_part
+from ..csv_schema import CSV_KEY_TO_FIELD
 from ..csv_serializer import (
     clone_part_as_doe_grid,
     serialize_project_csv,
@@ -100,63 +101,18 @@ def normalize_path_for_csv(
     return rel if up_levels <= 3 else abs_src
 
 
-_GLOBAL_KEY_TO_FIELD: Dict[str, str] = {
-    "Base_plate_size_x": "base_plate_x_mm",
-    "Base_plate_size_y": "base_plate_y_mm",
-    "Layer_thickness": "layer_thickness_um",
-    "Wait_time_before_layer": "wait_before_layer_s",
-    "Wait_time_after_layer": "wait_after_layer_s",
-    "Time_decimal_places": "time_decimal_places",
-    "Empty_layer_policy": "empty_layer_policy",
-    "Visualize_max_dpi": "visualize_max_dpi",
-}
-_PART_KEY_TO_FIELD: Dict[str, str] = {
-    "Parts_No": "part_id",
-    "Melt_strategy": "melt_strategy",
-    "Power_hatch": "power_hatch_w",
-    "Power_contour": "power_contour_w",
-    "Power_support": "power_support_w",
+_EXTRA_ERROR_KEY_TO_FIELD: Dict[str, str] = {
     "Power_": "power_hatch_w",
-    "Wait_time_before_melt": "wait_before_melt_s",
-    "Wait_time_after_melt": "wait_after_melt_s",
-    "Wait_time_after_round": "wait_after_round_s",
     "Wait_time_": "wait_before_melt_s",
-    "Min_spot_dwell": "min_spot_dwell_s",
-    "Short_vec_min_len": "short_vec_min_len_mm",
-    "Short_vec_crit_len": "short_vec_crit_len_mm",
-    "Short_vec_min_power_ratio": "short_vec_min_power_ratio",
-    "Jump_speed_estimate": "jump_speed_estimate_mm_s",
-    "Downskin_strategy": "downskin_strategy",
-    "Upskin_strategy": "upskin_strategy",
-    "Core_combine_layers": "core_combine_layers",
-    "Support_entity_ids": "support_entity_ids",
-    "Cli_file_path": "cli_file_path",
-    "Beam_compensation": "beam_compensation_mm",
-    "Contour_spacing": "contour_spacing_mm",
-    "Contour_loops": "contour_loops",
-    "Contour_offset": "contour_offset_mm",
-    "Sample_size_x": "sample_size_x_mm",
-    "Sample_size_y": "sample_size_y_mm",
-    "Part_layer_start": "layer_start",
-    "Part_layer_end": "layer_end",
-    "Pure_scan_mode": "pure_scan_mode",
-    "Line_offset_hatch": "line_offset_hatch_mm",
-    "Line_order_hatch": "line_order_hatch",
-    "Scan_speed_hatch": "scan_speed_hatch_mm_s",
-    "Spot_offset_x": "spot_offset_x_mm",
-    "Spot_offset_y": "spot_offset_y_mm",
-    "Spot_order_x": "spot_order_x",
-    "Spot_order_y": "spot_order_y",
-    "Spot_dwell_time": "spot_dwell_time_s",
-    "Scan_speed_contour": "scan_speed_contour_mm_s",
-    "Scan_speed_support": "scan_speed_support_mm_s",
 }
 
 
 def _infer_error_field(msg: str, scope: str) -> str:
     """从校验错误消息中推断关联的表单字段名。"""
-    key_map = _GLOBAL_KEY_TO_FIELD if scope == "global" else _PART_KEY_TO_FIELD
-    for key, fld in key_map.items():
+    for key in sorted(CSV_KEY_TO_FIELD.keys(), key=len, reverse=True):
+        if key in msg:
+            return CSV_KEY_TO_FIELD[key]
+    for key, fld in _EXTRA_ERROR_KEY_TO_FIELD.items():
         if key in msg:
             return fld
     if scope == "part":

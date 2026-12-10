@@ -352,6 +352,48 @@ export interface InitFromCliResponse {
   layout_preview: LayoutPreviewResponse;
 }
 
+export type ConfigFieldType =
+  | "float"
+  | "int"
+  | "enum"
+  | "switch"
+  | "float_list"
+  | "int_list"
+  | "str"
+  | "path";
+
+export interface ConfigFieldOption {
+  value: string | number;
+  label: string;
+}
+
+export interface ConfigFieldSchema {
+  field: string;
+  csv_key: string;
+  label: string;
+  group: string;
+  unit: string;
+  type: ConfigFieldType;
+  min: number | null;
+  max: number | null;
+  options: ConfigFieldOption[] | null;
+  description: string;
+  visible_when: Record<string, (string | number)[]> | null;
+}
+
+export interface ConfigGroupSchema {
+  key: string;
+  label: string;
+  description: string;
+}
+
+export interface ConfigSchemaResponse {
+  groups: ConfigGroupSchema[];
+  global_fields: ConfigFieldSchema[];
+  part_fields: ConfigFieldSchema[];
+  total_count: number;
+}
+
 export interface RoiBoxLocal {
   part_id: number;
   layer_num: number;

@@ -171,3 +171,36 @@ def test_p1_cli_init_subcommand_end_to_end(tmp_path: Path) -> None:
     for p in parts:
         p.line_offset_hatch_mm = 0.45
     assert compile_project_from_csv(str(out_csv), str(tmp_path / "cli_build"))["audit_report"].passed is True
+
+
+def test_p2_csv_schema_completeness_and_api_endpoint(tmp_path: Path) -> None:
+    """P2 验收：csv_schema.py 全部 csv_key 与 csv_serializer.py 写出键集合严格 1:1 相等，且覆盖全部模型字段。"""
+    from dataclasses import fields
+    from solidifyx.csv_schema import GLOBAL_SCHEMA, PART_SCHEMA, get_config_schema
+    from solidifyx.csv_serializer import serialize_project_csv
+    from solidifyx.models import GlobalConfig, PartConfig
+
+    tmp_csv = tmp_path / "schema_probe.csv"
+    serialize_project_csv(GlobalConfig(), [PartConfig(part_id=1)], str(tmp_csv))
+    with open(tmp_csv, "r", encoding="utf-8-sig") as f:
+        csv_keys = [row[0] for row in csv.reader(f) if row]
+
+    sch = get_config_schema()
+    schema_items = sch["global_fields"] + sch["part_fields"]
+    schema_keys = [item["csv_key"] for item in schema_items]
+
+    assert len(csv_keys) == len(schema_keys)
+    assert set(csv_keys) == set(schema_keys)
+    assert len(GLOBAL_SCHEMA) == len(fields(GlobalConfig))
+    assert len(PART_SCHEMA) == len(fields(PartConfig))
+    assert {item["field"] for item in GLOBAL_SCHEMA} == {f.name for f in fields(GlobalConfig)}
+    assert {item["field"] for item in PART_SCHEMA} == {f.name for f in fields(PartConfig)}
+    assert len(sch["groups"]) == 6
+
+    app = create_app()
+    client = TestClient(app)
+    res = client.get("/api/config/schema")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total_count"] == len(csv_keys)
+    assert len(body["groups"]) == 6

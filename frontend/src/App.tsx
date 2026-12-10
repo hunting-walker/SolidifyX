@@ -8,7 +8,7 @@ import {
   shutdownServer,
   startBuildJob,
 } from "./api";
-import { ConfigEditorPanel } from "./components/ConfigEditorPanel";
+import { ConfigEditorPanel, type ConfigEditorHandle } from "./components/ConfigEditorPanel";
 import { FsPickerModal } from "./components/FsPickerModal";
 import { NewProjectWizardModal } from "./components/NewProjectWizardModal";
 import { RightWorkbenchDrawer, type RightDrawerTab } from "./components/RightWorkbenchDrawer";
@@ -40,6 +40,7 @@ const ALL_ZONES_ON: Record<ZoneKey, boolean> = {
 
 export const App: React.FC = () => {
   const viewportRef = useRef<ViewportHandle | null>(null);
+  const configEditorRef = useRef<ConfigEditorHandle | null>(null);
   const logSeqRef = useRef(1);
   const eventSourceRef = useRef<EventSource | null>(null);
   const [shuttingDown, setShuttingDown] = useState(false);
@@ -85,6 +86,7 @@ export const App: React.FC = () => {
   // Stage 2 交互配置、选区编辑、跨层规则与五维评测状态
   const [configOpen, setConfigOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [selectedLayoutPartId, setSelectedLayoutPartId] = useState<number | null>(1);
   const [rightOpen, setRightOpen] = useState(false);
   const [rightTab, setRightTab] = useState<RightDrawerTab>("edit");
   const [selectedVectors, setSelectedVectors] = useState<PickedVectorInfo[]>([]);
@@ -409,9 +411,11 @@ export const App: React.FC = () => {
       <div className="main-area">
         {configOpen ? (
           <ConfigEditorPanel
+            ref={configEditorRef}
             initialCsvPath={csvPath}
             onClose={() => setConfigOpen(false)}
             onLog={pushLog}
+            onActivePartIdChange={(pid) => setSelectedLayoutPartId(pid)}
             onLayoutPreviewChange={(preview, fitTop) => {
               setLayoutPreview(preview);
               setDisplayMode("layout");
@@ -798,6 +802,15 @@ export const App: React.FC = () => {
           selectedVecKeys={selectedVectors.map(vectorKeyOf)}
           roiToolActive={roiToolActive}
           activeRoi={roiBox}
+          selectedLayoutPartId={selectedLayoutPartId}
+          onLayoutPartSelect={(pid) => {
+            setSelectedLayoutPartId(pid);
+            configEditorRef.current?.selectPartById(pid);
+          }}
+          onLayoutPartMove={(pid, nextCx, nextCy) => {
+            setSelectedLayoutPartId(pid);
+            configEditorRef.current?.movePartById(pid, nextCx, nextCy);
+          }}
           onSelectionChange={(sel) => {
             setSelectedVectors(sel);
             if (sel.length >= 2) {

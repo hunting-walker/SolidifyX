@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+from ..csv_schema import get_config_schema
 from ..override_rules import EditMode
 from ..project_init import create_project_from_cli_specs, inspect_cli_batch
 from .config_service import (
@@ -170,6 +171,10 @@ def build_stage2_router(job_mgr: BuildJobManager) -> APIRouter:
     @router.get("/api/config/default")
     def api_config_default() -> Dict[str, Any]:
         return get_default_config_payload()
+
+    @router.get("/api/config/schema")
+    def api_config_schema() -> Dict[str, Any]:
+        return get_config_schema()
 
     @router.post("/api/config/load")
     def api_config_load(req: CsvPathOnlyReq) -> Dict[str, Any]:
