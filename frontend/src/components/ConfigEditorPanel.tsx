@@ -21,12 +21,24 @@ import type {
   PartConfigForm,
   PresetOption,
 } from "../types";
+import { ConfirmModal } from "./ConfirmModal";
 import { CsvMatrixModal } from "./CsvMatrixModal";
 import { FsPickerModal, type FsPickerMode } from "./FsPickerModal";
+import { IconAlert, IconChevronLeft } from "./Icons";
+import { DoeGeneratorSection } from "./config/DoeGeneratorSection";
+import { GLOBAL_ADVANCED_FIELDS, GlobalConfigCard } from "./config/GlobalConfigCard";
+import { SchemaFieldControl } from "./config/SchemaFieldControl";
+import {
+  buildLayoutGeomKey,
+  isFieldVisible,
+  parseFloatListInput,
+  parseIntListInput,
+} from "./config/configHelpers";
 
 export interface ConfigEditorHandle {
   selectPartById: (partId: number) => void;
   movePartById: (partId: number, cx: number, cy: number) => void;
+  hasUnsavedChanges: () => boolean;
 }
 
 interface ConfigEditorPanelProps {
@@ -40,119 +52,13 @@ interface ConfigEditorPanelProps {
   onLog: (level: "INFO" | "WARN" | "ERROR", msg: string) => void;
 }
 
-function parseFloatListInput(raw: string, fallback: number[]): number[] {
-  const arr = raw
-    .split(",")
-    .map((s) => s.trim())
-    .filter((s) => s !== "")
-    .map((s) => Number(s))
-    .filter((n) => Number.isFinite(n));
-  return arr.length > 0 ? arr : fallback;
+interface PendingConfirm {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  danger?: boolean;
+  action: () => void;
 }
-
-function parseIntListInput(raw: string): number[] {
-  return raw
-    .split(",")
-    .map((s) => s.trim())
-    .filter((s) => s !== "")
-    .map((s) => Number(s))
-    .filter((n) => Number.isInteger(n));
-}
-
-function isFieldVisible(
-  f: ConfigFieldSchema,
-  part: PartConfigForm,
-  showHidden: boolean
-): boolean {
-  if (showHidden || !f.visible_when) return true;
-  const rec = part as unknown as Record<string, unknown>;
-  for (const [depKey, allowed] of Object.entries(f.visible_when)) {
-    const val = rec[depKey];
-    if (!allowed.includes(val as string | number)) return false;
-  }
-  return true;
-}
-
-interface DraftNumberInputProps {
-  value: number;
-  fallback: number;
-  onCommit: (val: number) => void;
-  min?: number;
-  max?: number;
-  integer?: boolean;
-  disabled?: boolean;
-  hasError?: boolean;
-  syncKey?: string | number;
-}
-
-const DraftNumberInput: React.FC<DraftNumberInputProps> = ({
-  value,
-  fallback,
-  onCommit,
-  min,
-  max,
-  integer = false,
-  disabled = false,
-  hasError = false,
-  syncKey,
-}) => {
-  const [draft, setDraft] = useState(String(value));
-  const focusedRef = useRef(false);
-
-  useEffect(() => {
-    if (!focusedRef.current) {
-      setDraft(String(value));
-    }
-  }, [value, syncKey]);
-
-  const clampValue = (n: number): number => {
-    let v = integer ? Math.round(n) : n;
-    if (min !== undefined && v < min) v = min;
-    if (max !== undefined && v > max) v = max;
-    return v;
-  };
-
-  return (
-    <input
-      type="text"
-      inputMode={integer ? "numeric" : "decimal"}
-      disabled={disabled}
-      value={draft}
-      className={hasError ? "input-error" : undefined}
-      onFocus={() => {
-        focusedRef.current = true;
-      }}
-      onChange={(e) => {
-        const raw = e.target.value;
-        setDraft(raw);
-        const trimmed = raw.trim();
-        if (
-          trimmed === "" ||
-          trimmed === "-" ||
-          trimmed === "." ||
-          trimmed === "-." ||
-          trimmed.endsWith(".")
-        ) {
-          return;
-        }
-        const parsed = Number(trimmed);
-        if (!Number.isFinite(parsed)) return;
-        const val = integer ? Math.round(parsed) : parsed;
-        if (min !== undefined && val < min) return;
-        if (max !== undefined && val > max) return;
-        onCommit(val);
-      }}
-      onBlur={() => {
-        focusedRef.current = false;
-        const trimmed = draft.trim();
-        const parsed = trimmed === "" ? NaN : Number(trimmed);
-        const finalVal = clampValue(Number.isFinite(parsed) ? parsed : fallback);
-        onCommit(finalVal);
-        setDraft(String(finalVal));
-      }}
-    />
-  );
-};
 
 export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEditorPanelProps>(
   (
@@ -174,14 +80,12 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     const [activeIdx, setActiveIdx] = useState(0);
     const [presets, setPresets] = useState<PresetOption[]>([]);
     const [selectedPreset, setSelectedPreset] = useState("scheme_b");
+    const [pathMode, setPathMode] = useState<"relative" | "absolute">("relative");
     const [cliInfo, setCliInfo] = useState<CliInspectResponse | null>(null);
-    const [pickerTarget, setPickerTarget] = useState<
-      | null
-      | {
-          mode: FsPickerMode;
-          target: "csv_load" | "csv_save" | "cli_add" | "cli_cur" | "support_cur" | "rules_cur";
-        }
-    >(null);
+    const [pickerTarget, setPickerTarget] = useState<{
+      mode: FsPickerMode;
+      target: "csv_load" | "csv_save" | "cli_add" | "cli_cur" | "support_cur" | "rules_cur";
+    } | null>(null);
     const [busy, setBusy] = useState(false);
     const [lockSpotXY, setLockSpotXY] = useState(false);
     const [validationErrors, setValidationErrors] = useState<ConfigValidationError[]>([]);
@@ -191,8 +95,13 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       globalCfg: GlobalConfigForm;
       parts: PartConfigForm[];
     } | null>(null);
+    const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+
     const previewSeqRef = useRef(0);
     const skipNextDebounceRef = useRef(false);
+    const lastLayoutGeomKeyRef = useRef("");
+    const advDetailsRef = useRef<HTMLDetailsElement>(null);
+    const fieldWrapRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
     const [groups, setGroups] = useState<ConfigGroupSchema[]>([]);
     const [partFields, setPartFields] = useState<ConfigFieldSchema[]>([]);
@@ -200,7 +109,6 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     const [showHiddenFields, setShowHiddenFields] = useState(false);
     const [matrixOpen, setMatrixOpen] = useState(false);
     const [highlightedFieldKey, setHighlightedFieldKey] = useState<string | null>(null);
-    const fieldWrapRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
     const [doeRows, setDoeRows] = useState(2);
     const [doeCols, setDoeCols] = useState(2);
@@ -218,29 +126,33 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     const currentPart = parts[activeIdx] || null;
 
     useEffect(() => {
-      if (currentPart && onActivePartIdChange) {
-        onActivePartIdChange(currentPart.part_id);
-      }
+      if (currentPart && onActivePartIdChange) onActivePartIdChange(currentPart.part_id);
     }, [currentPart?.part_id]);
 
     const runInMemoryPreview = async (
       gcfg: GlobalConfigForm,
       partsList: PartConfigForm[],
       targetCsvPath: string,
-      fitTop = false
+      fitTop = false,
+      skipLayout = false
     ) => {
       const seq = ++previewSeqRef.current;
+      const geomKey = buildLayoutGeomKey(targetCsvPath, gcfg, partsList);
       try {
         const res = await previewConfigLayout({
           csvPath: targetCsvPath,
           globalConfig: gcfg,
           parts: partsList,
+          skipLayout,
         });
         if (seq !== previewSeqRef.current) return;
         setValidationErrors(res.errors || []);
         setLayoutError(res.layout_error || "");
-        if (res.layout_preview && onLayoutPreviewChange) {
-          onLayoutPreviewChange(res.layout_preview, fitTop);
+        if (!skipLayout) {
+          lastLayoutGeomKeyRef.current = geomKey;
+          if (res.layout_preview && onLayoutPreviewChange) {
+            onLayoutPreviewChange(res.layout_preview, fitTop);
+          }
         }
       } catch (e) {
         if (seq !== previewSeqRef.current) return;
@@ -248,11 +160,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       }
     };
 
-    const applyDiskBaseline = (
-      nextPath: string,
-      gcfg: GlobalConfigForm,
-      partsList: PartConfigForm[]
-    ) => {
+    const applyDiskBaseline = (nextPath: string, gcfg: GlobalConfigForm, partsList: PartConfigForm[]) => {
       setDiskSnapshot({
         csvPath: nextPath,
         globalCfg: JSON.parse(JSON.stringify(gcfg)) as GlobalConfigForm,
@@ -276,7 +184,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
         } else {
           setDiskSnapshot(null);
         }
-        await runInMemoryPreview(cfg.global_config, cfg.parts, cfg.csv_path, true);
+        await runInMemoryPreview(cfg.global_config, cfg.parts, cfg.csv_path, true, false);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         onLog("WARN", `无法读取 '${targetPath || ""}' (${msg})，已初始化默认配置模板`);
@@ -287,16 +195,14 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
         setParts(def.parts);
         setActiveIdx(0);
         setDiskSnapshot(null);
-        await runInMemoryPreview(def.global_config, def.parts, def.csv_path, true);
+        await runInMemoryPreview(def.global_config, def.parts, def.csv_path, true, false);
       } finally {
         setBusy(false);
       }
     };
 
     useEffect(() => {
-      void fetchPresets()
-        .then((r) => setPresets(r.presets))
-        .catch(() => undefined);
+      void fetchPresets().then((r) => setPresets(r.presets)).catch(() => undefined);
       void fetchConfigSchema()
         .then((sch) => {
           setGroups(sch.groups);
@@ -325,13 +231,8 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       setSupportIdsDraft(partSupportIdsKey);
     }, [activeIdx, partDwellKey, partSupportIdsKey]);
 
-    const flushDraftsToConfig = (): {
-      nextGlobalCfg: GlobalConfigForm;
-      nextParts: PartConfigForm[];
-    } => {
-      if (!globalCfg) {
-        return { nextGlobalCfg: globalCfg as unknown as GlobalConfigForm, nextParts: parts };
-      }
+    const flushDraftsToConfig = () => {
+      if (!globalCfg) return { nextGlobalCfg: globalCfg as unknown as GlobalConfigForm, nextParts: parts };
       const nextThickness = parseFloatListInput(layerThicknessDraft, globalCfg.layer_thickness_um);
       const nextWaitAfter = parseFloatListInput(waitAfterDraft, globalCfg.wait_after_layer_s);
       const nextWaitBefore = parseFloatListInput(waitBeforeDraft, [0]);
@@ -348,20 +249,32 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
 
       const nextParts = parts.map((p, idx) => {
         if (idx !== activeIdx) return p;
-        const dwellFallback = p.spot_dwell_time_s.length > 0 ? p.spot_dwell_time_s : [0.002];
-        const nextDwell = parseFloatListInput(spotDwellDraft, dwellFallback);
+        const nextDwell = parseFloatListInput(
+          spotDwellDraft,
+          p.spot_dwell_time_s.length > 0 ? p.spot_dwell_time_s : [0.002]
+        );
         const nextSupportIds = parseIntListInput(supportIdsDraft);
         setSpotDwellDraft(nextDwell.join(","));
         setSupportIdsDraft(nextSupportIds.join(","));
-        return {
-          ...p,
-          spot_dwell_time_s: nextDwell,
-          support_entity_ids: nextSupportIds,
-        };
+        return { ...p, spot_dwell_time_s: nextDwell, support_entity_ids: nextSupportIds };
       });
       setParts(nextParts);
       return { nextGlobalCfg, nextParts };
     };
+
+    const diskBaselineJson = useMemo(
+      () => (diskSnapshot ? JSON.stringify(diskSnapshot) : ""),
+      [diskSnapshot]
+    );
+    const currentDraftJson = useMemo(
+      () => (globalCfg ? JSON.stringify({ csvPath, globalCfg, parts }) : ""),
+      [csvPath, globalCfg, parts]
+    );
+    const isDirty = Boolean(globalCfg && (!diskBaselineJson || diskBaselineJson !== currentDraftJson));
+    const layoutGeomKey = useMemo(
+      () => buildLayoutGeomKey(csvPath, globalCfg, parts),
+      [csvPath, globalCfg, parts]
+    );
 
     useImperativeHandle(ref, () => ({
       selectPartById: (partId: number) => {
@@ -374,12 +287,11 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       movePartById: (partId: number, cx: number, cy: number) => {
         setParts((prev) =>
           prev.map((p) =>
-            p.part_id === partId
-              ? { ...p, cx_mm: Number(cx.toFixed(3)), cy_mm: Number(cy.toFixed(3)) }
-              : p
+            p.part_id === partId ? { ...p, cx_mm: Number(cx.toFixed(3)), cy_mm: Number(cy.toFixed(3)) } : p
           )
         );
       },
+      hasUnsavedChanges: () => isDirty,
     }));
 
     useEffect(() => {
@@ -388,7 +300,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
         return;
       }
       let cancelled = false;
-      void inspectCliFile(currentPart.cli_file_path)
+      void inspectCliFile(currentPart.cli_file_path, csvPath)
         .then((info) => {
           if (!cancelled) setCliInfo(info);
         })
@@ -398,7 +310,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       return () => {
         cancelled = true;
       };
-    }, [activeIdx, currentPart?.geometry_source, currentPart?.cli_file_path]);
+    }, [activeIdx, currentPart?.geometry_source, currentPart?.cli_file_path, csvPath]);
 
     useEffect(() => {
       if (!globalCfg || parts.length === 0) return;
@@ -406,19 +318,20 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
         skipNextDebounceRef.current = false;
         return;
       }
+      const skipLayout = layoutGeomKey !== "" && layoutGeomKey === lastLayoutGeomKeyRef.current;
       const timer = window.setTimeout(() => {
-        void runInMemoryPreview(globalCfg, parts, csvPath, false);
+        void runInMemoryPreview(globalCfg, parts, csvPath, false, skipLayout);
       }, 250);
       return () => window.clearTimeout(timer);
-    }, [globalCfg, parts, csvPath]);
+    }, [globalCfg, parts, csvPath, layoutGeomKey]);
 
-    const isDirty = Boolean(
-      globalCfg &&
-        (!diskSnapshot ||
-          diskSnapshot.csvPath !== csvPath ||
-          JSON.stringify(diskSnapshot.globalCfg) !== JSON.stringify(globalCfg) ||
-          JSON.stringify(diskSnapshot.parts) !== JSON.stringify(parts))
-    );
+    const guardDirtyAction = (confirm: PendingConfirm) => {
+      if (!isDirty) {
+        confirm.action();
+        return;
+      }
+      setPendingConfirm(confirm);
+    };
 
     const handleRevertToDisk = () => {
       if (!diskSnapshot) return;
@@ -429,7 +342,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       setGlobalCfg(restoredGlobal);
       setParts(restoredParts);
       setActiveIdx(0);
-      void runInMemoryPreview(restoredGlobal, restoredParts, diskSnapshot.csvPath, true);
+      void runInMemoryPreview(restoredGlobal, restoredParts, diskSnapshot.csvPath, true, false);
       onLog("INFO", `已还原到磁盘版本: ${diskSnapshot.csvPath}`);
     };
 
@@ -441,10 +354,9 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       const { nextParts } = flushDraftsToConfig();
       setBusy(true);
       try {
-        const info = await inspectCliFile(cliPath);
-        const basePart = nextParts[activeIdx] || currentPart;
-        const baseTemplate = basePart ? { ...basePart } : (await fetchDefaultConfig()).parts[0];
-        const presetRes = await applyPresetToPartConfig(baseTemplate, selectedPreset || "scheme_b");
+        const info = await inspectCliFile(cliPath, csvPath);
+        const baseTemplate = nextParts[activeIdx] || currentPart || (await fetchDefaultConfig()).parts[0];
+        const presetRes = await applyPresetToPartConfig({ ...baseTemplate }, selectedPreset || "scheme_b");
         const newPart: PartConfigForm = {
           ...presetRes.part,
           part_id: nextParts.length + 1,
@@ -473,22 +385,23 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       if (!currentPart) return;
       const { nextParts } = flushDraftsToConfig();
       const basePart = nextParts[activeIdx] || currentPart;
-      const nextId = nextParts.length + 1;
-      const copy: PartConfigForm = {
-        ...basePart,
-        part_id: nextId,
-        geometry_source: "rect",
-        cli_file_path: "",
-        support_cli_file_path: "",
-        coordinate_mode: "override",
-        cx_mm: Number((basePart.cx_mm + 12).toFixed(2)),
-        sample_size_x_mm: 5,
-        sample_size_y_mm: 5,
-        layer_start: 1,
-        layer_end: 5,
-        export_editable_vectors: "all",
-      };
-      setParts([...nextParts, copy]);
+      setParts([
+        ...nextParts,
+        {
+          ...basePart,
+          part_id: nextParts.length + 1,
+          geometry_source: "rect",
+          cli_file_path: "",
+          support_cli_file_path: "",
+          coordinate_mode: "override",
+          cx_mm: Number((basePart.cx_mm + 12).toFixed(2)),
+          sample_size_x_mm: 5,
+          sample_size_y_mm: 5,
+          layer_start: 1,
+          layer_end: 5,
+          export_editable_vectors: "all",
+        },
+      ]);
       setActiveIdx(nextParts.length);
     };
 
@@ -496,13 +409,15 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       if (!currentPart) return;
       const { nextParts } = flushDraftsToConfig();
       const basePart = nextParts[activeIdx] || currentPart;
-      const copy: PartConfigForm = {
-        ...basePart,
-        part_id: nextParts.length + 1,
-        coordinate_mode: "override",
-        cx_mm: Number((basePart.cx_mm + 12).toFixed(2)),
-      };
-      setParts([...nextParts, copy]);
+      setParts([
+        ...nextParts,
+        {
+          ...basePart,
+          part_id: nextParts.length + 1,
+          coordinate_mode: "override",
+          cx_mm: Number((basePart.cx_mm + 12).toFixed(2)),
+        },
+      ]);
       setActiveIdx(nextParts.length);
     };
 
@@ -541,7 +456,6 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       const targetPart = nextParts[activeIdx] || currentPart;
       try {
         const isLineStrategy = [1, 4, 5].includes(targetPart.melt_strategy);
-        const startId = replaceAll ? 1 : nextParts.length + 1;
         const res = await generateDoeGrid({
           part: targetPart,
           rows: doeRows,
@@ -550,7 +464,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
           gap_y_mm: doeGapY,
           delta_power_row_w: doeDeltaPower,
           delta_speed_col: isLineStrategy ? doeDeltaSpeed : doeDeltaDwell,
-          start_part_id: startId,
+          start_part_id: replaceAll ? 1 : nextParts.length + 1,
           csv_path: csvPath,
         });
         if (replaceAll) {
@@ -570,26 +484,24 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       const { nextGlobalCfg, nextParts } = flushDraftsToConfig();
       setBusy(true);
       try {
-        const res = await saveCsvConfig(csvPath, nextGlobalCfg, nextParts);
+        const res = await saveCsvConfig(csvPath, nextGlobalCfg, nextParts, pathMode);
         skipNextDebounceRef.current = true;
         setCsvPath(res.csv_path);
         setGlobalCfg(res.global_config);
         setParts(res.parts);
         applyDiskBaseline(res.csv_path, res.global_config, res.parts);
+        lastLayoutGeomKeyRef.current = buildLayoutGeomKey(res.csv_path, res.global_config, res.parts);
         setValidationErrors([]);
         setLayoutError(res.layout_error || "");
         onConfigSaved(res);
-        if (res.layout_error) {
-          onLog("WARN", `CSV 已保存，但排布预览未完成: ${res.layout_error}`);
-        } else if (res.layout_preview) {
+        if (res.layout_error) onLog("WARN", `CSV 已保存，但排布预览未完成: ${res.layout_error}`);
+        else if (res.layout_preview) {
           onLog(
             res.layout_preview.has_severe_collision ? "WARN" : "INFO",
             `CSV 已保存并刷新排布 (${res.csv_path})：${res.layout_preview.summary}`
           );
         }
-        if (compileAfter) {
-          onCompileSaved(res.csv_path);
-        }
+        if (compileAfter) onCompileSaved(res.csv_path);
       } catch (e) {
         onLog("ERROR", `保存配置失败: ${e instanceof Error ? e.message : String(e)}`);
       } finally {
@@ -600,8 +512,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     const fieldErrorMap = useMemo(() => {
       const m = new Map<string, string>();
       for (const err of validationErrors) {
-        const key = `${err.scope}:${err.part_id || 0}:${err.field}`;
-        m.set(key, err.message);
+        m.set(`${err.scope}:${err.part_id || 0}:${err.field}`, err.message);
       }
       return m;
     }, [validationErrors]);
@@ -617,15 +528,16 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
         if (fMeta) {
           setActiveGroup(fMeta.group);
           const tp = parts[targetIdx >= 0 ? targetIdx : activeIdx];
-          if (tp && !isFieldVisible(fMeta, tp, false)) {
-            setShowHiddenFields(true);
-          }
+          if (tp && !isFieldVisible(fMeta, tp, false)) setShowHiddenFields(true);
         }
+      } else if (err.scope === "global" && GLOBAL_ADVANCED_FIELDS.has(err.field) && advDetailsRef.current) {
+        advDetailsRef.current.open = true;
       }
       const key = `${err.scope}:${err.part_id || 0}:${err.field}`;
       setHighlightedFieldKey(key);
       window.setTimeout(() => {
-        const el = fieldWrapRefs.current[err.field];
+        const refKey = err.scope === "global" ? `global:${err.field}` : err.field;
+        const el = fieldWrapRefs.current[refKey];
         if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
       }, 60);
     };
@@ -633,20 +545,14 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     const visibleGroupFields = useMemo(() => {
       if (!currentPart) return [];
       return partFields.filter(
-        (f) =>
-          f.field !== "part_id" &&
-          f.group === activeGroup &&
-          isFieldVisible(f, currentPart, showHiddenFields)
+        (f) => f.field !== "part_id" && f.group === activeGroup && isFieldVisible(f, currentPart, showHiddenFields)
       );
     }, [partFields, activeGroup, currentPart, showHiddenFields]);
 
     const hiddenCountInGroup = useMemo(() => {
       if (!currentPart) return 0;
       return partFields.filter(
-        (f) =>
-          f.field !== "part_id" &&
-          f.group === activeGroup &&
-          !isFieldVisible(f, currentPart, false)
+        (f) => f.field !== "part_id" && f.group === activeGroup && !isFieldVisible(f, currentPart, false)
       ).length;
     }, [partFields, activeGroup, currentPart]);
 
@@ -659,302 +565,6 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
         </aside>
       );
     }
-
-    const renderSchemaField = (f: ConfigFieldSchema) => {
-      const rec = currentPart as unknown as Record<string, unknown>;
-      const rawVal = rec[f.field];
-      const errKey = `part:${currentPart.part_id}:${f.field}`;
-      const errMsg = fieldErrorMap.get(errKey);
-      const isFlash = highlightedFieldKey === errKey;
-
-      const wrapClass = `field-row schema-field ${errMsg ? "has-err" : ""} ${isFlash ? "flash-field" : ""}`;
-
-      if (f.field === "spot_offset_x_mm" || f.field === "spot_offset_y_mm") {
-        const isX = f.field === "spot_offset_x_mm";
-        return (
-          <div
-            key={f.field}
-            className={wrapClass}
-            ref={(el) => {
-              fieldWrapRefs.current[f.field] = el;
-            }}
-            title={`${f.csv_key}：${f.description}`}
-          >
-            <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span>
-                {f.label} ({f.unit || "mm"})
-              </span>
-              {isX && (
-                <label className="check-label" style={{ fontSize: 10 }}>
-                  <input
-                    type="checkbox"
-                    checked={lockSpotXY}
-                    onChange={(e) => setLockSpotXY(e.target.checked)}
-                  />
-                  锁定 X=Y
-                </label>
-              )}
-            </label>
-            <DraftNumberInput
-              syncKey={activeIdx}
-              value={Number(rawVal) || 0.05}
-              fallback={0.05}
-              min={f.min ?? undefined}
-              hasError={Boolean(errMsg)}
-              onCommit={(v) =>
-                updateCurrentPart(
-                  lockSpotXY
-                    ? { spot_offset_x_mm: v, spot_offset_y_mm: v }
-                    : isX
-                      ? { spot_offset_x_mm: v }
-                      : { spot_offset_y_mm: v }
-                )
-              }
-            />
-          </div>
-        );
-      }
-
-      if (f.field === "spot_dwell_time_s") {
-        return (
-          <div
-            key={f.field}
-            className={wrapClass}
-            ref={(el) => {
-              fieldWrapRefs.current[f.field] = el;
-            }}
-            title={`${f.csv_key}：${f.description}`}
-          >
-            <label>
-              {f.label} {f.unit ? `(${f.unit})` : ""}
-            </label>
-            <input
-              type="text"
-              className={errMsg ? "input-error" : undefined}
-              value={spotDwellDraft}
-              onChange={(e) => setSpotDwellDraft(e.target.value)}
-              onBlur={() => {
-                const fallback =
-                  currentPart.spot_dwell_time_s.length > 0 ? currentPart.spot_dwell_time_s : [0.002];
-                const parsed = parseFloatListInput(spotDwellDraft, fallback);
-                setSpotDwellDraft(parsed.join(","));
-                updateCurrentPart({ spot_dwell_time_s: parsed });
-              }}
-            />
-          </div>
-        );
-      }
-
-      if (f.field === "support_entity_ids") {
-        return (
-          <div
-            key={f.field}
-            className={wrapClass}
-            style={{ gridColumn: "1 / -1" }}
-            ref={(el) => {
-              fieldWrapRefs.current[f.field] = el;
-            }}
-            title={`${f.csv_key}：${f.description}`}
-          >
-            <label>{f.label}</label>
-            <input
-              type="text"
-              placeholder="如 2,3"
-              className={errMsg ? "input-error" : undefined}
-              value={supportIdsDraft}
-              onChange={(e) => setSupportIdsDraft(e.target.value)}
-              onBlur={() => {
-                const parsed = parseIntListInput(supportIdsDraft);
-                setSupportIdsDraft(parsed.join(","));
-                updateCurrentPart({ support_entity_ids: parsed });
-              }}
-            />
-            {cliInfo && cliInfo.closed_entity_ids.length > 1 && (
-              <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 2 }}>
-                {cliInfo.closed_entity_ids.map((eid) => {
-                  const active = currentPart.support_entity_ids.includes(eid);
-                  return (
-                    <button
-                      key={eid}
-                      type="button"
-                      className={`chip-btn ${active ? "active" : ""}`}
-                      onClick={() => {
-                        const next = active
-                          ? currentPart.support_entity_ids.filter((x) => x !== eid)
-                          : [...currentPart.support_entity_ids, eid].sort((a, b) => a - b);
-                        setSupportIdsDraft(next.join(","));
-                        updateCurrentPart({ support_entity_ids: next });
-                      }}
-                    >
-                      ID {eid} {active ? "✓" : ""}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        );
-      }
-
-      if (f.type === "path") {
-        const pickerMap: Record<string, "cli_cur" | "support_cur" | "rules_cur"> = {
-          cli_file_path: "cli_cur",
-          support_cli_file_path: "support_cur",
-          override_rules_path: "rules_cur",
-        };
-        const pTgt = pickerMap[f.field];
-        return (
-          <div
-            key={f.field}
-            className={wrapClass}
-            style={{ gridColumn: "1 / -1" }}
-            ref={(el) => {
-              fieldWrapRefs.current[f.field] = el;
-            }}
-            title={`${f.csv_key}：${f.description}`}
-          >
-            <label>{f.label}</label>
-            <div className="input-group">
-              <input
-                type="text"
-                className={errMsg ? "input-error" : undefined}
-                value={String(rawVal ?? "")}
-                onChange={(e) => updateCurrentPart({ [f.field]: e.target.value } as Partial<PartConfigForm>)}
-              />
-              {pTgt && (
-                <button
-                  className="btn"
-                  type="button"
-                  onClick={() =>
-                    setPickerTarget({
-                      mode: pTgt === "rules_cur" ? "json" : "cli",
-                      target: pTgt,
-                    })
-                  }
-                >
-                  浏览
-                </button>
-              )}
-            </div>
-          </div>
-        );
-      }
-
-      if (f.type === "switch") {
-        return (
-          <div
-            key={f.field}
-            className={wrapClass}
-            ref={(el) => {
-              fieldWrapRefs.current[f.field] = el;
-            }}
-            title={`${f.csv_key}：${f.description}`}
-          >
-            <label className="check-label" style={{ paddingTop: 14, color: "var(--text-main)" }}>
-              <input
-                type="checkbox"
-                checked={Number(rawVal) === 1}
-                onChange={(e) =>
-                  updateCurrentPart({ [f.field]: e.target.checked ? 1 : 0 } as Partial<PartConfigForm>)
-                }
-              />
-              {f.label}
-            </label>
-          </div>
-        );
-      }
-
-      if (f.type === "enum" && f.options) {
-        const isNum = typeof f.options[0]?.value === "number";
-        return (
-          <div
-            key={f.field}
-            className={wrapClass}
-            ref={(el) => {
-              fieldWrapRefs.current[f.field] = el;
-            }}
-            title={`${f.csv_key}：${f.description}`}
-          >
-            <label>{f.label}</label>
-            <select
-              className={errMsg ? "input-error" : undefined}
-              value={String(rawVal ?? "")}
-              onChange={(e) =>
-                updateCurrentPart({
-                  [f.field]: isNum ? Number(e.target.value) : e.target.value,
-                } as Partial<PartConfigForm>)
-              }
-            >
-              {f.options.map((op) => (
-                <option key={String(op.value)} value={String(op.value)}>
-                  {op.label}
-                </option>
-              ))}
-            </select>
-          </div>
-        );
-      }
-
-      if (f.type === "float" || f.type === "int") {
-        const numVal = Number(rawVal);
-        const disabled =
-          (f.field === "cx_mm" || f.field === "cy_mm") &&
-          currentPart.geometry_source === "cli" &&
-          currentPart.coordinate_mode === "keep_magics";
-        return (
-          <div
-            key={f.field}
-            className={wrapClass}
-            ref={(el) => {
-              fieldWrapRefs.current[f.field] = el;
-            }}
-            title={`${f.csv_key}：${f.description}`}
-          >
-            <label>
-              {f.label}
-              {f.unit ? ` (${f.unit})` : ""}
-            </label>
-            <DraftNumberInput
-              syncKey={`${activeIdx}-${currentPart.cx_mm}-${currentPart.cy_mm}`}
-              value={Number.isFinite(numVal) ? numVal : 0}
-              fallback={f.min ?? 0}
-              min={f.min ?? undefined}
-              max={f.max ?? undefined}
-              integer={f.type === "int"}
-              disabled={disabled}
-              hasError={Boolean(errMsg)}
-              onCommit={(v) =>
-                updateCurrentPart({ [f.field]: v } as Partial<PartConfigForm>)
-              }
-            />
-          </div>
-        );
-      }
-
-      return (
-        <div
-          key={f.field}
-          className={wrapClass}
-          ref={(el) => {
-            fieldWrapRefs.current[f.field] = el;
-          }}
-          title={`${f.csv_key}：${f.description}`}
-        >
-          <label>
-            {f.label}
-            {f.unit ? ` (${f.unit})` : ""}
-          </label>
-          <input
-            type="text"
-            className={errMsg ? "input-error" : undefined}
-            value={String(rawVal ?? "")}
-            onChange={(e) =>
-              updateCurrentPart({ [f.field]: e.target.value } as Partial<PartConfigForm>)
-            }
-          />
-        </div>
-      );
-    };
 
     return (
       <aside className="config-panel" style={width ? { width } : undefined}>
@@ -970,13 +580,34 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                   <button
                     className="btn"
                     style={{ padding: "2px 7px", fontSize: 11 }}
-                    onClick={handleRevertToDisk}
+                    onClick={() =>
+                      guardDirtyAction({
+                        title: "还原到磁盘版本",
+                        message: "确认放弃当前未保存的内存修改，恢复为磁盘上的 CSV 快照？",
+                        confirmLabel: "还原",
+                        danger: true,
+                        action: handleRevertToDisk,
+                      })
+                    }
                   >
                     还原到磁盘版本
                   </button>
                 )}
-                <button className="btn" style={{ padding: "2px 8px", fontSize: 11 }} onClick={onClose}>
-                  ← 返回审图栏
+                <button
+                  className="btn"
+                  style={{ padding: "2px 8px", fontSize: 11, display: "inline-flex", alignItems: "center", gap: 3 }}
+                  onClick={() =>
+                    guardDirtyAction({
+                      title: "离开配置工作台",
+                      message: "当前存在未保存的 CSV 草稿修改，返回后未保存修改将丢失，确定离开？",
+                      confirmLabel: "确定返回",
+                      danger: true,
+                      action: onClose,
+                    })
+                  }
+                >
+                  <IconChevronLeft size={12} />
+                  <span>返回审图栏</span>
                 </button>
               </div>
             </div>
@@ -1003,7 +634,15 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                 <input type="text" value={csvPath} onChange={(e) => setCsvPath(e.target.value)} />
                 <button
                   className="btn"
-                  onClick={() => setPickerTarget({ mode: "csv", target: "csv_load" })}
+                  onClick={() =>
+                    guardDirtyAction({
+                      title: "加载其他 CSV",
+                      message: "当前存在未保存修改，加载新 CSV 后将替换当前草稿，是否继续？",
+                      confirmLabel: "继续浏览",
+                      danger: true,
+                      action: () => setPickerTarget({ mode: "csv", target: "csv_load" }),
+                    })
+                  }
                 >
                   加载
                 </button>
@@ -1019,14 +658,30 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
               <button
                 className="btn"
                 style={{ flex: 1 }}
-                onClick={() => void loadFromPathOrDefault(csvPath)}
+                onClick={() =>
+                  guardDirtyAction({
+                    title: "重新读取 CSV",
+                    message: "当前存在未保存修改，重新从磁盘读取将覆盖草稿，是否继续？",
+                    confirmLabel: "重新读取",
+                    danger: true,
+                    action: () => void loadFromPathOrDefault(csvPath),
+                  })
+                }
               >
                 重新读取 CSV
               </button>
               <button
                 className="btn"
                 style={{ flex: 1 }}
-                onClick={() => void loadFromPathOrDefault(undefined)}
+                onClick={() =>
+                  guardDirtyAction({
+                    title: "重置为空白模板",
+                    message: "确认重置为默认空白配置模板？当前未保存修改将丢失。",
+                    confirmLabel: "确认重置",
+                    danger: true,
+                    action: () => void loadFromPathOrDefault(undefined),
+                  })
+                }
               >
                 重置空白模板
               </button>
@@ -1043,128 +698,20 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
             </div>
           </div>
 
-          <div className="card">
-            <div className="card-title">
-              <span>全局基板与铺粉参数</span>
-            </div>
-            <div className="grid-2">
-              <div className="field-row">
-                <label>基板 X (mm)</label>
-                <DraftNumberInput
-                  value={globalCfg.base_plate_x_mm}
-                  fallback={100}
-                  min={1}
-                  hasError={fieldErrorMap.has("global:0:base_plate_x_mm")}
-                  onCommit={(v) =>
-                    setGlobalCfg((prev) => (prev ? { ...prev, base_plate_x_mm: v } : prev))
-                  }
-                />
-              </div>
-              <div className="field-row">
-                <label>基板 Y (mm)</label>
-                <DraftNumberInput
-                  value={globalCfg.base_plate_y_mm}
-                  fallback={100}
-                  min={1}
-                  hasError={fieldErrorMap.has("global:0:base_plate_y_mm")}
-                  onCommit={(v) =>
-                    setGlobalCfg((prev) => (prev ? { ...prev, base_plate_y_mm: v } : prev))
-                  }
-                />
-              </div>
-              <div className="field-row">
-                <label>名义层厚 (um)</label>
-                <input
-                  type="text"
-                  value={layerThicknessDraft}
-                  onChange={(e) => setLayerThicknessDraft(e.target.value)}
-                  onBlur={() => {
-                    const parsed = parseFloatListInput(
-                      layerThicknessDraft,
-                      globalCfg.layer_thickness_um
-                    );
-                    setLayerThicknessDraft(parsed.join(","));
-                    setGlobalCfg((prev) => (prev ? { ...prev, layer_thickness_um: parsed } : prev));
-                  }}
-                />
-              </div>
-              <div className="field-row">
-                <label>层后等待 (s)</label>
-                <input
-                  type="text"
-                  value={waitAfterDraft}
-                  onChange={(e) => setWaitAfterDraft(e.target.value)}
-                  onBlur={() => {
-                    const parsed = parseFloatListInput(waitAfterDraft, globalCfg.wait_after_layer_s);
-                    setWaitAfterDraft(parsed.join(","));
-                    setGlobalCfg((prev) => (prev ? { ...prev, wait_after_layer_s: parsed } : prev));
-                  }}
-                />
-              </div>
-            </div>
-            <details className="details-group">
-              <summary>全局高级选项（等待/时间小数位/空层/DPI）</summary>
-              <div className="details-body grid-2">
-                <div className="field-row">
-                  <label>层前等待 (s)</label>
-                  <input
-                    type="text"
-                    value={waitBeforeDraft}
-                    onChange={(e) => setWaitBeforeDraft(e.target.value)}
-                    onBlur={() => {
-                      const parsed = parseFloatListInput(waitBeforeDraft, [0]);
-                      setWaitBeforeDraft(parsed.join(","));
-                      setGlobalCfg((prev) =>
-                        prev ? { ...prev, wait_before_layer_s: parsed } : prev
-                      );
-                    }}
-                  />
-                </div>
-                <div className="field-row">
-                  <label>时间小数位 (3~6)</label>
-                  <DraftNumberInput
-                    value={globalCfg.time_decimal_places}
-                    fallback={6}
-                    min={3}
-                    max={6}
-                    integer
-                    hasError={fieldErrorMap.has("global:0:time_decimal_places")}
-                    onCommit={(v) =>
-                      setGlobalCfg((prev) => (prev ? { ...prev, time_decimal_places: v } : prev))
-                    }
-                  />
-                </div>
-                <div className="field-row">
-                  <label>空层策略</label>
-                  <select
-                    value={globalCfg.empty_layer_policy}
-                    onChange={(e) =>
-                      setGlobalCfg({
-                        ...globalCfg,
-                        empty_layer_policy: e.target.value as "placeholder" | "error",
-                      })
-                    }
-                  >
-                    <option value="placeholder">placeholder</option>
-                    <option value="error">error</option>
-                  </select>
-                </div>
-                <div className="field-row">
-                  <label>离线出图 DPI</label>
-                  <DraftNumberInput
-                    value={globalCfg.visualize_max_dpi}
-                    fallback={300}
-                    min={72}
-                    max={1200}
-                    integer
-                    onCommit={(v) =>
-                      setGlobalCfg((prev) => (prev ? { ...prev, visualize_max_dpi: v } : prev))
-                    }
-                  />
-                </div>
-              </div>
-            </details>
-          </div>
+          <GlobalConfigCard
+            globalCfg={globalCfg}
+            layerThicknessDraft={layerThicknessDraft}
+            waitAfterDraft={waitAfterDraft}
+            waitBeforeDraft={waitBeforeDraft}
+            fieldErrorMap={fieldErrorMap}
+            highlightedFieldKey={highlightedFieldKey}
+            fieldWrapRefs={fieldWrapRefs}
+            advDetailsRef={advDetailsRef}
+            onLayerThicknessDraftChange={setLayerThicknessDraft}
+            onWaitAfterDraftChange={setWaitAfterDraft}
+            onWaitBeforeDraftChange={setWaitBeforeDraft}
+            onUpdateGlobalCfg={(patch) => setGlobalCfg((prev) => (prev ? { ...prev, ...patch } : prev))}
+          />
 
           <div className="card">
             <div className="card-title">
@@ -1177,25 +724,13 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                 >
                   + .cli
                 </button>
-                <button
-                  className="btn"
-                  style={{ padding: "2px 6px", fontSize: 11 }}
-                  onClick={handleAddRectPart}
-                >
+                <button className="btn" style={{ padding: "2px 6px", fontSize: 11 }} onClick={handleAddRectPart}>
                   + 矩形
                 </button>
-                <button
-                  className="btn"
-                  style={{ padding: "2px 6px", fontSize: 11 }}
-                  onClick={handleDuplicateCurrent}
-                >
+                <button className="btn" style={{ padding: "2px 6px", fontSize: 11 }} onClick={handleDuplicateCurrent}>
                   复制
                 </button>
-                <button
-                  className="btn"
-                  style={{ padding: "2px 6px", fontSize: 11 }}
-                  onClick={handleDeleteCurrent}
-                >
+                <button className="btn" style={{ padding: "2px 6px", fontSize: 11 }} onClick={handleDeleteCurrent}>
                   删
                 </button>
               </div>
@@ -1234,10 +769,13 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                   CLI: {cliInfo.layer_count}层 · {cliInfo.size_x_mm}×{cliInfo.size_y_mm}mm · Z=[
                   {cliInfo.z_min_mm}, {cliInfo.z_max_mm}] · dz≈{cliInfo.inferred_thickness_um}um
                 </div>
-                <div style={{ color: "var(--text-muted)" }}>
-                  Entity IDs: [{cliInfo.closed_entity_ids.join(", ") || "none"}]
+                <div style={{ color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <span>Entity IDs: [{cliInfo.closed_entity_ids.join(", ") || "none"}]</span>
                   {cliInfo.is_floating_z && (
-                    <span style={{ color: "var(--warn)", marginLeft: 6 }}>⚠ 悬空起始 Z</span>
+                    <span style={{ color: "var(--warn)", display: "inline-flex", alignItems: "center", gap: 3 }}>
+                      <IconAlert size={12} />
+                      <span>悬空起始 Z</span>
+                    </span>
                   )}
                 </div>
               </div>
@@ -1251,11 +789,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                   </option>
                 ))}
               </select>
-              <button
-                className="btn"
-                style={{ whiteSpace: "nowrap" }}
-                onClick={() => void handleApplyPreset()}
-              >
+              <button className="btn" style={{ whiteSpace: "nowrap" }} onClick={() => void handleApplyPreset()}>
                 套用预设
               </button>
             </div>
@@ -1266,8 +800,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                   {groups.map((g) => {
                     const grpErr = validationErrors.some((err) => {
                       if (err.scope !== "part" || err.part_id !== currentPart.part_id) return false;
-                      const fm = partFields.find((f) => f.field === err.field);
-                      return fm?.group === g.key;
+                      return partFields.find((f) => f.field === err.field)?.group === g.key;
                     });
                     return (
                       <button
@@ -1283,10 +816,37 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                 </div>
 
                 <div className="grid-2" style={{ gap: 7 }}>
-                  {visibleGroupFields.map((f) => renderSchemaField(f))}
+                  {visibleGroupFields.map((f) => (
+                    <SchemaFieldControl
+                      key={f.field}
+                      field={f}
+                      part={currentPart}
+                      activeIdx={activeIdx}
+                      cliInfo={cliInfo}
+                      errMsg={fieldErrorMap.get(`part:${currentPart.part_id}:${f.field}`)}
+                      isFlash={highlightedFieldKey === `part:${currentPart.part_id}:${f.field}`}
+                      lockSpotXY={lockSpotXY}
+                      spotDwellDraft={spotDwellDraft}
+                      supportIdsDraft={supportIdsDraft}
+                      fieldWrapRefs={fieldWrapRefs}
+                      onLockSpotXYChange={setLockSpotXY}
+                      onSpotDwellDraftChange={setSpotDwellDraft}
+                      onSupportIdsDraftChange={setSupportIdsDraft}
+                      onUpdatePart={updateCurrentPart}
+                      onOpenPicker={(mode, target) => setPickerTarget({ mode, target })}
+                    />
+                  ))}
                 </div>
 
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: "1px solid var(--border)", paddingTop: 6 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    borderTop: "1px solid var(--border)",
+                    paddingTop: 6,
+                  }}
+                >
                   <label className="check-label" style={{ fontSize: 11, color: "var(--text-muted)" }}>
                     <input
                       type="checkbox"
@@ -1295,85 +855,73 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                     />
                     显示当前模式隐藏字段 ({hiddenCountInGroup})
                   </label>
-                  <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                    悬停标签可查看 CSV 键名与说明
-                  </span>
+                  <span style={{ fontSize: 10, color: "var(--text-muted)" }}>悬停标签可查看 CSV 说明</span>
                 </div>
               </>
             )}
 
-            <details className="details-group">
-              <summary>DoE 正交实验矩阵一键扩展（基于当前零件）</summary>
-              <div className="details-body">
-                <div className="grid-3">
-                  <div className="field-row">
-                    <label>行数 (ΔP)</label>
-                    <DraftNumberInput
-                      value={doeRows}
-                      fallback={1}
-                      min={1}
-                      max={8}
-                      integer
-                      onCommit={setDoeRows}
-                    />
-                  </div>
-                  <div className="field-row">
-                    <label>列数 (Δv/τ)</label>
-                    <DraftNumberInput
-                      value={doeCols}
-                      fallback={1}
-                      min={1}
-                      max={8}
-                      integer
-                      onCommit={setDoeCols}
-                    />
-                  </div>
-                  <div className="field-row">
-                    <label>间距 X/Y (mm)</label>
-                    <DraftNumberInput
-                      value={doeGapX}
-                      fallback={2}
-                      min={0}
-                      onCommit={(v) => {
-                        setDoeGapX(v);
-                        setDoeGapY(v);
-                      }}
-                    />
-                  </div>
-                  <div className="field-row">
-                    <label>ΔPower/行 (W)</label>
-                    <DraftNumberInput value={doeDeltaPower} fallback={0} onCommit={setDoeDeltaPower} />
-                  </div>
-                  <div className="field-row">
-                    <label>{[1, 4, 5].includes(currentPart.melt_strategy) ? "ΔSpeed (mm/s)" : "ΔDwell (s)"}</label>
-                    {[1, 4, 5].includes(currentPart.melt_strategy) ? (
-                      <DraftNumberInput value={doeDeltaSpeed} fallback={100} onCommit={setDoeDeltaSpeed} />
-                    ) : (
-                      <DraftNumberInput value={doeDeltaDwell} fallback={0.0005} onCommit={setDoeDeltaDwell} />
-                    )}
-                  </div>
-                </div>
-                <div className="grid-2">
-                  <button className="btn" onClick={() => void handleGenerateDoe(true)}>
-                    生成并替换列表
-                  </button>
-                  <button className="btn" onClick={() => void handleGenerateDoe(false)}>
-                    生成并追加零件
-                  </button>
-                </div>
-              </div>
-            </details>
+            <DoeGeneratorSection
+              meltStrategy={currentPart.melt_strategy}
+              doeRows={doeRows}
+              doeCols={doeCols}
+              doeGapX={doeGapX}
+              doeDeltaPower={doeDeltaPower}
+              doeDeltaSpeed={doeDeltaSpeed}
+              doeDeltaDwell={doeDeltaDwell}
+              onDoeRowsChange={setDoeRows}
+              onDoeColsChange={setDoeCols}
+              onDoeGapChange={(v) => {
+                setDoeGapX(v);
+                setDoeGapY(v);
+              }}
+              onDoeDeltaPowerChange={setDoeDeltaPower}
+              onDoeDeltaSpeedChange={setDoeDeltaSpeed}
+              onDoeDeltaDwellChange={setDoeDeltaDwell}
+              onGenerateDoe={(replaceAll) => void handleGenerateDoe(replaceAll)}
+            />
           </div>
         </div>
 
-        <div className="config-footer">
-          <button className="btn" disabled={busy} onClick={() => void saveAndPreview(false)}>
-            保存 CSV 并刷新排布
-          </button>
-          <button className="btn primary" disabled={busy} onClick={() => void saveAndPreview(true)}>
-            保存并立即编译
-          </button>
+        <div className="config-footer" style={{ flexDirection: "column", gap: 6, alignItems: "stretch" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11 }}>
+            <span style={{ color: "var(--text-muted)" }}>CLI/规则路径写入模式</span>
+            <select
+              style={{ width: 150, padding: "2px 6px", fontSize: 11 }}
+              value={pathMode}
+              onChange={(e) => setPathMode(e.target.value as "relative" | "absolute")}
+            >
+              <option value="relative">相对 CSV 目录 (推荐)</option>
+              <option value="absolute">绝对路径</option>
+            </select>
+          </div>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button className="btn" style={{ flex: 1 }} disabled={busy} onClick={() => void saveAndPreview(false)}>
+              保存 CSV 并刷新排布
+            </button>
+            <button
+              className="btn primary"
+              style={{ flex: 1 }}
+              disabled={busy}
+              onClick={() => void saveAndPreview(true)}
+            >
+              保存并立即编译
+            </button>
+          </div>
         </div>
+
+        <ConfirmModal
+          open={Boolean(pendingConfirm)}
+          title={pendingConfirm?.title || ""}
+          message={pendingConfirm?.message || ""}
+          confirmLabel={pendingConfirm?.confirmLabel || "确认"}
+          danger={pendingConfirm?.danger}
+          onCancel={() => setPendingConfirm(null)}
+          onConfirm={() => {
+            const act = pendingConfirm?.action;
+            setPendingConfirm(null);
+            if (act) act();
+          }}
+        />
 
         {matrixOpen && (
           <CsvMatrixModal
@@ -1405,19 +953,12 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
             onSelect={(sel) => {
               const tgt = pickerTarget.target;
               setPickerTarget(null);
-              if (tgt === "csv_load") {
-                void loadFromPathOrDefault(sel);
-              } else if (tgt === "csv_save") {
-                setCsvPath(sel);
-              } else if (tgt === "cli_add") {
-                void handleAddCliPart(sel);
-              } else if (tgt === "cli_cur") {
-                updateCurrentPart({ cli_file_path: sel });
-              } else if (tgt === "support_cur") {
-                updateCurrentPart({ support_cli_file_path: sel });
-              } else if (tgt === "rules_cur") {
-                updateCurrentPart({ override_rules_path: sel });
-              }
+              if (tgt === "csv_load") void loadFromPathOrDefault(sel);
+              else if (tgt === "csv_save") setCsvPath(sel);
+              else if (tgt === "cli_add") void handleAddCliPart(sel);
+              else if (tgt === "cli_cur") updateCurrentPart({ cli_file_path: sel });
+              else if (tgt === "support_cur") updateCurrentPart({ support_cli_file_path: sel });
+              else if (tgt === "rules_cur") updateCurrentPart({ override_rules_path: sel });
             }}
           />
         )}

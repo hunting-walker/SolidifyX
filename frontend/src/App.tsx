@@ -98,6 +98,7 @@ export const App: React.FC = () => {
   const [logs, setLogs] = useState<LogEntry[]>([]);
 
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [pendingNavAction, setPendingNavAction] = useState<(() => void) | null>(null);
   const [selectedLayoutPartId, setSelectedLayoutPartId] = useState<number | null>(1);
   const [rightOpen, setRightOpen] = useState(false);
   const [rightTab, setRightTab] = useState<RightDrawerTab>("edit");
@@ -247,7 +248,7 @@ export const App: React.FC = () => {
     window.addEventListener("pointerup", onUp);
   };
 
-  const handleSelectRailSection = (sec: RailSection) => {
+  const applySelectRailSection = (sec: RailSection) => {
     if (!leftCollapsed && railSection === sec) {
       setLeftCollapsed(true);
       return;
@@ -261,6 +262,18 @@ export const App: React.FC = () => {
     } else if (sec === "inspect" && project) {
       setDisplayMode("toolpath");
     }
+  };
+
+  const handleSelectRailSection = (sec: RailSection) => {
+    const leavingConfig =
+      !leftCollapsed &&
+      railSection === "config" &&
+      Boolean(configEditorRef.current?.hasUnsavedChanges());
+    if (leavingConfig) {
+      setPendingNavAction(() => () => applySelectRailSection(sec));
+      return;
+    }
+    applySelectRailSection(sec);
   };
 
   const handlePreviewLayout = async () => {
@@ -658,6 +671,20 @@ export const App: React.FC = () => {
         onConfirm={() => {
           setConfirmExitOpen(false);
           void executeShutdown();
+        }}
+      />
+
+      <ConfirmModal
+        open={Boolean(pendingNavAction)}
+        title="离开配置工作台"
+        message="CSV 配置编辑器尚有未保存的修改，切换或收起左侧栏将丢失未保存草稿，确定继续？"
+        confirmLabel="放弃修改并切换"
+        danger
+        onCancel={() => setPendingNavAction(null)}
+        onConfirm={() => {
+          const act = pendingNavAction;
+          setPendingNavAction(null);
+          if (act) act();
         }}
       />
 

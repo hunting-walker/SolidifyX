@@ -857,23 +857,38 @@ input[type="checkbox"] {
 
 /* Schema Tabs, Validation Bar, Matrix Modal & 2D Layout Overlay */
 .schema-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  display: flex;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
 .schema-tab {
   background: var(--bg-input);
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: 999px;
   color: var(--text-muted);
-  padding: 5px 4px;
+  padding: 4px 9px;
   font-size: 11px;
   cursor: pointer;
   text-align: center;
   white-space: nowrap;
+}
+
+.field-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.csv-key-hint {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: #6b7280;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  max-width: 118px;
 }
 
 .schema-tab.active {
