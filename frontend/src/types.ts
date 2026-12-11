@@ -33,6 +33,8 @@ export interface FsListResponse {
   is_current_project: boolean;
   bookmarks: FsBookmark[];
   entries: FsEntry[];
+  truncated?: boolean;
+  total_entries?: number;
 }
 
 export interface LayoutPolygon {
@@ -50,6 +52,8 @@ export interface LayoutPartPreview {
   layer_start: number;
   layer_end: number;
   status: "normal" | "xy_only" | "collision" | "out_of_bounds";
+  gas_flow_angle_deg?: number;
+  switch_upwind_sort?: number;
   polygons: LayoutPolygon[];
 }
 
@@ -84,6 +88,8 @@ export interface ManifestPartMeta {
   layer_end: number;
   geometry_source: string;
   min_spot_dwell_s: number;
+  gas_flow_angle_deg?: number;
+  switch_upwind_sort?: number;
   global_bounds_mm: [number, number, number, number];
 }
 
@@ -173,6 +179,7 @@ export interface PickedVectorInfo {
 export interface PresetOption {
   key: string;
   label: string;
+  defaults?: Record<string, unknown>;
 }
 
 export interface CliInspectResponse {
@@ -324,6 +331,7 @@ export interface PreviewConfigLayoutResponse {
   errors: ConfigValidationError[];
   layout_preview: LayoutPreviewResponse | null;
   layout_error: string;
+  layout_skipped?: boolean;
 }
 
 export interface CliBatchPartItem extends CliInspectResponse {

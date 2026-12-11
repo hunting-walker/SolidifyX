@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   exportTemplateCsv,
   fetchHealth,
@@ -9,7 +9,9 @@ import {
   startBuildJob,
 } from "./api";
 import { ConfigEditorPanel, type ConfigEditorHandle } from "./components/ConfigEditorPanel";
+import { ConfirmModal } from "./components/ConfirmModal";
 import { FsPickerModal } from "./components/FsPickerModal";
+import { IconChevronDown, IconChevronUp, IconPause, IconPlay } from "./components/Icons";
 import { NewProjectWizardModal } from "./components/NewProjectWizardModal";
 import { RightWorkbenchDrawer, type RightDrawerTab } from "./components/RightWorkbenchDrawer";
 import { ThreeViewport, vectorKeyOf, type ViewportHandle } from "./components/ThreeViewport";
@@ -42,8 +44,10 @@ export const App: React.FC = () => {
   const viewportRef = useRef<ViewportHandle | null>(null);
   const configEditorRef = useRef<ConfigEditorHandle | null>(null);
   const logSeqRef = useRef(1);
-  const eventSourceRef = useRef<EventSource | null>(null);
+  const buildEventSourceRef = useRef<EventSource | null>(null);
+  const benchmarkEventSourceRef = useRef<EventSource | null>(null);
   const [shuttingDown, setShuttingDown] = useState(false);
+  const [confirmExitOpen, setConfirmExitOpen] = useState(false);
 
   const [version, setVersion] = useState("2.0.0");
   const [csvPath, setCsvPath] = useState("templates/SolidifyX_v2.0_Template.csv");
@@ -60,6 +64,8 @@ export const App: React.FC = () => {
   const [displayMode, setDisplayMode] = useState<"toolpath" | "layout">("toolpath");
 
   const [viewMode, setViewMode] = useState<ViewMode>("3d");
+  const viewModeRef = useRef<ViewMode>(viewMode);
+  viewModeRef.current = viewMode;
   const [stackMode, setStackMode] = useState<StackMode>("cutaway3d");
   const [partFilter, setPartFilter] = useState<number | "all">("all");
   const [activeLayer, setActiveLayer] = useState(1);
@@ -79,7 +85,7 @@ export const App: React.FC = () => {
   const [playbackRatio, setPlaybackRatio] = useState(1.0);
   const [playing, setPlaying] = useState(false);
 
-  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [logFilter, setLogFilter] = useState<"ALL" | "WARN" | "ERROR">("ALL");
   const [logs, setLogs] = useState<LogEntry[]>([]);
 
@@ -107,6 +113,11 @@ export const App: React.FC = () => {
       const res = await openProjectDir(projDir);
       setProject(res);
       setDisplayMode("toolpath");
+      setSelectedVectors([]);
+      setRoiBox(null);
+      setRoiToolActive(false);
+      setBenchmarkRecords([]);
+      setLayerData(null);
       const maxLyr = Math.max(1, res.manifest.total_layers || 1);
       setActiveLayer(maxLyr);
       setRangeStart(1);
@@ -128,7 +139,7 @@ export const App: React.FC = () => {
       if (maxLyr > 50) {
         pushLog("INFO", `工程包含 ${maxLyr} 层（> 50 层大件），已默认进入「单层精审」模式以优化内存与加载速度；可手动切至「层区间」或「3D 剖切透视」`);
       }
-      setTimeout(() => viewportRef.current?.applyCameraPreset(viewMode === "2d" ? "top" : "iso"), 80);
+      setTimeout(() => viewportRef.current?.applyCameraPreset(viewModeRef.current === "2d" ? "top" : "iso"), 80);
     } catch (e) {
       pushLog("ERROR", `打开工程失败: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -154,10 +165,10 @@ export const App: React.FC = () => {
 
   const fetchLowerContourOnly = stackMode === "cutaway3d" && lowerContourOnly;
 
-  // 根据模式与当前层自动拉取 2D/3D 轨迹
+  // 根据模式与当前层自动拉取 2D/3D 轨迹（带防抖与 AbortController 取消过期请求）
   useEffect(() => {
     if (!project || displayMode !== "toolpath") return;
-    let cancelled = false;
+    const ac = new AbortController();
     const total = Math.max(1, project.manifest.total_layers || 1);
     const lyr = Math.max(1, Math.min(total, activeLayer));
 
@@ -172,29 +183,44 @@ export const App: React.FC = () => {
             includeDisabled,
             lowerContourOnly: fetchLowerContourOnly,
             activeLayer: lyr,
+            signal: ac.signal,
           }
         : stackMode === "range"
-          ? { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, layerStart: rangeStart, layerEnd: rangeEnd, includeDisabled }
-          : { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, includePrev: ghostPrev, includeDisabled };
+          ? { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, layerStart: rangeStart, layerEnd: rangeEnd, includeDisabled, signal: ac.signal }
+          : { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, includePrev: ghostPrev, includeDisabled, signal: ac.signal };
 
-    void fetchLayerData(queryParams)
-      .then((res) => {
-        if (!cancelled) setLayerData(res);
-      })
-      .catch((e) => {
-        if (!cancelled) pushLog("ERROR", `读取层轨迹失败: ${e instanceof Error ? e.message : String(e)}`);
-      });
+    const delayMs = stackMode === "cutaway3d" ? 80 : 35;
+    const timer = window.setTimeout(() => {
+      void fetchLayerData(queryParams)
+        .then((res) => {
+          if (!ac.signal.aborted) setLayerData(res);
+        })
+        .catch((e) => {
+          if (ac.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
+          pushLog("ERROR", `读取层轨迹失败: ${e instanceof Error ? e.message : String(e)}`);
+        });
+    }, delayMs);
 
     return () => {
-      cancelled = true;
+      window.clearTimeout(timer);
+      ac.abort();
     };
   }, [project, displayMode, stackMode, partFilter, activeLayer, rangeStart, rangeEnd, ghostPrev, includeDisabled, fetchLowerContourOnly, layerReloadSeq]);
 
   // 键盘左右键快速切换层号
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLSelectElement) return;
-      if (!project) return;
+      if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      const tgt = ev.target as HTMLElement | null;
+      if (
+        tgt instanceof HTMLInputElement ||
+        tgt instanceof HTMLSelectElement ||
+        tgt instanceof HTMLTextAreaElement ||
+        tgt?.isContentEditable
+      ) {
+        return;
+      }
+      if (!project || displayMode === "layout" || pickerMode || wizardOpen || confirmExitOpen) return;
       const maxL = Math.max(1, project.manifest.total_layers || 1);
       if (ev.key === "ArrowLeft") {
         setActiveLayer((v) => Math.max(1, v - 1));
@@ -204,7 +230,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [project]);
+  }, [project, displayMode, pickerMode, wizardOpen, confirmExitOpen]);
 
   // 时序回放动画循环
   useEffect(() => {
@@ -244,31 +270,45 @@ export const App: React.FC = () => {
     }
   };
 
-  const closeActiveEventSource = () => {
-    if (eventSourceRef.current) {
-      eventSourceRef.current.close();
-      eventSourceRef.current = null;
+  const closeEventSource = (kind?: "build" | "benchmark") => {
+    if (!kind || kind === "build") {
+      if (buildEventSourceRef.current) {
+        buildEventSourceRef.current.close();
+        buildEventSourceRef.current = null;
+      }
+    }
+    if (!kind || kind === "benchmark") {
+      if (benchmarkEventSourceRef.current) {
+        benchmarkEventSourceRef.current.close();
+        benchmarkEventSourceRef.current = null;
+      }
     }
   };
 
   useEffect(() => {
     return () => {
-      closeActiveEventSource();
+      closeEventSource();
     };
   }, []);
 
   const attachJobStream = (jobId: string, kind: "build" | "benchmark") => {
-    closeActiveEventSource();
+    closeEventSource(kind);
+    const refSlot = kind === "build" ? buildEventSourceRef : benchmarkEventSourceRef;
     const es = new EventSource(`/api/build/stream/${jobId}`);
-    eventSourceRef.current = es;
+    refSlot.current = es;
     const closeCurrent = () => {
       es.close();
-      if (eventSourceRef.current === es) {
-        eventSourceRef.current = null;
+      if (refSlot.current === es) {
+        refSlot.current = null;
       }
     };
     es.onmessage = (msg) => {
-      const evt = JSON.parse(msg.data) as Record<string, unknown>;
+      let evt: Record<string, unknown>;
+      try {
+        evt = JSON.parse(msg.data) as Record<string, unknown>;
+      } catch {
+        return;
+      }
       if (evt.event === "log") {
         pushLog(evt.level as "INFO" | "WARN" | "ERROR", String(evt.message), String(evt.ts || ""));
       } else if (evt.event === "layer") {
@@ -302,11 +342,10 @@ export const App: React.FC = () => {
     };
   };
 
-  const handleShutdown = async () => {
+  const executeShutdown = async () => {
     if (shuttingDown) return;
-    if (!window.confirm("确定要关闭 SolidifyX 本地工作台服务进程吗？")) return;
     setShuttingDown(true);
-    closeActiveEventSource();
+    closeEventSource();
     try {
       await shutdownServer();
       pushLog("INFO", "已请求退出 SolidifyX 本地工作台服务，可安全关闭此浏览器标签页。");
@@ -318,10 +357,9 @@ export const App: React.FC = () => {
   };
 
   const handleStartBuild = async (overrideCsv?: string) => {
-    closeActiveEventSource();
+    closeEventSource("build");
     setBuilding(true);
     setBuildProgress(null);
-    setDrawerOpen(true);
     try {
       const { job_id } = await startBuildJob({
         csv_path: overrideCsv || csvPath,
@@ -341,6 +379,14 @@ export const App: React.FC = () => {
   const partIds = project ? Object.keys(project.manifest.parts).map(Number).sort((a, b) => a - b) : [];
   const audit = project?.audit_report;
   const shownLogs = logs.filter((l) => logFilter === "ALL" || l.level === logFilter);
+  const selectedVecKeys = useMemo(() => selectedVectors.map(vectorKeyOf), [selectedVectors]);
+  const activeGasAngle = useMemo(() => {
+    const lpPart = layoutPreview?.parts[0];
+    if (lpPart && typeof lpPart.gas_flow_angle_deg === "number") return lpPart.gas_flow_angle_deg;
+    const firstPart = project ? Object.values(project.manifest.parts)[0] : undefined;
+    return firstPart?.gas_flow_angle_deg ?? 0;
+  }, [layoutPreview, project]);
+  const lastLog = logs[logs.length - 1];
 
   return (
     <div className="app-shell">
@@ -401,7 +447,7 @@ export const App: React.FC = () => {
           <button
             className="btn"
             disabled={shuttingDown}
-            onClick={() => void handleShutdown()}
+            onClick={() => setConfirmExitOpen(true)}
           >
             {shuttingDown ? "正在退出..." : "退出工作台"}
           </button>
@@ -712,7 +758,7 @@ export const App: React.FC = () => {
                     setPlaying((p) => !p);
                   }}
                 >
-                  {playing ? "暂停" : "▶ 播放"}
+                  {playing ? <><IconPause size={11} /> 暂停</> : <><IconPlay size={11} /> 播放</>}
                 </button>
               </div>
               <input
@@ -796,10 +842,12 @@ export const App: React.FC = () => {
           playbackRatio={playbackRatio}
           basePlateX={layoutPreview?.base_plate_x_mm || project?.manifest.base_plate_x_mm || 100}
           basePlateY={layoutPreview?.base_plate_y_mm || project?.manifest.base_plate_y_mm || 100}
+          gasFlowAngleDeg={activeGasAngle}
+          allowLayoutDrag={configOpen}
           layerData={layerData}
           layoutPreview={layoutPreview}
           displayMode={displayMode}
-          selectedVecKeys={selectedVectors.map(vectorKeyOf)}
+          selectedVecKeys={selectedVecKeys}
           roiToolActive={roiToolActive}
           activeRoi={roiBox}
           selectedLayoutPartId={selectedLayoutPartId}
@@ -882,16 +930,25 @@ export const App: React.FC = () => {
       </div>
 
       <section className="drawer">
+        {building && buildProgress && (
+          <div
+            className="drawer-progress-line"
+            style={{ width: `${Math.min(100, Math.round((buildProgress.done / Math.max(1, buildProgress.total)) * 100))}%` }}
+          />
+        )}
         <div className="drawer-header" onClick={() => setDrawerOpen((v) => !v)}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <strong>实时编译与协议审计日志</strong>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1 }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600, fontSize: 12, whiteSpace: "nowrap" }}>
+              {drawerOpen ? <IconChevronDown size={13} /> : <IconChevronUp size={13} />}
+              编译与审计日志
+            </span>
             {buildProgress && (
               <span className="badge">
-                进度 {buildProgress.done} / {buildProgress.total} 层
+                {buildProgress.done}/{buildProgress.total} 层
               </span>
             )}
-            <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
-              点击左/右方向键快速切层 · 点击轨迹查看 8 列协议与线能量密度
+            <span className="drawer-last-msg">
+              {lastLog ? `[${lastLog.ts}] [${lastLog.level}] ${lastLog.message}` : "就绪 · 键盘 ←/→ 切层 · 点击轨迹查看 8 列协议"}
             </span>
           </div>
           <div className="toolbar-group" onClick={(e) => e.stopPropagation()}>
@@ -899,7 +956,7 @@ export const App: React.FC = () => {
               <button
                 key={lvl}
                 className={`btn ${logFilter === lvl ? "primary" : ""}`}
-                style={{ padding: "2px 7px", fontSize: 11 }}
+                style={{ padding: "1px 7px", fontSize: 11 }}
                 onClick={() => setLogFilter(lvl)}
               >
                 {lvl}
@@ -907,14 +964,14 @@ export const App: React.FC = () => {
             ))}
             <button
               className="btn"
-              style={{ padding: "2px 7px", fontSize: 11 }}
+              style={{ padding: "1px 7px", fontSize: 11 }}
               onClick={() => setLogs([])}
             >
               清空
             </button>
             <button
               className="btn"
-              style={{ padding: "2px 7px", fontSize: 11 }}
+              style={{ padding: "1px 7px", fontSize: 11 }}
               onClick={() => setDrawerOpen((v) => !v)}
             >
               {drawerOpen ? "收起" : "展开"}
@@ -931,6 +988,19 @@ export const App: React.FC = () => {
           </div>
         )}
       </section>
+
+      <ConfirmModal
+        open={confirmExitOpen}
+        title="退出 SolidifyX 工作台"
+        message="确定要关闭 SolidifyX 本地工作台服务进程吗？未保存的草稿不会自动写入磁盘。"
+        confirmLabel="退出服务"
+        danger
+        onCancel={() => setConfirmExitOpen(false)}
+        onConfirm={() => {
+          setConfirmExitOpen(false);
+          void executeShutdown();
+        }}
+      />
 
       {pickerMode && (
         <FsPickerModal

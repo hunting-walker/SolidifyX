@@ -88,6 +88,7 @@ export function fetchLayerData(params: {
   includeDisabled?: boolean;
   lowerContourOnly?: boolean;
   activeLayer?: number;
+  signal?: AbortSignal;
 }): Promise<LayerQueryResponse> {
   const qs = new URLSearchParams({ project_dir: params.projectDir });
   if (params.partId === "all") {
@@ -111,12 +112,12 @@ export function fetchLayerData(params: {
   if (params.activeLayer !== undefined) {
     qs.set("active_layer", String(params.activeLayer));
   }
-  return reqJson<LayerQueryResponse>(`/api/project/layer?${qs.toString()}`);
+  return reqJson<LayerQueryResponse>(`/api/project/layer?${qs.toString()}`, { signal: params.signal });
 }
 
 // Stage 2 APIs
-export function inspectCliFile(cliPath: string): Promise<CliInspectResponse> {
-  return postJson<CliInspectResponse>("/api/cli/inspect", { cli_path: cliPath });
+export function inspectCliFile(cliPath: string, csvPath = ""): Promise<CliInspectResponse> {
+  return postJson<CliInspectResponse>("/api/cli/inspect", { cli_path: cliPath, csv_path: csvPath });
 }
 
 export function inspectCliBatch(params: {
@@ -127,6 +128,34 @@ export function inspectCliBatch(params: {
     cli_paths: params.cliPaths || [],
     directory: params.directory || null,
   });
+}
+
+export function previewInitFromCli(payload: {
+  parts_specs: {
+    cli_file_path: string;
+    support_cli_file_path?: string;
+    support_entity_ids?: number[];
+  }[];
+  layout_mode: "keep_magics" | "auto_grid" | "doe_grid";
+  doe_params?: {
+    rows: number;
+    cols: number;
+    gap_x_mm: number;
+    gap_y_mm: number;
+    delta_power_row_w: number;
+    delta_speed_col?: number;
+  };
+  preset_key: string;
+  plate_xy_mm: [number, number];
+  layer_thickness_um?: number;
+  quick_overrides?: Record<string, unknown>;
+  gap_x_mm?: number;
+  gap_y_mm?: number;
+}): Promise<{ global_config: GlobalConfigForm; parts: PartConfigForm[]; layout_preview: LayoutPreviewResponse }> {
+  return postJson<{ global_config: GlobalConfigForm; parts: PartConfigForm[]; layout_preview: LayoutPreviewResponse }>(
+    "/api/project/preview-init",
+    payload
+  );
 }
 
 export function initProjectFromCli(payload: {
@@ -144,7 +173,7 @@ export function initProjectFromCli(payload: {
     gap_x_mm: number;
     gap_y_mm: number;
     delta_power_row_w: number;
-    delta_speed_col: number;
+    delta_speed_col?: number;
   };
   preset_key: string;
   plate_xy_mm: [number, number];
@@ -188,11 +217,13 @@ export function previewConfigLayout(params: {
   csvPath?: string;
   globalConfig: GlobalConfigForm;
   parts: PartConfigForm[];
+  skipLayout?: boolean;
 }): Promise<PreviewConfigLayoutResponse> {
   return postJson<PreviewConfigLayoutResponse>("/api/config/preview-layout", {
     csv_path: params.csvPath || "",
     global_config: params.globalConfig,
     parts: params.parts,
+    skip_layout: Boolean(params.skipLayout),
   });
 }
 
@@ -213,8 +244,9 @@ export function generateDoeGrid(params: {
   gap_x_mm: number;
   gap_y_mm: number;
   delta_power_row_w: number;
-  delta_speed_col: number;
+  delta_speed_col?: number;
   start_part_id: number;
+  csv_path?: string;
 }): Promise<{ parts: PartConfigForm[] }> {
   return postJson<{ parts: PartConfigForm[] }>("/api/config/doe-grid", params);
 }

@@ -206,6 +206,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     const [doeGapY, setDoeGapY] = useState(5);
     const [doeDeltaPower, setDoeDeltaPower] = useState(15);
     const [doeDeltaSpeed, setDoeDeltaSpeed] = useState(100);
+    const [doeDeltaDwell, setDoeDeltaDwell] = useState(0.0005);
     const [layerThicknessDraft, setLayerThicknessDraft] = useState("30");
     const [waitAfterDraft, setWaitAfterDraft] = useState("0");
     const [waitBeforeDraft, setWaitBeforeDraft] = useState("0");
@@ -537,6 +538,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       const { nextParts } = flushDraftsToConfig();
       const targetPart = nextParts[activeIdx] || currentPart;
       try {
+        const isLineStrategy = [1, 4, 5].includes(targetPart.melt_strategy);
         const startId = replaceAll ? 1 : nextParts.length + 1;
         const res = await generateDoeGrid({
           part: targetPart,
@@ -545,8 +547,9 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
           gap_x_mm: doeGapX,
           gap_y_mm: doeGapY,
           delta_power_row_w: doeDeltaPower,
-          delta_speed_col: doeDeltaSpeed,
+          delta_speed_col: isLineStrategy ? doeDeltaSpeed : doeDeltaDwell,
           start_part_id: startId,
+          csv_path: csvPath,
         });
         if (replaceAll) {
           setParts(res.parts);
@@ -822,7 +825,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                   type="button"
                   onClick={() =>
                     setPickerTarget({
-                      mode: pTgt === "rules_cur" ? "csv" : "cli",
+                      mode: pTgt === "rules_cur" ? "json" : "cli",
                       target: pTgt,
                     })
                   }
@@ -1340,8 +1343,12 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                     <DraftNumberInput value={doeDeltaPower} fallback={0} onCommit={setDoeDeltaPower} />
                   </div>
                   <div className="field-row">
-                    <label>ΔSpeed 或 Dwell</label>
-                    <DraftNumberInput value={doeDeltaSpeed} fallback={0} onCommit={setDoeDeltaSpeed} />
+                    <label>{[1, 4, 5].includes(currentPart.melt_strategy) ? "ΔSpeed (mm/s)" : "ΔDwell (s)"}</label>
+                    {[1, 4, 5].includes(currentPart.melt_strategy) ? (
+                      <DraftNumberInput value={doeDeltaSpeed} fallback={100} onCommit={setDoeDeltaSpeed} />
+                    ) : (
+                      <DraftNumberInput value={doeDeltaDwell} fallback={0.0005} onCommit={setDoeDeltaDwell} />
+                    )}
                   </div>
                 </div>
                 <div className="grid-2">

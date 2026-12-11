@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { ColorMode, LayoutPartPreview, ZoneKey } from "../types";
 
 export const ZONE_PALETTE: Record<ZoneKey, [number, number, number]> = {
-  contour: [0.22, 0.74, 0.97],
+  contour: [0.13, 0.83, 0.93],
   core: [0.23, 0.51, 0.96],
   downskin: [0.96, 0.62, 0.04],
   upskin: [0.06, 0.73, 0.51],
@@ -10,22 +10,50 @@ export const ZONE_PALETTE: Record<ZoneKey, [number, number, number]> = {
   support: [0.66, 0.33, 0.97],
 };
 
-export function jetColor(t: number): [number, number, number] {
+const INFERNO_STOPS: readonly [number, number, number][] = [
+  [0.001, 0.000, 0.014],
+  [0.122, 0.047, 0.282],
+  [0.333, 0.059, 0.427],
+  [0.545, 0.161, 0.506],
+  [0.737, 0.216, 0.329],
+  [0.898, 0.369, 0.141],
+  [0.980, 0.576, 0.047],
+  [0.988, 0.808, 0.145],
+  [0.988, 0.998, 0.645],
+];
+
+const TURBO_STOPS: readonly [number, number, number][] = [
+  [0.190, 0.072, 0.232],
+  [0.276, 0.242, 0.624],
+  [0.231, 0.533, 0.933],
+  [0.125, 0.788, 0.745],
+  [0.353, 0.945, 0.451],
+  [0.749, 0.969, 0.204],
+  [0.984, 0.745, 0.141],
+  [0.914, 0.322, 0.063],
+  [0.479, 0.016, 0.012],
+];
+
+function sampleStops(stops: readonly [number, number, number][], t: number): [number, number, number] {
   const c = Math.max(0, Math.min(1, t));
-  if (c < 0.25) {
-    const k = c / 0.25;
-    return [0.11 * (1 - k) + 0.02 * k, 0.31 * (1 - k) + 0.71 * k, 0.85 * (1 - k) + 0.83 * k];
-  }
-  if (c < 0.5) {
-    const k = (c - 0.25) / 0.25;
-    return [0.02 * (1 - k) + 0.13 * k, 0.71 * (1 - k) + 0.77 * k, 0.83 * (1 - k) + 0.37 * k];
-  }
-  if (c < 0.75) {
-    const k = (c - 0.5) / 0.25;
-    return [0.13 * (1 - k) + 0.92 * k, 0.77 * (1 - k) + 0.70 * k, 0.37 * (1 - k) + 0.03 * k];
-  }
-  const k = (c - 0.75) / 0.25;
-  return [0.92 * (1 - k) + 0.94 * k, 0.70 * (1 - k) + 0.27 * k, 0.03 * (1 - k) + 0.27 * k];
+  const scaled = c * (stops.length - 1);
+  const idx = Math.min(stops.length - 2, Math.floor(scaled));
+  const k = scaled - idx;
+  const a = stops[idx];
+  const b = stops[idx + 1];
+  return [
+    a[0] + (b[0] - a[0]) * k,
+    a[1] + (b[1] - a[1]) * k,
+    a[2] + (b[2] - a[2]) * k,
+  ];
+}
+
+export function infernoColor(t: number): [number, number, number] {
+  return sampleStops(INFERNO_STOPS, t);
+}
+
+export function turboColor(t: number): [number, number, number] {
+  return sampleStops(TURBO_STOPS, t);
 }
 
 export function createSpotSpriteTexture(): THREE.CanvasTexture {
@@ -45,32 +73,87 @@ export function createSpotSpriteTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-export function buildBuildPlateGroup(bpX: number, bpY: number): THREE.Group {
+function makeTextPlane(
+  text: string,
+  widthMm: number,
+  heightMm: number,
+  color = "#9ca3af",
+  fontPx = 28
+): THREE.Mesh {
+  const cv = document.createElement("canvas");
+  cv.width = 256;
+  cv.height = 64;
+  const ctx = cv.getContext("2d")!;
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.font = `600 ${fontPx}px "Cascadia Code", Consolas, monospace`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = color;
+  ctx.fillText(text, cv.width / 2, cv.height / 2);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.minFilter = THREE.LinearFilter;
+  const geom = new THREE.PlaneGeometry(widthMm, heightMm);
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  return new THREE.Mesh(geom, mat);
+}
+
+export interface BuildPlateOptions {
+  gasFlowAngleDeg?: number;
+  showGasFlow?: boolean;
+  showChamberEnvelope?: boolean;
+  chamberHeightMm?: number;
+}
+
+export function buildBuildPlateGroup(
+  bpX: number,
+  bpY: number,
+  options?: BuildPlateOptions
+): THREE.Group {
   const grp = new THREE.Group();
   const hx = bpX / 2;
   const hy = bpY / 2;
+  const thickness = 1.8;
 
-  // 金属成形基板台面（沉降 -0.05 mm 避免 z=0 闪烁）
-  const plateGeom = new THREE.PlaneGeometry(bpX, bpY);
-  const plateMat = new THREE.MeshBasicMaterial({
-    color: 0x101724,
-    side: THREE.DoubleSide,
-  });
+  // 带物理厚度的石墨金属基板主体（顶面沉降 -0.05 mm 避免 z=0 深度冲突）
+  const plateGeom = new THREE.BoxGeometry(bpX, bpY, thickness);
+  const plateMat = new THREE.MeshBasicMaterial({ color: 0x16181d });
   const plateMesh = new THREE.Mesh(plateGeom, plateMat);
-  plateMesh.position.set(0, 0, -0.06);
+  plateMesh.position.set(0, 0, -0.05 - thickness / 2);
   grp.add(plateMesh);
 
-  // 基板轮廓线
-  const borderPts = [
+  // 顶面与底面金属倒角边框线
+  const topBorderPts = [
     new THREE.Vector3(-hx, -hy, -0.02),
     new THREE.Vector3(hx, -hy, -0.02),
     new THREE.Vector3(hx, hy, -0.02),
     new THREE.Vector3(-hx, hy, -0.02),
   ];
-  const borderGeom = new THREE.BufferGeometry().setFromPoints(borderPts);
-  grp.add(new THREE.LineLoop(borderGeom, new THREE.LineBasicMaterial({ color: 0x3b82f6 })));
+  grp.add(
+    new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(topBorderPts),
+      new THREE.LineBasicMaterial({ color: 0x525a66 })
+    )
+  );
+  const botZ = -0.05 - thickness;
+  const botBorderPts = [
+    new THREE.Vector3(-hx, -hy, botZ),
+    new THREE.Vector3(hx, -hy, botZ),
+    new THREE.Vector3(hx, hy, botZ),
+    new THREE.Vector3(-hx, hy, botZ),
+  ];
+  grp.add(
+    new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(botBorderPts),
+      new THREE.LineBasicMaterial({ color: 0x2a2e36 })
+    )
+  );
 
-  // 5mm 次刻度网格 + 20mm 主刻度网格（XY 平面）
+  // 5mm 次刻度网格 + 20mm 主刻度网格（中性低饱和石墨线）
   const minorVerts: number[] = [];
   const majorVerts: number[] = [];
   const step = 5;
@@ -85,15 +168,109 @@ export function buildBuildPlateGroup(bpX: number, bpY: number): THREE.Group {
   if (minorVerts.length) {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(minorVerts, 3));
-    grp.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x1b2638 })));
+    grp.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x20232a })));
   }
   if (majorVerts.length) {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(majorVerts, 3));
-    grp.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x2b3c57 })));
+    grp.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x313640 })));
   }
 
-  // 右手坐标系 XYZ 基准轴指示器（原点微抬 -0.01）
+  // 基板边缘刻度线与数字标尺（自适应步长）
+  const maxSpan = Math.max(bpX, bpY);
+  const labelStep = maxSpan > 240 ? 50 : maxSpan > 120 ? 25 : 20;
+  const tickLen = Math.max(1.5, maxSpan * 0.018);
+  const labelW = Math.max(10, maxSpan * 0.11);
+  const labelH = labelW * 0.25;
+  const tickVerts: number[] = [];
+
+  for (let x = -Math.floor(hx / labelStep) * labelStep; x <= hx + 1e-4; x += labelStep) {
+    tickVerts.push(x, -hy, -0.015, x, -hy - tickLen, -0.015);
+    const lbl = makeTextPlane(x === 0 ? "0" : `${x > 0 ? "+" : ""}${Math.round(x)}`, labelW, labelH, "#7b8494", 26);
+    lbl.position.set(x, -hy - tickLen - labelH * 0.65, -0.015);
+    grp.add(lbl);
+  }
+  for (let y = -Math.floor(hy / labelStep) * labelStep; y <= hy + 1e-4; y += labelStep) {
+    tickVerts.push(-hx, y, -0.015, -hx - tickLen, y, -0.015);
+    const lbl = makeTextPlane(y === 0 ? "0" : `${y > 0 ? "+" : ""}${Math.round(y)}`, labelW, labelH, "#7b8494", 26);
+    lbl.position.set(-hx - tickLen - labelW * 0.42, y, -0.015);
+    grp.add(lbl);
+  }
+  if (tickVerts.length) {
+    const tg = new THREE.BufferGeometry();
+    tg.setAttribute("position", new THREE.Float32BufferAttribute(tickVerts, 3));
+    grp.add(new THREE.LineSegments(tg, new THREE.LineBasicMaterial({ color: 0x6b7280 })));
+  }
+
+  // 保护气流向矢量箭头（体现 PBF-LB 逆风带序工艺方向）
+  if (options?.showGasFlow !== false) {
+    const angDeg = options?.gasFlowAngleDeg ?? 0;
+    const angRad = (angDeg * Math.PI) / 180;
+    const ux = Math.cos(angRad);
+    const uy = Math.sin(angRad);
+    const px = -uy;
+    const py = ux;
+    const arrowLen = Math.max(10, Math.min(24, maxSpan * 0.18));
+    const headLen = arrowLen * 0.24;
+    const offsetDist = Math.max(hx, hy) + Math.max(6, maxSpan * 0.08);
+    const gasVerts: number[] = [];
+
+    for (const lane of [-1, 0, 1]) {
+      const cx = -ux * offsetDist + px * lane * (arrowLen * 0.55);
+      const cy = -uy * offsetDist + py * lane * (arrowLen * 0.55);
+      const sx = cx - ux * (arrowLen * 0.45);
+      const sy = cy - uy * (arrowLen * 0.45);
+      const ex = cx + ux * (arrowLen * 0.55);
+      const ey = cy + uy * (arrowLen * 0.55);
+      gasVerts.push(sx, sy, 0.02, ex, ey, 0.02);
+      gasVerts.push(
+        ex, ey, 0.02,
+        ex - headLen * (ux * 0.85 - uy * 0.5), ey - headLen * (uy * 0.85 + ux * 0.5), 0.02,
+        ex, ey, 0.02,
+        ex - headLen * (ux * 0.85 + uy * 0.5), ey - headLen * (uy * 0.85 - ux * 0.5), 0.02
+      );
+    }
+    const gg = new THREE.BufferGeometry();
+    gg.setAttribute("position", new THREE.Float32BufferAttribute(gasVerts, 3));
+    grp.add(
+      new THREE.LineSegments(
+        gg,
+        new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.72 })
+      )
+    );
+    const gasLbl = makeTextPlane(`GAS ${Math.round(angDeg)}°`, labelW * 1.4, labelH * 1.1, "#38bdf8", 24);
+    gasLbl.position.set(
+      -ux * (offsetDist + arrowLen * 0.78),
+      -uy * (offsetDist + arrowLen * 0.78),
+      0.02
+    );
+    grp.add(gasLbl);
+  }
+
+  // 可切换 3D 成型缸包络线框
+  if (options?.showChamberEnvelope) {
+    const ch = Math.max(12, options.chamberHeightMm ?? Math.max(bpX, bpY) * 0.45);
+    const envVerts = new Float32Array([
+      -hx, -hy, 0, -hx, -hy, ch,
+      hx, -hy, 0, hx, -hy, ch,
+      hx, hy, 0, hx, hy, ch,
+      -hx, hy, 0, -hx, hy, ch,
+      -hx, -hy, ch, hx, -hy, ch,
+      hx, -hy, ch, hx, hy, ch,
+      hx, hy, ch, -hx, hy, ch,
+      -hx, hy, ch, -hx, -hy, ch,
+    ]);
+    const eg = new THREE.BufferGeometry();
+    eg.setAttribute("position", new THREE.BufferAttribute(envVerts, 3));
+    grp.add(
+      new THREE.LineSegments(
+        eg,
+        new THREE.LineBasicMaterial({ color: 0x4b5563, transparent: true, opacity: 0.4 })
+      )
+    );
+  }
+
+  // 右手坐标系 XYZ 基准轴指示器
   const axesVerts = new Float32Array([
     0, 0, 0, Math.min(12, hx * 0.35), 0, 0,
     0, 0, 0, 0, Math.min(12, hy * 0.35), 0,
@@ -117,10 +294,11 @@ export function disposeThreeGroup(group: THREE.Group): void {
     const m = obj as THREE.Mesh | THREE.Line | THREE.Points;
     if (m.geometry) m.geometry.dispose();
     if (m.material) {
-      if (Array.isArray(m.material)) {
-        m.material.forEach((mat) => mat.dispose());
-      } else {
-        m.material.dispose();
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of mats) {
+        const basic = mat as THREE.MeshBasicMaterial | THREE.PointsMaterial;
+        if (basic.map) basic.map.dispose();
+        mat.dispose();
       }
     }
   });
@@ -160,14 +338,14 @@ export function colorForVector(
   if (mode === "zone") return ZONE_PALETTE[zone] || ZONE_PALETTE.core;
   if (mode === "power") {
     const span = Math.max(pRange[1] - pRange[0], 1e-6);
-    return jetColor((power - pRange[0]) / span);
+    return infernoColor((power - pRange[0]) / span);
   }
   if (mode === "speed") {
     const rng = isSpot ? dRange : sRange;
     const span = Math.max(rng[1] - rng[0], 1e-9);
-    return jetColor((speedOrDwell - rng[0]) / span);
+    return turboColor((speedOrDwell - rng[0]) / span);
   }
-  return jetColor((order - 1) / Math.max(totalInSlice - 1, 1));
+  return turboColor((order - 1) / Math.max(totalInSlice - 1, 1));
 }
 
 export function pointInRing2D(px: number, py: number, ring: [number, number][]): boolean {

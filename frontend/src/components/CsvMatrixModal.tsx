@@ -1,10 +1,12 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import type {
   ConfigFieldSchema,
   ConfigGroupSchema,
   ConfigValidationError,
   PartConfigForm,
 } from "../types";
+import { DraftNumberInput } from "./DraftNumberInput";
+import { IconChevronDown, IconChevronRight } from "./Icons";
 
 interface CsvMatrixModalProps {
   groups: ConfigGroupSchema[];
@@ -33,12 +35,29 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
 }) => {
   const [search, setSearch] = useState("");
   const [onlyDiff, setOnlyDiff] = useState(false);
+  const [pinnedDiffFields, setPinnedDiffFields] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [rampPopup, setRampPopup] = useState<{
     field: ConfigFieldSchema;
     startVal: number;
     stepVal: number;
   } | null>(null);
+
+  useEffect(() => {
+    if (!onlyDiff || parts.length <= 1) {
+      setPinnedDiffFields(new Set());
+      return;
+    }
+    const diffSet = new Set<string>();
+    for (const f of partFields) {
+      if (f.field === "part_id") continue;
+      const firstVal = serializeCellValue((parts[0] as unknown as Record<string, unknown>)[f.field]);
+      if (parts.some((p) => serializeCellValue((p as unknown as Record<string, unknown>)[f.field]) !== firstVal)) {
+        diffSet.add(f.field);
+      }
+    }
+    setPinnedDiffFields(diffSet);
+  }, [onlyDiff]);
 
   const errSet = useMemo(() => {
     const s = new Set<string>();
@@ -73,14 +92,14 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
         const hasDiff = parts.some(
           (p) => serializeCellValue((p as unknown as Record<string, unknown>)[f.field]) !== firstVal
         );
-        if (!hasDiff) continue;
+        if (!hasDiff && !pinnedDiffFields.has(f.field)) continue;
       }
       const list = map.get(f.group) || [];
       list.push(f);
       map.set(f.group, list);
     }
     return map;
-  }, [groups, editableFields, search, onlyDiff, parts]);
+  }, [groups, editableFields, search, onlyDiff, pinnedDiffFields, parts]);
 
   const updateCell = (partIdx: number, fieldName: string, nextVal: unknown) => {
     const next = parts.map((p, idx) =>
@@ -178,17 +197,17 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
     }
 
     if (f.type === "float" || f.type === "int") {
+      const numVal = Number(raw);
       return (
-        <input
-          type="number"
-          style={errStyle}
-          step={f.type === "int" ? 1 : "any"}
-          value={Number.isFinite(Number(raw)) ? Number(raw) : 0}
-          onChange={(e) => {
-            const parsed = Number(e.target.value);
-            if (!Number.isFinite(parsed)) return;
-            updateCell(partIdx, f.field, f.type === "int" ? Math.round(parsed) : parsed);
-          }}
+        <DraftNumberInput
+          syncKey={`${p.part_id}-${f.field}`}
+          value={Number.isFinite(numVal) ? numVal : 0}
+          fallback={f.min ?? 0}
+          min={f.min ?? undefined}
+          max={f.max ?? undefined}
+          integer={f.type === "int"}
+          hasError={hasErr}
+          onCommit={(v) => updateCell(partIdx, f.field, v)}
         />
       );
     }
@@ -201,7 +220,9 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
           onCommit={(txt) => {
             const nums = txt
               .split(",")
-              .map((s) => Number(s.trim()))
+              .map((s) => s.trim())
+              .filter((s) => s !== "")
+              .map((s) => Number(s))
               .filter((n) => Number.isFinite(n));
             if (nums.length > 0) updateCell(partIdx, f.field, nums);
           }}
@@ -217,7 +238,9 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
           onCommit={(txt) => {
             const nums = txt
               .split(",")
-              .map((s) => Number(s.trim()))
+              .map((s) => s.trim())
+              .filter((s) => s !== "")
+              .map((s) => Number(s))
               .filter((n) => Number.isInteger(n));
             updateCell(partIdx, f.field, nums);
           }}
@@ -304,7 +327,10 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
                       onClick={() => setCollapsed((prev) => ({ ...prev, [g.key]: !prev[g.key] }))}
                     >
                       <td colSpan={parts.length + 2}>
-                        {isCol ? "▶" : "▼"} {g.label} ({rows.length} 项) — <span style={{ fontWeight: 400, color: "var(--text-muted)" }}>{g.description}</span>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          {isCol ? <IconChevronRight size={13} /> : <IconChevronDown size={13} />}
+                          {g.label} ({rows.length} 项) — <span style={{ fontWeight: 400, color: "var(--text-muted)" }}>{g.description}</span>
+                        </span>
                       </td>
                     </tr>
                     {!isCol &&
@@ -367,20 +393,18 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
               <div className="grid-2">
                 <div className="field-row">
                   <label>P1 起始值 {rampPopup.field.unit ? `(${rampPopup.field.unit})` : ""}</label>
-                  <input
-                    type="number"
-                    step="any"
+                  <DraftNumberInput
                     value={rampPopup.startVal}
-                    onChange={(e) => setRampPopup({ ...rampPopup, startVal: Number(e.target.value) || 0 })}
+                    fallback={0}
+                    onCommit={(v) => setRampPopup({ ...rampPopup, startVal: v })}
                   />
                 </div>
                 <div className="field-row">
                   <label>相邻零件步长 Δ</label>
-                  <input
-                    type="number"
-                    step="any"
+                  <DraftNumberInput
                     value={rampPopup.stepVal}
-                    onChange={(e) => setRampPopup({ ...rampPopup, stepVal: Number(e.target.value) || 0 })}
+                    fallback={0}
+                    onCommit={(v) => setRampPopup({ ...rampPopup, stepVal: v })}
                   />
                 </div>
               </div>

@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { fetchFsList } from "../api";
 import type { FsEntry, FsListResponse } from "../types";
+import { IconBox, IconClose, IconFile, IconFolder } from "./Icons";
 
-export type FsPickerMode = "csv" | "project" | "cli" | "csv_save" | "cli_multi" | "dir";
+export type FsPickerMode = "csv" | "project" | "cli" | "csv_save" | "cli_multi" | "dir" | "json";
 
 interface FsPickerModalProps {
   mode: FsPickerMode;
@@ -55,6 +56,8 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
       void browse(entry.path);
     } else if ((mode === "csv" || mode === "csv_save") && entry.ext === ".csv") {
       onSelect(entry.path);
+    } else if (mode === "json" && entry.ext === ".json") {
+      onSelect(entry.path);
     } else if (mode === "cli" && entry.ext === ".cli") {
       onSelect(entry.path);
     } else if (mode === "cli_multi" && entry.ext === ".cli") {
@@ -88,13 +91,15 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
       ? "选择 SolidifyX 配置 CSV 文件"
       : mode === "csv_save"
         ? "选择配置 CSV 保存位置"
-        : mode === "cli"
-          ? "选择 Magics 切片 .cli 文件"
-          : mode === "cli_multi"
-            ? "多选 Magics 切片 .cli 文件"
-            : mode === "dir"
-              ? "选择目标目录"
-              : "选择已编译 SolidifyX 工程目录";
+        : mode === "json"
+          ? "选择跨层覆盖规则 .json 文件"
+          : mode === "cli"
+            ? "选择 Magics 切片 .cli 文件"
+            : mode === "cli_multi"
+              ? "多选 Magics 切片 .cli 文件"
+              : mode === "dir"
+                ? "选择目标目录"
+                : "选择已编译 SolidifyX 工程目录";
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -109,8 +114,8 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
           }}
         >
           <strong>{title || defaultTitle}</strong>
-          <button className="btn" onClick={onClose}>
-            关闭
+          <button className="btn icon-btn" onClick={onClose} aria-label="关闭">
+            <IconClose size={14} />
           </button>
         </div>
 
@@ -164,11 +169,17 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
         </div>
 
         <div className="modal-body">
+          {data?.truncated && (
+            <div className="alert-banner warn" style={{ marginBottom: 8 }}>
+              当前目录共 {data.total_entries ?? data.entries.length} 项，仅显示前 300 项；如需打开其它项，请在上方输入子目录或文件路径跳转。
+            </div>
+          )}
           {data?.entries.map((item) => {
             const isCli = item.kind === "file" && item.ext === ".cli";
             const clickable =
               item.kind === "dir" ||
               ((mode === "csv" || mode === "csv_save") && item.ext === ".csv") ||
+              (mode === "json" && item.ext === ".json") ||
               ((mode === "cli" || mode === "cli_multi") && isCli);
             const checked = mode === "cli_multi" && isCli && selectedMulti.includes(item.path);
             return (
@@ -176,9 +187,9 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
                 key={item.path}
                 className="fs-entry"
                 style={{
-                  opacity: clickable ? 1 : 0.45,
+                  opacity: clickable ? 1 : 0.42,
                   borderColor: checked ? "var(--accent)" : undefined,
-                  background: checked ? "rgba(56, 189, 248, 0.10)" : undefined,
+                  background: checked ? "rgba(245, 158, 11, 0.12)" : undefined,
                 }}
                 onClick={() => clickable && handleEntryClick(item)}
               >
@@ -186,7 +197,11 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
                   {mode === "cli_multi" && isCli && (
                     <input type="checkbox" readOnly checked={checked} />
                   )}
-                  {item.kind === "dir" ? (item.is_project ? "📦 " : "📁 ") : "📄 "}
+                  {item.kind === "dir" ? (
+                    item.is_project ? <IconBox size={15} /> : <IconFolder size={15} />
+                  ) : (
+                    <IconFile size={15} />
+                  )}
                   {item.name}
                 </span>
                 <span style={{ fontSize: 11, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>

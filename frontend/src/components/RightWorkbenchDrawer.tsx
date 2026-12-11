@@ -18,8 +18,25 @@ import type {
   ZoneKey,
 } from "../types";
 import { ZONE_META } from "../types";
+import { ConfirmModal } from "./ConfirmModal";
+import { DraftNumberInput } from "./DraftNumberInput";
+import { IconClose } from "./Icons";
 
 export type RightDrawerTab = "edit" | "rules" | "eval";
+
+function parseOptionalFinite(
+  raw: string,
+  label: string,
+  opts?: { min?: number; positive?: boolean }
+): { ok: true; value: number | null } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (trimmed === "") return { ok: true, value: null };
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) return { ok: false, error: `${label} 必须是合法数字` };
+  if (opts?.positive && n <= 0) return { ok: false, error: `${label} 必须大于 0` };
+  if (opts?.min !== undefined && n < opts.min) return { ok: false, error: `${label} 不能小于 ${opts.min}` };
+  return { ok: true, value: n };
+}
 
 interface RightWorkbenchDrawerProps {
   project: ProjectOpenResponse | null;
@@ -114,10 +131,12 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
   // 五维评估与消融对比状态
   const [metrics, setMetrics] = useState<SchemeMetrics | null>(null);
   const [benchSource, setBenchSource] = useState<"archetypes" | "csv">("archetypes");
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 
   useEffect(() => {
     setRulePartId(defaultPartId);
     setLayerEnd(totalLayers);
+    setMetrics(null);
   }, [project?.project_dir, totalLayers]);
 
   useEffect(() => {
@@ -199,8 +218,56 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
     else if (mode === "short") onQuickSelectVectors(samePart.filter((it) => !it.is_spot && it.length_mm <= shortThreshMm));
   };
 
+  const handlePowerModeChange = (nextMode: EditMode) => {
+    setPowerMode(nextMode);
+    if (nextMode === "scale") setPowerVal(1.0);
+    else if (nextMode === "set") setPowerVal(110);
+    else if (nextMode === "ramp") {
+      setPowerVal(100);
+      setPowerEndVal(140);
+    }
+  };
+
+  const handleSpeedModeChange = (nextMode: EditMode) => {
+    setSpeedMode(nextMode);
+    const allSpots = selectedVectors.length > 0 && selectedVectors.every((v) => v.is_spot);
+    if (nextMode === "scale") setSpeedVal(1.0);
+    else if (nextMode === "set") setSpeedVal(allSpots ? 0.002 : 600);
+    else if (nextMode === "ramp") {
+      setSpeedVal(allSpots ? 0.001 : 500);
+      setSpeedEndVal(allSpots ? 0.003 : 800);
+    }
+  };
+
   const handleSaveLayerEdit = async () => {
     if (!project || selectedVectors.length === 0) return;
+    if (powerMode !== "keep" && (!Number.isFinite(powerVal) || powerVal < 0)) {
+      onLog("ERROR", "批量改参被拦截：功率目标值/倍率必须为非负有限数值");
+      return;
+    }
+    if (powerMode === "ramp" && (!Number.isFinite(powerEndVal) || powerEndVal < 0)) {
+      onLog("ERROR", "批量改参被拦截：终止功率必须为非负有限数值");
+      return;
+    }
+    if (speedMode !== "keep" && (!Number.isFinite(speedVal) || speedVal <= 0)) {
+      onLog("ERROR", "批量改参被拦截：速度/驻留目标值或倍率必须大于 0");
+      return;
+    }
+    if (speedMode === "ramp" && (!Number.isFinite(speedEndVal) || speedEndVal <= 0)) {
+      onLog("ERROR", "批量改参被拦截：终止速度/驻留必须大于 0");
+      return;
+    }
+    const bw = parseOptionalFinite(beforeWaitStr, "出光前等待", { min: 0 });
+    if (!bw.ok) {
+      onLog("ERROR", `批量改参被拦截：${bw.error}`);
+      return;
+    }
+    const aw = parseOptionalFinite(afterWaitStr, "出光后等待", { min: 0 });
+    if (!aw.ok) {
+      onLog("ERROR", `批量改参被拦截：${aw.error}`);
+      return;
+    }
+
     setBusy(true);
     try {
       const res = await editLayerVectors({
@@ -214,8 +281,8 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
         speed_mode: speedMode,
         speed_val: speedVal,
         speed_end_val: speedEndVal,
-        before_wait_s: beforeWaitStr.trim() === "" ? null : Number(beforeWaitStr),
-        after_wait_s: afterWaitStr.trim() === "" ? null : Number(afterWaitStr),
+        before_wait_s: bw.value,
+        after_wait_s: aw.value,
         reverse_dir: reverseDir,
         enabled: enabledOpt === "keep" ? null : enabledOpt === "enable",
       });
@@ -232,13 +299,25 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
 
   const handleApplyCrossLayerRule = async () => {
     if (!project) return;
+    const pw = parseOptionalFinite(rulePowerStr, "目标功率", { min: 0 });
+    const pws = parseOptionalFinite(rulePowerScaleStr, "功率倍率", { positive: true });
+    const sp = parseOptionalFinite(ruleSpeedStr, "目标速度/驻留", { positive: true });
+    const sps = parseOptionalFinite(ruleSpeedScaleStr, "速度倍率", { positive: true });
+    const rbw = parseOptionalFinite(ruleBeforeWaitStr, "出光前等待", { min: 0 });
+    const raw = parseOptionalFinite(ruleAfterWaitStr, "出光后等待", { min: 0 });
+    for (const check of [pw, pws, sp, sps, rbw, raw]) {
+      if (!check.ok) {
+        onLog("ERROR", `跨层规则参数非法：${check.error}`);
+        return;
+      }
+    }
     const payloadCommon = {
-      power_w: rulePowerStr.trim() === "" ? null : Number(rulePowerStr),
-      power_scale: rulePowerScaleStr.trim() === "" ? null : Number(rulePowerScaleStr),
-      speed_or_dwell: ruleSpeedStr.trim() === "" ? null : Number(ruleSpeedStr),
-      speed_scale: ruleSpeedScaleStr.trim() === "" ? null : Number(ruleSpeedScaleStr),
-      before_wait_s: ruleBeforeWaitStr.trim() === "" ? null : Number(ruleBeforeWaitStr),
-      after_wait_s: ruleAfterWaitStr.trim() === "" ? null : Number(ruleAfterWaitStr),
+      power_w: pw.ok ? pw.value : null,
+      power_scale: pws.ok ? pws.value : null,
+      speed_or_dwell: sp.ok ? sp.value : null,
+      speed_scale: sps.ok ? sps.value : null,
+      before_wait_s: rbw.ok ? rbw.value : null,
+      after_wait_s: raw.ok ? raw.value : null,
       reverse_dir: ruleReverseDir,
       enabled: ruleEnabledOpt === "keep" ? null : ruleEnabledOpt === "enable",
       layer_parity: parity,
@@ -372,8 +451,8 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
             五维评估
           </button>
         </div>
-        <button className="btn" style={{ padding: "3px 8px", fontSize: 11 }} onClick={onClose}>
-          ×
+        <button className="btn icon-btn" onClick={onClose} aria-label="关闭抽屉">
+          <IconClose size={14} />
         </button>
       </div>
 
@@ -400,11 +479,11 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
                 </button>
               </div>
               <div className="input-group">
-                <input
-                  type="number"
-                  step={0.05}
+                <DraftNumberInput
                   value={shortThreshMm}
-                  onChange={(e) => setShortThreshMm(Number(e.target.value) || 0.4)}
+                  fallback={0.4}
+                  min={0.01}
+                  onCommit={setShortThreshMm}
                 />
                 <button className="btn" style={{ whiteSpace: "nowrap" }} onClick={() => selectByFilter("short")}>
                   选短线 ≤ mm
@@ -425,7 +504,7 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
               <div className="grid-2">
                 <div className="field-row">
                   <label>功率模式</label>
-                  <select value={powerMode} onChange={(e) => setPowerMode(e.target.value as EditMode)}>
+                  <select value={powerMode} onChange={(e) => handlePowerModeChange(e.target.value as EditMode)}>
                     <option value="keep">keep (保持)</option>
                     <option value="set">set (设值 W)</option>
                     <option value="scale">scale (倍率 ×)</option>
@@ -435,13 +514,25 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
                 {powerMode !== "keep" && (
                   <div className="field-row">
                     <label>{powerMode === "scale" ? "功率倍率 ×" : powerMode === "ramp" ? "起始功率 (W)" : "目标功率 (W)"}</label>
-                    <input type="number" step={powerMode === "scale" ? 0.05 : 5} value={powerVal} onChange={(e) => setPowerVal(Number(e.target.value))} />
+                    <DraftNumberInput
+                      syncKey={`p-${powerMode}`}
+                      value={powerVal}
+                      fallback={powerMode === "scale" ? 1 : 110}
+                      min={0}
+                      onCommit={setPowerVal}
+                    />
                   </div>
                 )}
                 {powerMode === "ramp" && (
                   <div className="field-row">
                     <label>终止功率 (W)</label>
-                    <input type="number" step={5} value={powerEndVal} onChange={(e) => setPowerEndVal(Number(e.target.value))} />
+                    <DraftNumberInput
+                      syncKey={`pe-${powerMode}`}
+                      value={powerEndVal}
+                      fallback={140}
+                      min={0}
+                      onCommit={setPowerEndVal}
+                    />
                   </div>
                 )}
               </div>
@@ -449,7 +540,7 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
               <div className="grid-2">
                 <div className="field-row">
                   <label>速度 / 驻留模式</label>
-                  <select value={speedMode} onChange={(e) => setSpeedMode(e.target.value as EditMode)}>
+                  <select value={speedMode} onChange={(e) => handleSpeedModeChange(e.target.value as EditMode)}>
                     <option value="keep">keep (保持)</option>
                     <option value="set">set (设值)</option>
                     <option value="scale">scale (倍率 ×)</option>
@@ -459,13 +550,25 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
                 {speedMode !== "keep" && (
                   <div className="field-row">
                     <label>{speedMode === "scale" ? "速度/驻留倍率 ×" : speedMode === "ramp" ? "起始值 (mm/s 或 s)" : "目标值 (mm/s 或 s)"}</label>
-                    <input type="number" step={0.001} value={speedVal} onChange={(e) => setSpeedVal(Number(e.target.value))} />
+                    <DraftNumberInput
+                      syncKey={`s-${speedMode}`}
+                      value={speedVal}
+                      fallback={speedMode === "scale" ? 1 : 600}
+                      min={1e-6}
+                      onCommit={setSpeedVal}
+                    />
                   </div>
                 )}
                 {speedMode === "ramp" && (
                   <div className="field-row">
                     <label>终止值 (mm/s 或 s)</label>
-                    <input type="number" step={0.001} value={speedEndVal} onChange={(e) => setSpeedEndVal(Number(e.target.value))} />
+                    <DraftNumberInput
+                      syncKey={`se-${speedMode}`}
+                      value={speedEndVal}
+                      fallback={800}
+                      min={1e-6}
+                      onCommit={setSpeedEndVal}
+                    />
                   </div>
                 )}
               </div>
@@ -529,15 +632,15 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
               <div className="grid-3">
                 <div className="field-row">
                   <label>零件 Part</label>
-                  <input type="number" min={1} value={rulePartId} onChange={(e) => setRulePartId(Number(e.target.value) || 1)} />
+                  <DraftNumberInput value={rulePartId} fallback={1} min={1} integer onCommit={setRulePartId} />
                 </div>
                 <div className="field-row">
                   <label>起始层</label>
-                  <input type="number" min={1} max={totalLayers} value={layerStart} onChange={(e) => setLayerStart(Number(e.target.value) || 1)} />
+                  <DraftNumberInput value={layerStart} fallback={1} min={1} max={totalLayers} integer onCommit={setLayerStart} />
                 </div>
                 <div className="field-row">
                   <label>终止层</label>
-                  <input type="number" min={1} max={totalLayers} value={layerEnd} onChange={(e) => setLayerEnd(Number(e.target.value) || totalLayers)} />
+                  <DraftNumberInput value={layerEnd} fallback={totalLayers} min={1} max={totalLayers} integer onCommit={setLayerEnd} />
                 </div>
               </div>
 
@@ -546,19 +649,19 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
                   <div className="grid-2">
                     <div className="field-row">
                       <label>局部 Xmin (mm)</label>
-                      <input type="number" step={0.5} value={activeBox.xmin_mm} onChange={(e) => onRoiBoxChange({ ...activeBox, xmin_mm: Number(e.target.value) || 0 })} />
+                      <DraftNumberInput value={activeBox.xmin_mm} fallback={-2} onCommit={(v) => onRoiBoxChange({ ...activeBox, xmin_mm: v })} />
                     </div>
                     <div className="field-row">
                       <label>局部 Xmax (mm)</label>
-                      <input type="number" step={0.5} value={activeBox.xmax_mm} onChange={(e) => onRoiBoxChange({ ...activeBox, xmax_mm: Number(e.target.value) || 0 })} />
+                      <DraftNumberInput value={activeBox.xmax_mm} fallback={2} onCommit={(v) => onRoiBoxChange({ ...activeBox, xmax_mm: v })} />
                     </div>
                     <div className="field-row">
                       <label>局部 Ymin (mm)</label>
-                      <input type="number" step={0.5} value={activeBox.ymin_mm} onChange={(e) => onRoiBoxChange({ ...activeBox, ymin_mm: Number(e.target.value) || 0 })} />
+                      <DraftNumberInput value={activeBox.ymin_mm} fallback={-2} onCommit={(v) => onRoiBoxChange({ ...activeBox, ymin_mm: v })} />
                     </div>
                     <div className="field-row">
                       <label>局部 Ymax (mm)</label>
-                      <input type="number" step={0.5} value={activeBox.ymax_mm} onChange={(e) => onRoiBoxChange({ ...activeBox, ymax_mm: Number(e.target.value) || 0 })} />
+                      <DraftNumberInput value={activeBox.ymax_mm} fallback={2} onCommit={(v) => onRoiBoxChange({ ...activeBox, ymax_mm: v })} />
                     </div>
                   </div>
                   <div className="grid-3">
@@ -681,8 +784,14 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
               <div className="card">
                 <div className="card-title">
                   <span>override_rules.json ({rulesHistory.ruleset.roi_rules.length + rulesHistory.ruleset.template_rules.length} 条)</span>
-                  <button className="btn" disabled={busy} style={{ padding: "2px 6px", fontSize: 11 }} onClick={() => void handleClearRules()}>
-                    清空记录
+                  <button
+                    className="btn"
+                    disabled={busy}
+                    style={{ padding: "2px 6px", fontSize: 11 }}
+                    title="仅清空 override_rules.json 规则记录，不会回滚磁盘上已改写的层文件"
+                    onClick={() => setConfirmClearOpen(true)}
+                  >
+                    清空规则记录
                   </button>
                 </div>
                 {rulesHistory.ruleset.roi_rules.map((r, i) => (
@@ -725,6 +834,12 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
                   <div className="metric-box">
                     <div className="hud-k">4. 协议审计 / 核心压缩</div>
                     <div className="metric-val">{metrics.audit_passed ? "PASS" : "FAIL"} · {metrics.core_layer_compression_ratio.toFixed(2)}×</div>
+                  </div>
+                  <div className="metric-box" style={{ gridColumn: "1 / -1" }}>
+                    <div className="hud-k">5. 计算性能 / 峰值内存</div>
+                    <div className="metric-val">
+                      {metrics.wall_time_s.toFixed(2)} s ({metrics.layer_sec_avg.toFixed(3)} s/层) · {metrics.peak_memory_mb.toFixed(1)} MB
+                    </div>
                   </div>
                 </div>
               )}
@@ -776,6 +891,19 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
           </>
         )}
       </div>
+
+      <ConfirmModal
+        open={confirmClearOpen}
+        title="清空规则记录"
+        message="此操作仅清空工程根目录下的 override_rules.json 规则历史记录，不会回滚或撤销已经写回磁盘层文件 (.txt / _vectors.csv) 的参数修改。确定继续吗？"
+        confirmLabel="仅清空规则记录"
+        danger
+        onCancel={() => setConfirmClearOpen(false)}
+        onConfirm={() => {
+          setConfirmClearOpen(false);
+          void handleClearRules();
+        }}
+      />
     </aside>
   );
 };
