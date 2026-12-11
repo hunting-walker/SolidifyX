@@ -25,8 +25,69 @@ from .csv_presets import (
     write_template_csv,
 )
 from .models import (
-    GlobalConfig, LINE_MELT_STRATEGIES, PartConfig, SPOT_MELT_STRATEGIES, VALID_MELT_STRATEGIES,
+    GlobalConfig,
+    LINE_MELT_STRATEGIES,
+    PartConfig,
+    SPOT_MELT_STRATEGIES,
+    SUSPICIOUS_DWELL_MAX_S,
+    VALID_MELT_STRATEGIES,
 )
+
+
+_FINITE_PART_FLOAT_FIELDS: Tuple[Tuple[str, str], ...] = (
+    ("cx_mm", "Part_coordinate_x"),
+    ("cy_mm", "Part_coordinate_y"),
+    ("sample_size_x_mm", "Sample_size_x"),
+    ("sample_size_y_mm", "Sample_size_y"),
+    ("power_hatch_w", "Power_hatch"),
+    ("scan_speed_hatch_mm_s", "Scan_speed_hatch"),
+    ("line_offset_hatch_mm", "Line_offset_hatch"),
+    ("rotate_angle_deg", "Rotate_angle"),
+    ("interlayer_rotate_step_deg", "Interlayer_rotate_step"),
+    ("interlayer_offset_x_mm", "Interlayer_offset_x"),
+    ("interlayer_offset_y_mm", "Interlayer_offset_y"),
+    ("spot_offset_x_mm", "Spot_offset_x"),
+    ("spot_offset_y_mm", "Spot_offset_y"),
+    ("wait_before_melt_s", "Wait_time_before_melt"),
+    ("wait_after_melt_s", "Wait_time_after_melt"),
+    ("wait_after_round_s", "Wait_time_after_round"),
+    ("power_contour_w", "Power_contour"),
+    ("scan_speed_contour_mm_s", "Scan_speed_contour"),
+    ("contour_offset_mm", "Contour_offset"),
+    ("beam_compensation_mm", "Beam_compensation"),
+    ("contour_spacing_mm", "Contour_spacing"),
+    ("contour_hatch_overlap_mm", "Contour_hatch_overlap"),
+    ("power_support_w", "Power_support"),
+    ("scan_speed_support_mm_s", "Scan_speed_support"),
+    ("overhang_angle_threshold_deg", "Overhang_angle_threshold"),
+    ("min_skin_width_mm", "Min_skin_width"),
+    ("thinwall_threshold_mm", "Thinwall_threshold"),
+    ("zone_overlap_mm", "Zone_overlap"),
+    ("downskin_power_w", "Downskin_power"),
+    ("downskin_speed_mm_s", "Downskin_speed"),
+    ("downskin_dwell_s", "Downskin_dwell_time"),
+    ("upskin_power_w", "Upskin_power"),
+    ("upskin_speed_mm_s", "Upskin_speed"),
+    ("upskin_dwell_s", "Upskin_dwell_time"),
+    ("thinwall_power_w", "Thinwall_power"),
+    ("thinwall_speed_mm_s", "Thinwall_speed"),
+    ("thinwall_dwell_s", "Thinwall_dwell_time"),
+    ("island_size_mm", "Island_size"),
+    ("island_min_area_ratio", "Island_min_area_ratio"),
+    ("gas_flow_angle_deg", "Gas_flow_angle"),
+    ("jump_speed_estimate_mm_s", "Jump_speed_estimate"),
+    ("short_vec_min_len_mm", "Short_vec_min_len"),
+    ("min_spot_dwell_s", "Min_spot_dwell"),
+    ("short_vec_crit_len_mm", "Short_vec_crit_len"),
+    ("short_vec_min_power_ratio", "Short_vec_min_power_ratio"),
+    ("thermal_relax_time_s", "Thermal_relax_time"),
+    ("scan_offset_visualize_mm", "Scan_offset_visualize"),
+)
+
+
+def _require_finite(pid: int, csv_key: str, val: float) -> None:
+    if not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+        raise ValueError(f"[Part {pid}] {csv_key}={val} 必须为有限数值（不可为 NaN/Inf）。")
 
 
 def validate_global_config(global_cfg: GlobalConfig) -> None:
@@ -57,6 +118,14 @@ def validate_part_config(
     pid = part.part_id
     if pid < 1:
         raise ValueError(f"[Part {pid}] Parts_No 必须为 >= 1 的正整数。")
+    if not (1 <= int(part.laser_no) <= 4):
+        raise ValueError(f"[Part {pid}] Laser_No={part.laser_no} 无效，必须在 1~4 之间。")
+    for attr_name, csv_key in _FINITE_PART_FLOAT_FIELDS:
+        _require_finite(pid, csv_key, getattr(part, attr_name))
+    if not part.spot_dwell_time_s:
+        raise ValueError(f"[Part {pid}] Spot_dwell_time 不能为空。")
+    for d in part.spot_dwell_time_s:
+        _require_finite(pid, "Spot_dwell_time", d)
     if part.melt_strategy not in VALID_MELT_STRATEGIES:
         raise ValueError(f"[Part {pid}] Melt_strategy={part.melt_strategy} 无效，仅支持 1/2/3/4/5。")
 
@@ -75,10 +144,31 @@ def validate_part_config(
         raise ValueError(f"[Part {pid}] Short_vec_crit_len 必须 >= Short_vec_min_len。")
     if not (0.0 < part.short_vec_min_power_ratio <= 1.0):
         raise ValueError(f"[Part {pid}] Short_vec_min_power_ratio 必须在 (0, 1] 范围内。")
+    if part.thermal_relax_time_s < 0.0:
+        raise ValueError(f"[Part {pid}] Thermal_relax_time 不能为负。")
     if part.jump_speed_estimate_mm_s <= 0.0:
         raise ValueError(f"[Part {pid}] Jump_speed_estimate 必须 > 0。")
     if part.downskin_strategy not in (0, *VALID_MELT_STRATEGIES) or part.upskin_strategy not in (0, *VALID_MELT_STRATEGIES):
         raise ValueError(f"[Part {pid}] Downskin_strategy / Upskin_strategy 仅支持 0..5。")
+
+    if part.downskin_layers < 0 or part.upskin_layers < 0:
+        raise ValueError(f"[Part {pid}] Downskin_layers / Upskin_layers 不能为负。")
+    if not (0.0 <= part.overhang_angle_threshold_deg <= 89.9):
+        raise ValueError(f"[Part {pid}] Overhang_angle_threshold={part.overhang_angle_threshold_deg} 必须在 [0, 89.9] deg 范围内。")
+    if part.min_skin_width_mm < 0.0:
+        raise ValueError(f"[Part {pid}] Min_skin_width 不能为负。")
+    if part.thinwall_threshold_mm < 0.01:
+        raise ValueError(f"[Part {pid}] Thinwall_threshold={part.thinwall_threshold_mm} 必须 >= 0.01 mm。")
+    if part.zone_overlap_mm < 0.0:
+        raise ValueError(f"[Part {pid}] Zone_overlap 不能为负。")
+    if part.island_size_mm < 0.2:
+        raise ValueError(f"[Part {pid}] Island_size={part.island_size_mm} 必须 >= 0.2 mm。")
+    if not (0.0 <= part.island_min_area_ratio <= 1.0):
+        raise ValueError(f"[Part {pid}] Island_min_area_ratio={part.island_min_area_ratio} 必须在 [0, 1] 范围内。")
+    if part.scan_offset_visualize_mm < 0.0:
+        raise ValueError(f"[Part {pid}] Scan_offset_visualize 不能为负。")
+    if int(part.spot_per_frame_visualize) < 1:
+        raise ValueError(f"[Part {pid}] Spot_per_frame_visualize 必须 >= 1。")
 
     if part.core_combine_layers < 1:
         raise ValueError(f"[Part {pid}] Core_combine_layers 必须 >= 1。")
@@ -109,6 +199,8 @@ def validate_part_config(
             half_y = part.sample_size_y_mm / 2.0 + part.contour_offset_mm
             if half_x <= 0.0 or half_y <= 0.0:
                 raise ValueError(f"[Part {pid}] rect 轮廓内缩过大导致尺寸非正。")
+        if part.switch_support == 1 and (part.support_mesh_number_x < 1 or part.support_mesh_number_y < 1):
+            raise ValueError(f"[Part {pid}] 开启支撑时 Support_mesh_number_x/y 必须 >= 1。")
 
     eff_strategies = {part.melt_strategy}
     if part.geometry_source == "cli" and part.switch_adaptive_zoning == 1:
@@ -140,8 +232,12 @@ def validate_part_config(
 
     if part.switch_contour == 1 and part.scan_speed_contour_mm_s <= 0.0:
         raise ValueError(f"[Part {pid}] 开启轮廓时 Scan_speed_contour 必须 > 0。")
-    if part.switch_support == 1 and part.scan_speed_support_mm_s <= 0.0:
-        raise ValueError(f"[Part {pid}] 开启支撑时 Scan_speed_support 必须 > 0。")
+    has_support = (part.switch_support == 1) or (
+        part.geometry_source == "cli"
+        and (bool(part.support_cli_file_path.strip()) or len(part.support_entity_ids) > 0)
+    )
+    if has_support and part.scan_speed_support_mm_s <= 0.0:
+        raise ValueError(f"[Part {pid}] 存在支撑扫描时 Scan_speed_support 必须 > 0。")
 
     if time_decimal_places is not None:
         if not (3 <= int(time_decimal_places) <= 6):
@@ -326,6 +422,22 @@ def clone_part_as_doe_grid(
     footprint_size_xy_mm: Optional[Tuple[float, float]] = None,
 ) -> List[PartConfig]:
     """将源零件按 `rows × cols` 居中阵列克隆并生成正交工艺试验（DoE）矩阵。"""
+    for lbl, val in (
+        ("gap_x_mm", gap_x_mm),
+        ("gap_y_mm", gap_y_mm),
+        ("delta_power_row_w", delta_power_row_w),
+        ("delta_speed_col", delta_speed_col),
+    ):
+        if not math.isfinite(float(val)):
+            raise ValueError(f"DoE 参数 {lbl}={val} 必须为有限数值。")
+
+    is_line = source_part.melt_strategy in LINE_MELT_STRATEGIES
+    if not is_line and abs(float(delta_speed_col)) > 1.0:
+        raise ValueError(
+            f"点熔模式（Melt_strategy={source_part.melt_strategy}）DoE 列步长单位为秒 (s)，"
+            f"当前 ΔDwell={delta_speed_col:g} s 超出安全范围（建议 0.0002~0.002 s），已拦截以防误加百秒驻留。"
+        )
+
     r_cnt, c_cnt = max(1, int(rows)), max(1, int(cols))
     w_mm, h_mm = footprint_size_xy_mm or (source_part.sample_size_x_mm, source_part.sample_size_y_mm)
     pitch_x = max(w_mm, 0.5) + max(gap_x_mm, 0.0)
@@ -342,11 +454,16 @@ def clone_part_as_doe_grid(
             p.cx_mm = round((c - (c_cnt - 1) / 2.0) * pitch_x, 3)
             p.cy_mm = round(((r_cnt - 1) / 2.0 - r) * pitch_y, 3)
             p.power_hatch_w = max(0.0, round(p.power_hatch_w + r * delta_power_row_w, 3))
-            if p.melt_strategy in LINE_MELT_STRATEGIES:
+            if is_line:
                 p.scan_speed_hatch_mm_s = max(1.0, round(p.scan_speed_hatch_mm_s + c * delta_speed_col, 3))
             else:
-                p.spot_dwell_time_s = [
+                dwells = [
                     max(p.min_spot_dwell_s, round(d + c * delta_speed_col, 6)) for d in p.spot_dwell_time_s
                 ]
+                if any(d > SUSPICIOUS_DWELL_MAX_S for d in dwells):
+                    raise ValueError(
+                        f"点熔 DoE 生成驻留时间 {dwells} s 超过安全阈值 {SUSPICIOUS_DWELL_MAX_S} s，请检查步长单位是否为秒 (s)。"
+                    )
+                p.spot_dwell_time_s = dwells
             out.append(p)
     return out

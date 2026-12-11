@@ -70,6 +70,8 @@ def write_project_manifest(
                 "layer_end": pl.layer_end,
                 "geometry_source": cfg.geometry_source,
                 "min_spot_dwell_s": cfg.min_spot_dwell_s,
+                "gas_flow_angle_deg": float(cfg.gas_flow_angle_deg),
+                "switch_upwind_sort": int(cfg.switch_upwind_sort),
                 "global_bounds_mm": (
                     [round(c, 4) for c in pl.global_footprint.bounds]
                     if not pl.global_footprint.is_empty

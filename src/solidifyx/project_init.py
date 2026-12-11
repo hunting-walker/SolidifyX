@@ -7,7 +7,6 @@ import math
 import os
 import re
 import shutil
-from collections import Counter
 from dataclasses import asdict
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
@@ -19,44 +18,16 @@ from .csv_serializer import (
     validate_global_config,
     validate_part_config,
 )
+from .layout_preview import preview_layout_from_configs
 from .models import LINE_MELT_STRATEGIES, GlobalConfig, PartConfig
-
-_PLATE_TIERS_MM: Tuple[float, ...] = (120.0, 150.0, 200.0, 250.0, 300.0, 400.0, 500.0)
-
-
-def _normalize_path_for_csv(
-    raw_path: str,
-    csv_path: str,
-    path_mode: Literal["relative", "absolute"] = "relative",
-) -> str:
-    cleaned = raw_path.replace('"', "").strip()
-    if not cleaned:
-        return ""
-    abs_src = os.path.abspath(cleaned)
-    if path_mode == "absolute":
-        return abs_src
-    csv_dir = os.path.dirname(os.path.abspath(csv_path))
-    if os.path.splitdrive(abs_src)[0].lower() != os.path.splitdrive(csv_dir)[0].lower():
-        return abs_src
-    rel = os.path.relpath(abs_src, csv_dir).replace("\\", "/")
-    up_levels = sum(1 for seg in rel.split("/") if seg == "..")
-    return rel if up_levels <= 3 else abs_src
-
-
-def _find_suggested_support(abs_cli: str) -> str:
-    folder = os.path.dirname(abs_cli)
-    stem = os.path.splitext(os.path.basename(abs_cli))[0]
-    if stem.lower().endswith("_support"):
-        return ""
-    candidates = [os.path.join(folder, f"{stem}_support.cli")]
-    if stem.lower().endswith("_part"):
-        candidates.append(os.path.join(folder, f"{stem[:-5]}_support.cli"))
-    if "_" in stem:
-        candidates.append(os.path.join(folder, f"{stem.split('_')[0]}_support.cli"))
-    for cand in candidates:
-        if os.path.isfile(cand) and os.path.abspath(cand) != abs_cli:
-            return os.path.abspath(cand)
-    return ""
+from .path_utils import (
+    compute_combined_cli_footprint,
+    find_suggested_support,
+    match_support_target,
+    normalize_path_for_csv,
+    recommend_plate_xy_mm,
+    select_mode_thickness_um,
+)
 
 
 def _inspect_single_cli_dict(cli_path: str) -> Dict[str, Any]:
@@ -67,53 +38,8 @@ def _inspect_single_cli_dict(cli_path: str) -> Dict[str, Any]:
     return {
         **asdict(summary),
         "is_floating_z": summary.is_floating_z,
-        "suggested_support_cli": _find_suggested_support(abs_cli),
+        "suggested_support_cli": find_suggested_support(abs_cli),
     }
-
-
-def _match_support_target(support_abs: str, solid_paths: Sequence[str]) -> Optional[str]:
-    sup_dir = os.path.dirname(support_abs)
-    sup_stem = os.path.splitext(os.path.basename(support_abs))[0]
-    base = sup_stem[:-8] if sup_stem.lower().endswith("_support") else sup_stem
-    base_low = base.lower()
-
-    same_dir = [p for p in solid_paths if os.path.dirname(p).lower() == sup_dir.lower()]
-    for p in same_dir:
-        s_low = os.path.splitext(os.path.basename(p))[0].lower()
-        if s_low == base_low:
-            return p
-    for p in same_dir:
-        s_low = os.path.splitext(os.path.basename(p))[0].lower()
-        if s_low == f"{base_low}_part":
-            return p
-    prefix_hits = [
-        p for p in same_dir
-        if os.path.splitext(os.path.basename(p))[0].lower().startswith(f"{base_low}_")
-    ]
-    if len(prefix_hits) == 1:
-        return prefix_hits[0]
-    return None
-
-
-def _recommend_plate_xy_mm(bounds_list: Sequence[Tuple[float, float, float, float]]) -> List[float]:
-    if not bounds_list:
-        return [100.0, 100.0]
-    max_abs_x = max(max(abs(b[0]), abs(b[2])) for b in bounds_list)
-    max_abs_y = max(max(abs(b[1]), abs(b[3])) for b in bounds_list)
-    req_x = max_abs_x * 2.0
-    req_y = max_abs_y * 2.0
-    if req_x <= 100.0 + 1e-6 and req_y <= 100.0 + 1e-6:
-        return [100.0, 100.0]
-
-    def _pick_tier(req: float) -> float:
-        need = req + 4.0
-        for tier in _PLATE_TIERS_MM:
-            if tier >= need:
-                return tier
-        return float(math.ceil(need / 50.0) * 50.0)
-
-    size = max(_pick_tier(req_x), _pick_tier(req_y))
-    return [size, size]
 
 
 def inspect_cli_batch(
@@ -162,15 +88,13 @@ def inspect_cli_batch(
     paired_supports: Dict[str, str] = {}
     orphan_supports: List[str] = []
     for sp in support_paths:
-        target = _match_support_target(sp, solid_paths)
+        target = match_support_target(sp, solid_paths)
         if target is not None and target not in paired_supports:
             paired_supports[target] = sp
         else:
             orphan_supports.append(sp)
 
-    # 若全部文件均被命名为 *_support.cli 且无对应实体，仍按独立文件展示避免丢失
     draft_paths = solid_paths + ([p for p in orphan_supports] if not solid_paths else [])
-
     parts: List[Dict[str, Any]] = []
     bounds_all: List[Tuple[float, float, float, float]] = []
     thickness_vals: List[float] = []
@@ -189,9 +113,7 @@ def inspect_cli_batch(
         if sup_summary is not None:
             bounds_all.append(tuple(sup_summary["xy_bounds_mm"]))
 
-        thick_rounded = round(float(info["inferred_thickness_um"]), 1)
-        thickness_vals.append(thick_rounded)
-
+        thickness_vals.append(round(float(info["inferred_thickness_um"]), 1))
         item = {
             **info,
             "part_id": idx,
@@ -209,14 +131,7 @@ def inspect_cli_batch(
                 "cli_file_path": item["cli_file_path"],
             })
 
-    if thickness_vals:
-        counts = Counter(thickness_vals)
-        max_freq = max(counts.values())
-        top_candidates = [t for t in thickness_vals if counts[t] == max_freq]
-        rec_thickness = float(top_candidates[0])
-    else:
-        rec_thickness = 30.0
-
+    rec_thickness = select_mode_thickness_um(thickness_vals)
     thick_warn = ""
     if len(set(thickness_vals)) > 1 and (max(thickness_vals) - min(thickness_vals)) > 0.5:
         detail = ", ".join(f"{pt['name']}: {pt['inferred_thickness_um']} um" for pt in parts)
@@ -228,7 +143,7 @@ def inspect_cli_batch(
         "recommended_layer_thickness_um": rec_thickness,
         "thickness_mismatch_warning": thick_warn,
         "floating_parts": floating_parts,
-        "recommended_plate_xy_mm": _recommend_plate_xy_mm(bounds_all),
+        "recommended_plate_xy_mm": recommend_plate_xy_mm(bounds_all),
     }
 
 
@@ -247,10 +162,7 @@ def auto_arrange_parts_grid(
     gx = max(0.0, float(gap_x_mm))
     gy = max(0.0, float(gap_y_mm))
 
-    dims = [
-        (max(float(w), 0.5), max(float(h), 0.5))
-        for w, h in footprints_xy
-    ]
+    dims = [(max(float(w), 0.5), max(float(h), 0.5)) for w, h in footprints_xy]
     while len(dims) < n:
         dims.append((10.0, 10.0))
 
@@ -289,7 +201,12 @@ def auto_arrange_parts_grid(
     return arranged
 
 
-def _copy_cli_unique(src_path: str, slices_dir: str, copied_map: Dict[str, str]) -> str:
+def _copy_cli_unique(
+    src_path: str,
+    slices_dir: str,
+    copied_map: Dict[str, str],
+    created_files: List[str],
+) -> str:
     abs_src = os.path.abspath(src_path)
     key = os.path.normcase(abs_src)
     if key in copied_map:
@@ -306,6 +223,7 @@ def _copy_cli_unique(src_path: str, slices_dir: str, copied_map: Dict[str, str])
         dest = os.path.join(slices_dir, f"{stem}_{suffix}{ext}")
         suffix += 1
     shutil.copy2(abs_src, dest)
+    created_files.append(dest)
     copied_map[key] = dest
     return dest
 
@@ -342,6 +260,125 @@ def _apply_quick_overrides(part: PartConfig, overrides: Dict[str, Any]) -> None:
         part.export_editable_vectors = str(overrides["export_editable_vectors"]).strip() or "all"
 
 
+def build_project_draft_from_cli_specs(
+    parts_specs: Sequence[Dict[str, Any]],
+    layout_mode: Literal["keep_magics", "auto_grid", "doe_grid"] = "keep_magics",
+    doe_params: Optional[Dict[str, Any]] = None,
+    preset_key: str = "scheme_b",
+    plate_xy_mm: Tuple[float, float] = (100.0, 100.0),
+    layer_thickness_um: Optional[float] = None,
+    quick_overrides: Optional[Dict[str, Any]] = None,
+    gap_x_mm: float = 5.0,
+    gap_y_mm: float = 5.0,
+) -> Tuple[GlobalConfig, List[PartConfig]]:
+    """纯内存校验 `.cli` 规格列表、合并支撑包围盒并构建排布后的 `(GlobalConfig, List[PartConfig])`。"""
+    if not parts_specs:
+        raise ValueError("parts_specs 不能为空，至少需要 1 个 .cli 零件。")
+    if preset_key not in PROCESS_PRESETS:
+        raise ValueError(f"未知工艺预设 '{preset_key}'，可选: {sorted(PROCESS_PRESETS.keys())}")
+    if layout_mode == "doe_grid" and len(parts_specs) != 1:
+        raise ValueError("doe_grid 阵列模式仅支持基于单个实体零件生成。")
+
+    built_parts: List[PartConfig] = []
+    footprints_xy: List[Tuple[float, float]] = []
+    inferred_thicks: List[float] = []
+
+    for idx, spec in enumerate(parts_specs, start=1):
+        raw_cli = str(spec.get("cli_file_path", "")).strip()
+        if not raw_cli or not os.path.isfile(raw_cli):
+            raise FileNotFoundError(f"零件 {idx} 找不到 CLI 文件: {raw_cli}")
+        raw_sup = str(spec.get("support_cli_file_path", "") or "").strip()
+        if raw_sup and not os.path.isfile(raw_sup):
+            raise FileNotFoundError(f"零件 {idx} 找不到支撑 CLI 文件: {raw_sup}")
+
+        sup_ids = [int(x) for x in (spec.get("support_entity_ids", []) or [])]
+        ent_info = inspect_cli_summary(raw_cli)
+        inferred_thicks.append(float(ent_info.inferred_thickness_um))
+        footprints_xy.append(compute_combined_cli_footprint(raw_cli, raw_sup))
+
+        p = PartConfig(
+            part_id=idx,
+            geometry_source="cli",
+            cli_file_path=os.path.abspath(raw_cli),
+            support_cli_file_path=os.path.abspath(raw_sup) if raw_sup else "",
+            support_entity_ids=sup_ids,
+            coordinate_mode="keep_magics",
+            export_editable_vectors="all",
+        )
+        apply_preset_to_part(p, preset_key)
+        p.export_editable_vectors = "all"
+        if quick_overrides:
+            _apply_quick_overrides(p, quick_overrides)
+        built_parts.append(p)
+
+    eff_thick = (
+        float(layer_thickness_um)
+        if (layer_thickness_um is not None and float(layer_thickness_um) > 0)
+        else select_mode_thickness_um(inferred_thicks)
+    )
+    gcfg = GlobalConfig(
+        base_plate_x_mm=float(plate_xy_mm[0]),
+        base_plate_y_mm=float(plate_xy_mm[1]),
+        layer_thickness_um=[eff_thick],
+    )
+    validate_global_config(gcfg)
+
+    if layout_mode == "auto_grid":
+        final_parts = auto_arrange_parts_grid(built_parts, footprints_xy, gap_x_mm=gap_x_mm, gap_y_mm=gap_y_mm)
+    elif layout_mode == "doe_grid":
+        dp = doe_params or {}
+        src = built_parts[0]
+        default_col_step = 100.0 if src.melt_strategy in LINE_MELT_STRATEGIES else 0.0005
+        raw_col_step = dp.get("delta_speed_col")
+        final_parts = clone_part_as_doe_grid(
+            source_part=src,
+            rows=int(dp.get("rows", 2)),
+            cols=int(dp.get("cols", 2)),
+            gap_x_mm=float(dp.get("gap_x_mm", gap_x_mm)),
+            gap_y_mm=float(dp.get("gap_y_mm", gap_y_mm)),
+            delta_power_row_w=float(dp.get("delta_power_row_w", 15.0)),
+            delta_speed_col=default_col_step if raw_col_step is None else float(raw_col_step),
+            start_part_id=1,
+            footprint_size_xy_mm=footprints_xy[0],
+        )
+    else:
+        final_parts = built_parts
+
+    for p in final_parts:
+        validate_part_config(p, time_decimal_places=gcfg.time_decimal_places)
+    return gcfg, final_parts
+
+
+def preview_project_from_cli_specs(
+    parts_specs: Sequence[Dict[str, Any]],
+    layout_mode: Literal["keep_magics", "auto_grid", "doe_grid"] = "keep_magics",
+    doe_params: Optional[Dict[str, Any]] = None,
+    preset_key: str = "scheme_b",
+    plate_xy_mm: Tuple[float, float] = (100.0, 100.0),
+    layer_thickness_um: Optional[float] = None,
+    quick_overrides: Optional[Dict[str, Any]] = None,
+    gap_x_mm: float = 5.0,
+    gap_y_mm: float = 5.0,
+) -> Dict[str, Any]:
+    """纯内存无写盘计算向导步骤 2 所需的排布预览与校验结果。"""
+    gcfg, final_parts = build_project_draft_from_cli_specs(
+        parts_specs=parts_specs,
+        layout_mode=layout_mode,
+        doe_params=doe_params,
+        preset_key=preset_key,
+        plate_xy_mm=plate_xy_mm,
+        layer_thickness_um=layer_thickness_um,
+        quick_overrides=quick_overrides,
+        gap_x_mm=gap_x_mm,
+        gap_y_mm=gap_y_mm,
+    )
+    return {
+        "global_config": asdict(gcfg),
+        "parts": [asdict(p) for p in final_parts],
+        "layout_preview": preview_layout_from_configs(gcfg, final_parts),
+    }
+
+
 def create_project_from_cli_specs(
     project_name: str,
     save_dir: str,
@@ -358,13 +395,18 @@ def create_project_from_cli_specs(
     gap_y_mm: float = 5.0,
     out_csv_path: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """从 `.cli` 规格列表创建工程配置 CSV（支持智能配对、自动排布/DoE 与便携拷贝）。"""
-    if not parts_specs:
-        raise ValueError("parts_specs 不能为空，至少需要 1 个 .cli 零件。")
-    if preset_key not in PROCESS_PRESETS:
-        raise ValueError(f"未知工艺预设 '{preset_key}'，可选: {sorted(PROCESS_PRESETS.keys())}")
-    if layout_mode == "doe_grid" and len(parts_specs) != 1:
-        raise ValueError("doe_grid 阵列模式仅支持基于单个实体零件生成。")
+    """从 `.cli` 规格列表原子化创建工程配置 CSV（先全量校验再拷贝写盘，失败零残留）。"""
+    gcfg, final_parts = build_project_draft_from_cli_specs(
+        parts_specs=parts_specs,
+        layout_mode=layout_mode,
+        doe_params=doe_params,
+        preset_key=preset_key,
+        plate_xy_mm=plate_xy_mm,
+        layer_thickness_um=layer_thickness_um,
+        quick_overrides=quick_overrides,
+        gap_x_mm=gap_x_mm,
+        gap_y_mm=gap_y_mm,
+    )
 
     safe_name = re.sub(r'[\\/:*?"<>|]+', "_", (project_name or "").strip()).strip("._ ") or "solidifyx_project"
     target_csv = (
@@ -373,97 +415,46 @@ def create_project_from_cli_specs(
         else os.path.abspath(os.path.join(save_dir or "output", f"{safe_name}_config.csv"))
     )
     csv_dir = os.path.dirname(target_csv)
-    os.makedirs(csv_dir, exist_ok=True)
     slices_dir = os.path.join(csv_dir, f"{safe_name}_slices")
+    eff_path_mode: Literal["relative", "absolute"] = "relative" if copy_cli_into_project else path_mode
 
     copied_map: Dict[str, str] = {}
-    built_parts: List[PartConfig] = []
-    footprints_xy: List[Tuple[float, float]] = []
-    inferred_thicks: List[float] = []
-
-    for idx, spec in enumerate(parts_specs, start=1):
-        raw_cli = str(spec.get("cli_file_path", "")).strip()
-        if not raw_cli or not os.path.isfile(raw_cli):
-            raise FileNotFoundError(f"零件 {idx} 找不到 CLI 文件: {raw_cli}")
-        raw_sup = str(spec.get("support_cli_file_path", "") or "").strip()
-        if raw_sup and not os.path.isfile(raw_sup):
-            raise FileNotFoundError(f"零件 {idx} 找不到支撑 CLI 文件: {raw_sup}")
-
-        sup_ids_raw = spec.get("support_entity_ids", []) or []
-        sup_ids = [int(x) for x in sup_ids_raw]
-
-        ent_info = inspect_cli_summary(raw_cli)
-        inferred_thicks.append(float(ent_info.inferred_thickness_um))
-        xmin, ymin, xmax, ymax = ent_info.xy_bounds_mm
-        if raw_sup:
-            sup_info = inspect_cli_summary(raw_sup)
-            sxmin, symin, sxmax, symax = sup_info.xy_bounds_mm
-            xmin, ymin = min(xmin, sxmin), min(ymin, symin)
-            xmax, ymax = max(xmax, sxmax), max(ymax, symax)
-        footprints_xy.append((max(xmax - xmin, 0.5), max(ymax - ymin, 0.5)))
-
-        eff_cli = _copy_cli_unique(raw_cli, slices_dir, copied_map) if copy_cli_into_project else os.path.abspath(raw_cli)
-        eff_sup = (
-            _copy_cli_unique(raw_sup, slices_dir, copied_map)
-            if (raw_sup and copy_cli_into_project)
-            else (os.path.abspath(raw_sup) if raw_sup else "")
-        )
-
-        p = PartConfig(
-            part_id=idx,
-            geometry_source="cli",
-            cli_file_path=eff_cli,
-            support_cli_file_path=eff_sup,
-            support_entity_ids=sup_ids,
-            coordinate_mode="keep_magics",
-            export_editable_vectors="all",
-        )
-        apply_preset_to_part(p, preset_key)
-        p.export_editable_vectors = "all"
-        if quick_overrides:
-            _apply_quick_overrides(p, quick_overrides)
-        built_parts.append(p)
-
-    eff_thick = float(layer_thickness_um) if (layer_thickness_um and layer_thickness_um > 0) else (inferred_thicks[0] if inferred_thicks else 30.0)
-    gcfg = GlobalConfig(
-        base_plate_x_mm=float(plate_xy_mm[0]),
-        base_plate_y_mm=float(plate_xy_mm[1]),
-        layer_thickness_um=[eff_thick],
-    )
-    validate_global_config(gcfg)
-
-    if layout_mode == "auto_grid":
-        final_parts = auto_arrange_parts_grid(built_parts, footprints_xy, gap_x_mm=gap_x_mm, gap_y_mm=gap_y_mm)
-    elif layout_mode == "doe_grid":
-        dp = doe_params or {}
-        final_parts = clone_part_as_doe_grid(
-            source_part=built_parts[0],
-            rows=int(dp.get("rows", 2)),
-            cols=int(dp.get("cols", 2)),
-            gap_x_mm=float(dp.get("gap_x_mm", gap_x_mm)),
-            gap_y_mm=float(dp.get("gap_y_mm", gap_y_mm)),
-            delta_power_row_w=float(dp.get("delta_power_row_w", 15.0)),
-            delta_speed_col=float(dp.get("delta_speed_col", 100.0)),
-            start_part_id=1,
-            footprint_size_xy_mm=footprints_xy[0],
-        )
-    else:
-        final_parts = built_parts
-
-    eff_path_mode: Literal["relative", "absolute"] = "relative" if copy_cli_into_project else path_mode
+    created_files: List[str] = []
     disk_parts: List[PartConfig] = []
-    for p in final_parts:
-        validate_part_config(p, time_decimal_places=gcfg.time_decimal_places)
-        dp_copy = copy.deepcopy(p)
-        dp_copy.cli_file_path = _normalize_path_for_csv(p.cli_file_path, target_csv, path_mode=eff_path_mode)
-        dp_copy.support_cli_file_path = _normalize_path_for_csv(p.support_cli_file_path, target_csv, path_mode=eff_path_mode)
-        dp_copy.override_rules_path = _normalize_path_for_csv(p.override_rules_path, target_csv, path_mode=eff_path_mode)
-        disk_parts.append(dp_copy)
+    try:
+        for p in final_parts:
+            if copy_cli_into_project:
+                p.cli_file_path = _copy_cli_unique(p.cli_file_path, slices_dir, copied_map, created_files)
+                if p.support_cli_file_path:
+                    p.support_cli_file_path = _copy_cli_unique(
+                        p.support_cli_file_path, slices_dir, copied_map, created_files
+                    )
+            dp_copy = copy.deepcopy(p)
+            dp_copy.cli_file_path = normalize_path_for_csv(p.cli_file_path, target_csv, path_mode=eff_path_mode)
+            dp_copy.support_cli_file_path = normalize_path_for_csv(
+                p.support_cli_file_path, target_csv, path_mode=eff_path_mode
+            )
+            dp_copy.override_rules_path = normalize_path_for_csv(
+                p.override_rules_path, target_csv, path_mode=eff_path_mode
+            )
+            disk_parts.append(dp_copy)
 
-    saved_csv = serialize_project_csv(gcfg, disk_parts, target_csv)
-    from .web.serializers import preview_layout_from_configs
+        saved_csv = serialize_project_csv(gcfg, disk_parts, target_csv)
+        layout_preview = preview_layout_from_configs(gcfg, final_parts, csv_path=saved_csv)
+    except Exception:
+        for fp in created_files:
+            try:
+                if os.path.isfile(fp):
+                    os.remove(fp)
+            except OSError:
+                pass
+        try:
+            if os.path.isdir(slices_dir) and not os.listdir(slices_dir):
+                os.rmdir(slices_dir)
+        except OSError:
+            pass
+        raise
 
-    layout_preview = preview_layout_from_configs(gcfg, final_parts, csv_path=saved_csv)
     return {
         "csv_path": saved_csv,
         "project_name": safe_name,

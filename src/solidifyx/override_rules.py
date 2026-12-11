@@ -448,7 +448,7 @@ def apply_ruleset_to_project(
         project_dir=abs_proj,
         base_plate_x_mm=global_cfg.base_plate_x_mm,
         base_plate_y_mm=global_cfg.base_plate_y_mm,
-        min_spot_dwell_s=min(min_dwell_map.values(), default=0.000050),
+        min_spot_dwell_by_part=min_dwell_map,
     )
     if warnings:
         audit_report.warnings.extend(warnings)

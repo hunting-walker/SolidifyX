@@ -327,5 +327,6 @@ def save_and_audit_editor_layer(
         export_layer_vectors_csv(csv_path, vectors, time_decimals=global_cfg.time_decimal_places)
     return audit_project_directory(
         project_dir, global_cfg.base_plate_x_mm, global_cfg.base_plate_y_mm,
-        min_spot_dwell_s=min(min_dwell_by_part.values(), default=min_dwell),
+        min_spot_dwell_s=min_dwell,
+        min_spot_dwell_by_part=min_dwell_by_part,
     )

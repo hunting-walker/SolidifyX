@@ -136,11 +136,12 @@ def _handle_init(args: argparse.Namespace) -> int:
     doe_params = None
     if args.doe:
         dtoks = [float(s.strip()) for s in str(args.doe).split(",") if s.strip()]
+        default_col = 0.0005 if args.preset == "spot_research" else 100.0
         doe_params = {
             "rows": int(dtoks[0]) if len(dtoks) >= 1 else 2,
             "cols": int(dtoks[1]) if len(dtoks) >= 2 else 2,
             "delta_power_row_w": float(dtoks[2]) if len(dtoks) >= 3 else 15.0,
-            "delta_speed_col": float(dtoks[3]) if len(dtoks) >= 4 else 100.0,
+            "delta_speed_col": float(dtoks[3]) if len(dtoks) >= 4 else default_col,
         }
 
     out_csv = os.path.abspath(args.output)

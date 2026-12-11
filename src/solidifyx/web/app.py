@@ -9,7 +9,7 @@ import sys
 import threading
 import urllib.parse
 import webbrowser
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ..csv_presets import PROCESS_PRESETS, write_template_csv
+from ..csv_presets import PROCESS_PRESETS, get_preset_defaults, write_template_csv
 from ..version_info import get_app_title, get_display_version, get_resource_root
 from .jobs import BuildJobManager, iter_sse_events
 from .routes_stage2 import build_stage2_router
@@ -89,16 +89,43 @@ def _resolve_frontend_dist() -> Optional[str]:
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost", "testclient"}
 
 
-def _is_allowed_local_origin(origin: str) -> bool:
-    """仅放行 http://127.0.0.1:* 与 http://localhost:* 同源 POST 请求。"""
+def _extract_host_port(host_header: str) -> Tuple[str, Optional[int]]:
+    """解析 HTTP Host 头中的主机名与可选端口（兼容 IPv6 `[::1]:port`）。"""
+    raw = host_header.strip()
+    if not raw:
+        return "", None
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end != -1:
+            host = raw[1:end].lower()
+            rest = raw[end + 1 :]
+            if rest.startswith(":") and rest[1:].isdigit():
+                return host, int(rest[1:])
+            return host, None
+    if ":" in raw and raw.count(":") == 1:
+        host, port_s = raw.split(":", 1)
+        if port_s.isdigit():
+            return host.lower(), int(port_s)
+    return raw.lower(), None
+
+
+def _is_allowed_local_origin(origin: str, host_header: str = "") -> bool:
+    """仅放行本地回环 Origin，并在提供真实本机 Host 端口时强制校验端口同源。"""
     try:
         parsed = urllib.parse.urlparse(origin.strip())
     except Exception:
         return False
-    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost"):
+    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
         return False
     if parsed.username or parsed.password or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
         return False
+    req_host, req_port = _extract_host_port(host_header)
+    if req_host in ("127.0.0.1", "localhost", "::1") and req_port is not None:
+        dev_port = os.environ.get("SOLIDIFYX_DEV_ORIGIN_PORT", "").strip()
+        if dev_port.isdigit() and parsed.port == int(dev_port):
+            return True
+        if parsed.port != req_port:
+            return False
     return True
 
 
@@ -110,17 +137,21 @@ class _LocalOriginGuardMiddleware:
 
     async def __call__(self, scope: Dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") == "http" and scope.get("method", "").upper() == "POST":
+            origin: Optional[str] = None
+            host_header = ""
             for k, v in scope.get("headers", []):
-                if k.lower() == b"origin":
+                kl = k.lower()
+                if kl == b"origin":
                     origin = v.decode("latin-1")
-                    if not _is_allowed_local_origin(origin):
-                        resp = JSONResponse(
-                            status_code=403,
-                            content={"detail": f"禁止跨源 POST 请求: {origin}"},
-                        )
-                        await resp(scope, receive, send)
-                        return
-                    break
+                elif kl == b"host":
+                    host_header = v.decode("latin-1")
+            if origin is not None and not _is_allowed_local_origin(origin, host_header):
+                resp = JSONResponse(
+                    status_code=403,
+                    content={"detail": f"禁止跨源 POST 请求: {origin}"},
+                )
+                await resp(scope, receive, send)
+                return
         await self.app(scope, receive, send)
 
 
@@ -150,7 +181,10 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
     @app.get("/api/presets")
     def api_presets() -> Dict[str, Any]:
         return {
-            "presets": [{"key": k, "label": v} for k, v in PROCESS_PRESETS.items()]
+            "presets": [
+                {"key": k, "label": v, "defaults": get_preset_defaults(k)}
+                for k, v in PROCESS_PRESETS.items()
+            ]
         }
 
     @app.post("/api/template/export")

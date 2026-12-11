@@ -296,6 +296,7 @@ def audit_project_directory(
     base_plate_y_mm: Optional[float] = None,
     min_spot_dwell_s: float = 0.000050,
     write_report: bool = True,
+    min_spot_dwell_by_part: Optional[Dict[int, float]] = None,
 ) -> AuditReport:
     """对已生成的湖大机器文件工程目录执行全套上机前协议审计。
 
@@ -387,7 +388,10 @@ def audit_project_directory(
         cx, cy = px_list[idx], py_list[idx]
         l_start, l_end = ls_list[idx], le_list[idx]
         part_min_dwell = float(
-            part_meta_map.get(str(pid), {}).get("min_spot_dwell_s", min_spot_dwell_s)
+            (min_spot_dwell_by_part or {}).get(
+                pid,
+                part_meta_map.get(str(pid), {}).get("min_spot_dwell_s", min_spot_dwell_s),
+            )
         )
 
         if l_start < 1 or l_end < l_start:

@@ -318,7 +318,7 @@ def build_project_from_csv(
         project_dir=project_dir,
         base_plate_x_mm=global_cfg.base_plate_x_mm,
         base_plate_y_mm=global_cfg.base_plate_y_mm,
-        min_spot_dwell_s=min((p.min_spot_dwell_s for p in part_configs), default=0.000050),
+        min_spot_dwell_by_part={p.part_id: p.min_spot_dwell_s for p in part_configs},
     )
     if on_progress is not None:
         on_progress({

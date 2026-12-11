@@ -10,7 +10,11 @@ from pydantic import BaseModel
 
 from ..csv_schema import get_config_schema
 from ..override_rules import EditMode
-from ..project_init import create_project_from_cli_specs, inspect_cli_batch
+from ..project_init import (
+    create_project_from_cli_specs,
+    inspect_cli_batch,
+    preview_project_from_cli_specs,
+)
 from .config_service import (
     apply_preset_payload,
     generate_doe_grid_payload,
@@ -31,6 +35,7 @@ from .jobs import BuildJobManager
 
 class CliInspectReq(BaseModel):
     cli_path: str
+    csv_path: str = ""
 
 
 class CliBatchInspectReq(BaseModel):
@@ -69,6 +74,7 @@ class PreviewLayoutReq(BaseModel):
     csv_path: str = ""
     global_config: Dict[str, Any]
     parts: List[Dict[str, Any]]
+    skip_layout: bool = False
 
 
 class ApplyPresetReq(BaseModel):
@@ -83,8 +89,9 @@ class DoeGridReq(BaseModel):
     gap_x_mm: float = 5.0
     gap_y_mm: float = 5.0
     delta_power_row_w: float = 10.0
-    delta_speed_col: float = 100.0
+    delta_speed_col: Optional[float] = None
     start_part_id: int = 1
+    csv_path: str = ""
 
 
 class LayerBatchEditReq(BaseModel):
@@ -128,7 +135,7 @@ def build_stage2_router(job_mgr: BuildJobManager) -> APIRouter:
     @router.post("/api/cli/inspect")
     def api_cli_inspect(req: CliInspectReq) -> Dict[str, Any]:
         try:
-            return inspect_cli_payload(req.cli_path)
+            return inspect_cli_payload(req.cli_path, csv_path=req.csv_path)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
@@ -138,6 +145,27 @@ def build_stage2_router(job_mgr: BuildJobManager) -> APIRouter:
     def api_cli_inspect_batch(req: CliBatchInspectReq) -> Dict[str, Any]:
         try:
             return inspect_cli_batch(cli_paths=req.cli_paths, directory=req.directory)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/project/preview-init")
+    def api_project_preview_init(req: InitFromCliReq) -> Dict[str, Any]:
+        try:
+            px = float(req.plate_xy_mm[0]) if len(req.plate_xy_mm) >= 1 else 100.0
+            py = float(req.plate_xy_mm[1]) if len(req.plate_xy_mm) >= 2 else px
+            return preview_project_from_cli_specs(
+                parts_specs=req.parts_specs,
+                layout_mode=req.layout_mode,
+                doe_params=req.doe_params,
+                preset_key=req.preset_key,
+                plate_xy_mm=(px, py),
+                layer_thickness_um=req.layer_thickness_um,
+                quick_overrides=req.quick_overrides,
+                gap_x_mm=req.gap_x_mm,
+                gap_y_mm=req.gap_y_mm,
+            )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
@@ -204,6 +232,7 @@ def build_stage2_router(job_mgr: BuildJobManager) -> APIRouter:
                 global_data=req.global_config,
                 parts_data=req.parts,
                 csv_path=req.csv_path,
+                skip_layout=req.skip_layout,
             )
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -227,6 +256,7 @@ def build_stage2_router(job_mgr: BuildJobManager) -> APIRouter:
                 delta_power_row_w=req.delta_power_row_w,
                 delta_speed_col=req.delta_speed_col,
                 start_part_id=req.start_part_id,
+                csv_path=req.csv_path,
             )
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import csv
 import os
-from typing import Dict, List
+from typing import Any, Dict, List
 
 from .models import PartConfig
 
@@ -109,6 +109,7 @@ TEMPLATE_ROWS: List[List[str]] = [
     ["Thermal_relax_time", "# 局部回转热弛豫时间阈值 (s)", "0.002", "0.002"],
     ["Min_spot_dwell", "# 硬件最小点熔驻留时间下限 (s)", "0.000050", "0.000050"],
     ["Export_editable_vectors", "# 导出可编辑轨迹 CSV: 0 | all | 如 '1-3'", "1-2", "1"],
+    ["Override_rules_path", "# 可选跨层规则 override_rules.json 路径 (支持相对路径)", "", ""],
     ["Switch_create_animation", "# 生成单层扫描动画 GIF (1/0)", "0", "0"],
     ["Scan_offset_visualize", "# 动画/视图绘制间距参考 (mm)", "0", "0"],
     ["Spot_per_frame_visualize", "# 点熔每帧绘制点数", "100", "100"],
@@ -133,15 +134,47 @@ def write_template_csv(out_path: str) -> str:
     return abs_path
 
 
+_PRESET_RESET_FIELDS = (
+    "melt_strategy",
+    "line_interlace_mode",
+    "pure_scan_mode",
+    "power_hatch_w",
+    "scan_speed_hatch_mm_s",
+    "line_offset_hatch_mm",
+    "line_order_hatch",
+    "spot_dwell_time_s",
+    "spot_offset_x_mm",
+    "spot_offset_y_mm",
+    "spot_order_x",
+    "spot_order_y",
+    "wait_after_round_s",
+    "interlayer_rotate_step_deg",
+    "interlayer_offset_x_mm",
+    "interlayer_offset_y_mm",
+    "beam_compensation_mm",
+    "switch_adaptive_zoning",
+    "thinwall_threshold_mm",
+    "thinwall_power_w",
+    "thinwall_speed_mm_s",
+    "thinwall_strategy",
+    "downskin_strategy",
+    "upskin_strategy",
+    "switch_island_partition",
+    "switch_monotone_decomp",
+    "switch_tsp_sort",
+    "switch_upwind_sort",
+    "switch_short_vec_control",
+    "switch_create_zone_view",
+    "switch_create_jump_view",
+)
+
+
 def apply_preset_to_part(part: PartConfig, preset_key: str) -> PartConfig:
-    """将标准科研工艺预设模板应用到单个 `PartConfig`（原地更新核心开关与互斥字段）。"""
-    part.pure_scan_mode = "adaptive"
-    part.line_interlace_mode = "sequential"
-    part.line_order_hatch = 1
-    part.wait_after_round_s = 0.0
-    part.downskin_strategy = 0
-    part.upskin_strategy = 0
-    part.thinwall_strategy = "medial"
+    """将标准科研工艺预设模板应用到单个 `PartConfig`（全量重置互斥工艺字段，杜绝切换残留）。"""
+    fresh = PartConfig(part_id=part.part_id, geometry_source=part.geometry_source)
+    for fname in _PRESET_RESET_FIELDS:
+        val = getattr(fresh, fname)
+        setattr(part, fname, list(val) if isinstance(val, list) else val)
 
     if preset_key == "scheme_b":
         part.melt_strategy = 1
@@ -186,10 +219,12 @@ def apply_preset_to_part(part: PartConfig, preset_key: str) -> PartConfig:
         part.melt_strategy, part.line_order_hatch = 1, 8
         part.line_interlace_mode, part.wait_after_round_s = "halving", 0.02
         part.pure_scan_mode, part.switch_adaptive_zoning = "full_line", 1
-        part.switch_monotone_decomp = part.switch_tsp_sort = part.switch_short_vec_control = 1
+        part.switch_monotone_decomp = part.switch_tsp_sort = part.switch_upwind_sort = 1
+        part.switch_short_vec_control = 1
     elif preset_key == "spiral_inward":
         part.melt_strategy, part.pure_scan_mode = 4, "full_line"
         part.switch_adaptive_zoning = part.switch_short_vec_control = 1
+        part.switch_monotone_decomp = part.switch_tsp_sort = part.switch_upwind_sort = 1
     elif preset_key == "baseline":
         part.melt_strategy = 1
         part.switch_adaptive_zoning = 0
@@ -199,3 +234,34 @@ def apply_preset_to_part(part: PartConfig, preset_key: str) -> PartConfig:
         part.switch_upwind_sort = 0
         part.switch_short_vec_control = 0
     return part
+
+
+def get_preset_defaults(preset_key: str) -> Dict[str, Any]:
+    """导出指定工艺预设的权威默认参数摘要（供 Web 向导消除前后端漂移）。"""
+    p = apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), preset_key)
+    return {
+        "melt_strategy": p.melt_strategy,
+        "line_interlace_mode": p.line_interlace_mode,
+        "pure_scan_mode": p.pure_scan_mode,
+        "power_hatch_w": p.power_hatch_w,
+        "scan_speed_hatch_mm_s": p.scan_speed_hatch_mm_s,
+        "line_offset_hatch_mm": p.line_offset_hatch_mm,
+        "line_order_hatch": p.line_order_hatch,
+        "spot_dwell_time_s": list(p.spot_dwell_time_s),
+        "spot_offset_x_mm": p.spot_offset_x_mm,
+        "spot_offset_y_mm": p.spot_offset_y_mm,
+        "spot_order_x": p.spot_order_x,
+        "spot_order_y": p.spot_order_y,
+        "wait_after_round_s": p.wait_after_round_s,
+        "interlayer_rotate_step_deg": p.interlayer_rotate_step_deg,
+        "interlayer_offset_x_mm": p.interlayer_offset_x_mm,
+        "beam_compensation_mm": p.beam_compensation_mm,
+        "thinwall_threshold_mm": p.thinwall_threshold_mm,
+        "thinwall_strategy": p.thinwall_strategy,
+        "switch_contour": p.switch_contour,
+        "switch_adaptive_zoning": p.switch_adaptive_zoning,
+        "switch_monotone_decomp": p.switch_monotone_decomp,
+        "switch_tsp_sort": p.switch_tsp_sort,
+        "switch_upwind_sort": p.switch_upwind_sort,
+        "switch_short_vec_control": p.switch_short_vec_control,
+    }

@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import math
 import os
 import re
+import string
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..compiler import _parse_kv_blocks, audit_project_directory
 from ..csv_parser import parse_csv_config
-from ..layout import prepare_project_layout
+from ..layout_preview import preview_layout_from_configs
 from ..models import GlobalConfig, PartConfig, ScanVector
 from ..planner.optimizer import compute_total_jump_distance_mm
 from ..vector_io import import_machine_txt_to_vectors, load_edited_vectors_csv
@@ -35,6 +37,16 @@ def _is_compiled_project_dir(path: str) -> bool:
     )
 
 
+def _list_windows_drives() -> List[str]:
+    try:
+        bitmask = ctypes.windll.kernel32.GetLogicalDrives()
+        if bitmask:
+            return [f"{letter}:\\" for i, letter in enumerate(string.ascii_uppercase) if bitmask & (1 << i)]
+    except Exception:
+        pass
+    return [f"{letter}:\\" for letter in string.ascii_uppercase if os.path.exists(f"{letter}:\\")]
+
+
 def list_local_fs(target_path: Optional[str] = None) -> Dict[str, Any]:
     """安全浏览本地文件系统目录，返回目录项、`.csv`/`.cli` 文件与已编译工程标识。"""
     cwd = os.path.abspath(os.getcwd())
@@ -48,10 +60,8 @@ def list_local_fs(target_path: Optional[str] = None) -> Dict[str, Any]:
         bookmarks.append({"label": "输出工程目录 (output)", "path": out_cand})
 
     if os.name == "nt":
-        for drv in "CDEFGH":
-            root_drv = f"{drv}:\\"
-            if os.path.exists(root_drv):
-                bookmarks.append({"label": f"{drv}: 盘", "path": root_drv})
+        for root_drv in _list_windows_drives():
+            bookmarks.append({"label": f"{root_drv[0]}: 盘", "path": root_drv})
 
     cur = os.path.abspath(target_path) if (target_path and os.path.exists(target_path)) else cwd
     if os.path.isfile(cur):
@@ -77,12 +87,16 @@ def list_local_fs(target_path: Optional[str] = None) -> Dict[str, Any]:
                 else:
                     ext = os.path.splitext(entry.name)[1].lower()
                     if ext in (".csv", ".cli", ".json", ".txt"):
+                        try:
+                            size_bytes = entry.stat().st_size
+                        except OSError:
+                            size_bytes = 0
                         entries.append({
                             "name": entry.name,
                             "path": full_p,
                             "kind": "file",
                             "ext": ext,
-                            "size_bytes": entry.stat().st_size,
+                            "size_bytes": size_bytes,
                         })
     except PermissionError:
         pass
@@ -93,66 +107,8 @@ def list_local_fs(target_path: Optional[str] = None) -> Dict[str, Any]:
         "is_current_project": _is_compiled_project_dir(cur),
         "bookmarks": bookmarks,
         "entries": entries[:300],
-    }
-
-
-def _polygon_rings_payload(poly: Any) -> Dict[str, Any]:
-    ext = [[round(float(x), 4), round(float(y), 4)] for x, y in poly.exterior.coords]
-    holes = [
-        [[round(float(x), 4), round(float(y), 4)] for x, y in ring.coords]
-        for ring in poly.interiors
-    ]
-    return {"exterior": ext, "holes": holes}
-
-
-def preview_layout_from_configs(
-    gcfg: GlobalConfig,
-    parts: Sequence[PartConfig],
-    csv_path: str = "",
-) -> Dict[str, Any]:
-    """基于内存中的 `(GlobalConfig, List[PartConfig])` 调用共享 `prepare_project_layout` 计算排布与碰撞。"""
-    prep = prepare_project_layout(gcfg, parts)
-    rep = prep.conflict_report
-
-    colliding_pids = {p1 for p1, _, _ in rep.collisions} | {p2 for _, p2, _ in rep.collisions}
-    xy_only_pids = {p1 for p1, _, _ in rep.xy_only} | {p2 for _, p2, _ in rep.xy_only}
-    oob_pids = {pid for pid, _ in rep.out_of_bounds}
-
-    parts_payload: List[Dict[str, Any]] = []
-    for cfg, pl in zip(parts, prep.placements):
-        if pl.part_id in colliding_pids:
-            status = "collision"
-        elif pl.part_id in oob_pids:
-            status = "out_of_bounds"
-        elif pl.part_id in xy_only_pids:
-            status = "xy_only"
-        else:
-            status = "normal"
-        polys = [_polygon_rings_payload(poly) for poly in pl.global_footprint.geoms]
-        parts_payload.append({
-            "part_id": pl.part_id,
-            "geometry_source": cfg.geometry_source,
-            "coordinate_mode": cfg.coordinate_mode,
-            "melt_strategy": cfg.melt_strategy,
-            "cx_mm": round(pl.global_cx_mm, 3),
-            "cy_mm": round(pl.global_cy_mm, 3),
-            "layer_start": pl.layer_start,
-            "layer_end": pl.layer_end,
-            "status": status,
-            "polygons": polys,
-        })
-
-    return {
-        "csv_path": os.path.abspath(csv_path) if csv_path.strip() else "",
-        "base_plate_x_mm": gcfg.base_plate_x_mm,
-        "base_plate_y_mm": gcfg.base_plate_y_mm,
-        "has_severe_collision": rep.has_severe_collision,
-        "summary": rep.format_summary(),
-        "floating_z_warning": prep.floating_z_warning.strip(),
-        "collisions": [{"part_a": a, "part_b": b, "area_mm2": round(ar, 3)} for a, b, ar in rep.collisions],
-        "xy_only": [{"part_a": a, "part_b": b, "area_mm2": round(ar, 3)} for a, b, ar in rep.xy_only],
-        "out_of_bounds": [{"part_id": pid, "reason": rsn} for pid, rsn in rep.out_of_bounds],
-        "parts": parts_payload,
+        "truncated": len(entries) > 300,
+        "total_entries": len(entries),
     }
 
 
@@ -333,7 +289,7 @@ def load_compact_layers(
             vecs, source = _read_single_layer_vectors(
                 proj_meta["project_dir"], pid, lyr, include_disabled=include_disabled
             )
-            if lower_contour_only and eff_active is not None and lyr != eff_active:
+            if lower_contour_only and eff_active is not None and lyr != eff_active and source == "csv":
                 vecs = [v for v in vecs if v.zone in ("contour", "support")]
             if not vecs:
                 continue

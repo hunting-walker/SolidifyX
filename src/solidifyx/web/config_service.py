@@ -17,9 +17,16 @@ from ..csv_serializer import (
     validate_global_config,
     validate_part_config,
 )
-from ..models import GlobalConfig, PartConfig
+from ..layout_preview import preview_layout_from_configs
+from ..models import LINE_MELT_STRATEGIES, GlobalConfig, PartConfig
+from ..path_utils import (
+    compute_combined_cli_footprint,
+    find_suggested_support,
+    normalize_path_for_csv,
+    resolve_path_against_csv,
+)
 from ..version_info import get_resource_root
-from .serializers import preview_csv_layout, preview_layout_from_configs
+from .serializers import preview_csv_layout
 
 
 def _parse_float_seq(raw: Any, default: List[float]) -> List[float]:
@@ -65,40 +72,6 @@ def _coerce_value(val: Any, default_val: Any, field_name: str) -> Any:
     if isinstance(default_val, float):
         return float(val)
     return str(val)
-
-
-def resolve_path_against_csv(raw_path: str, csv_path: str = "") -> str:
-    """将可能相对 CSV 所在目录的路径解析为标准化绝对路径；空串保持为空。"""
-    cleaned = raw_path.replace('"', "").strip()
-    if not cleaned:
-        return ""
-    if os.path.isabs(cleaned):
-        return os.path.normpath(cleaned)
-    if csv_path.strip():
-        csv_dir = os.path.dirname(os.path.abspath(csv_path))
-        cand = os.path.normpath(os.path.join(csv_dir, cleaned))
-        if os.path.exists(cand) or not os.path.exists(cleaned):
-            return cand
-    return os.path.abspath(cleaned)
-
-
-def normalize_path_for_csv(
-    raw_path: str,
-    csv_path: str,
-    path_mode: Literal["relative", "absolute"] = "relative",
-) -> str:
-    """按 `path_mode` 规范化路径：同盘符且向上回溯 `<= 3` 层时写入 `/` 分隔相对路径。"""
-    abs_src = resolve_path_against_csv(raw_path, csv_path)
-    if not abs_src:
-        return ""
-    if path_mode == "absolute":
-        return abs_src
-    csv_dir = os.path.dirname(os.path.abspath(csv_path))
-    if os.path.splitdrive(abs_src)[0].lower() != os.path.splitdrive(csv_dir)[0].lower():
-        return abs_src
-    rel = os.path.relpath(abs_src, csv_dir).replace("\\", "/")
-    up_levels = sum(1 for seg in rel.split("/") if seg == "..")
-    return rel if up_levels <= 3 else abs_src
 
 
 _EXTRA_ERROR_KEY_TO_FIELD: Dict[str, str] = {
@@ -235,8 +208,9 @@ def preview_config_layout_payload(
     global_data: Dict[str, Any],
     parts_data: Sequence[Dict[str, Any]],
     csv_path: str = "",
+    skip_layout: bool = False,
 ) -> Dict[str, Any]:
-    """不落盘纯内存执行配置校验与基板排布预览，校验失败时返回结构化 `errors`。"""
+    """不落盘纯内存执行配置校验与可选基板排布预览，校验失败时返回结构化 `errors`。"""
     errors: List[Dict[str, Any]] = []
     gcfg: Optional[GlobalConfig] = None
     try:
@@ -285,6 +259,16 @@ def preview_config_layout_payload(
             "errors": errors,
             "layout_preview": None,
             "layout_error": "",
+            "layout_skipped": skip_layout,
+        }
+
+    if skip_layout:
+        return {
+            "valid": True,
+            "errors": [],
+            "layout_preview": None,
+            "layout_error": "",
+            "layout_skipped": True,
         }
 
     try:
@@ -294,6 +278,7 @@ def preview_config_layout_payload(
             "errors": [],
             "layout_preview": layout_preview,
             "layout_error": "",
+            "layout_skipped": False,
         }
     except Exception as exc:
         return {
@@ -301,6 +286,7 @@ def preview_config_layout_payload(
             "errors": [],
             "layout_preview": None,
             "layout_error": str(exc),
+            "layout_skipped": False,
         }
 
 
@@ -314,31 +300,17 @@ def apply_preset_payload(part_data: Dict[str, Any], preset_key: str) -> Dict[str
     return {"part": asdict(part)}
 
 
-def inspect_cli_payload(cli_path: str) -> Dict[str, Any]:
-    """预检 Magics `.cli` 摘要并自动识别同目录配套支撑 `*_support.cli`。"""
-    if not os.path.isfile(cli_path):
+def inspect_cli_payload(cli_path: str, csv_path: str = "") -> Dict[str, Any]:
+    """预检 Magics `.cli` 摘要（支持相对 CSV 路径解析）并自动识别配套支撑 `*_support.cli`。"""
+    resolved = resolve_path_against_csv(cli_path, csv_path)
+    if not resolved or not os.path.isfile(resolved):
         raise FileNotFoundError(f"未找到 CLI 文件: {cli_path}")
-    summary = inspect_cli_summary(cli_path)
+    summary = inspect_cli_summary(resolved)
     abs_cli = os.path.abspath(summary.file_path)
-    folder = os.path.dirname(abs_cli)
-    stem = os.path.splitext(os.path.basename(abs_cli))[0]
-
-    suggested_support = ""
-    if not stem.lower().endswith("_support"):
-        candidates = [os.path.join(folder, f"{stem}_support.cli")]
-        if stem.lower().endswith("_part"):
-            candidates.append(os.path.join(folder, f"{stem[:-5]}_support.cli"))
-        if "_" in stem:
-            candidates.append(os.path.join(folder, f"{stem.split('_')[0]}_support.cli"))
-        for cand in candidates:
-            if os.path.isfile(cand) and os.path.abspath(cand) != abs_cli:
-                suggested_support = os.path.abspath(cand)
-                break
-
     return {
         **asdict(summary),
         "is_floating_z": summary.is_floating_z,
-        "suggested_support_cli": suggested_support,
+        "suggested_support_cli": find_suggested_support(abs_cli),
     }
 
 
@@ -349,18 +321,23 @@ def generate_doe_grid_payload(
     gap_x_mm: float,
     gap_y_mm: float,
     delta_power_row_w: float,
-    delta_speed_col: float,
+    delta_speed_col: Optional[float] = None,
     start_part_id: int = 1,
+    csv_path: str = "",
 ) -> Dict[str, Any]:
-    """基于源零件生成居中无干涉的 `rows × cols` 正交工艺试验矩阵。"""
+    """基于源零件生成居中无干涉的 `rows × cols` 正交工艺试验矩阵（含支撑外扩包围盒）。"""
     pid0 = max(1, int(start_part_id))
     src = dict_to_part_config(part_data, part_id=pid0)
+    eff_cli = resolve_path_against_csv(src.cli_file_path, csv_path)
+    eff_sup = resolve_path_against_csv(src.support_cli_file_path, csv_path)
     fp_xy: Tuple[float, float]
-    if src.geometry_source == "cli" and src.cli_file_path and os.path.isfile(src.cli_file_path):
-        s = inspect_cli_summary(src.cli_file_path)
-        fp_xy = (max(s.size_x_mm, 0.5), max(s.size_y_mm, 0.5))
+    if src.geometry_source == "cli" and eff_cli and os.path.isfile(eff_cli):
+        fp_xy = compute_combined_cli_footprint(eff_cli, eff_sup)
     else:
         fp_xy = (max(src.sample_size_x_mm, 0.5), max(src.sample_size_y_mm, 0.5))
+
+    default_col_step = 100.0 if src.melt_strategy in LINE_MELT_STRATEGIES else 0.0005
+    eff_col_step = default_col_step if delta_speed_col is None else float(delta_speed_col)
 
     cloned = clone_part_as_doe_grid(
         source_part=src,
@@ -369,7 +346,7 @@ def generate_doe_grid_payload(
         gap_x_mm=gap_x_mm,
         gap_y_mm=gap_y_mm,
         delta_power_row_w=delta_power_row_w,
-        delta_speed_col=delta_speed_col,
+        delta_speed_col=eff_col_step,
         start_part_id=pid0,
         footprint_size_xy_mm=fp_xy,
     )
