@@ -31,6 +31,7 @@ export interface ConfigEditorHandle {
 
 interface ConfigEditorPanelProps {
   initialCsvPath: string;
+  width?: number;
   onClose: () => void;
   onLayoutPreviewChange?: (preview: LayoutPreviewResponse, fitTop?: boolean) => void;
   onActivePartIdChange?: (partId: number) => void;
@@ -157,6 +158,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
   (
     {
       initialCsvPath,
+      width,
       onClose,
       onLayoutPreviewChange,
       onActivePartIdChange,
@@ -650,7 +652,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
 
     if (!globalCfg || !currentPart) {
       return (
-        <aside className="config-panel">
+        <aside className="config-panel" style={width ? { width } : undefined}>
           <div className="config-scroll">
             <div style={{ color: "var(--text-muted)" }}>正在初始化配置工作台...</div>
           </div>
@@ -955,7 +957,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     };
 
     return (
-      <aside className="config-panel">
+      <aside className="config-panel" style={width ? { width } : undefined}>
         <div className="config-scroll">
           <div className="card">
             <div className="card-title">

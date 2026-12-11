@@ -1,0 +1,75 @@
+import React from "react";
+import { IconActivity, IconLayers, IconPanelLeft, IconProject, IconSliders } from "./Icons";
+
+export type RailSection = "project" | "config" | "inspect";
+
+interface ModeRailProps {
+  activeSection: RailSection;
+  leftCollapsed: boolean;
+  rightOpen: boolean;
+  selectedCount: number;
+  onSelectSection: (sec: RailSection) => void;
+  onToggleLeftCollapse: () => void;
+  onToggleRightDrawer: () => void;
+}
+
+export const ModeRail: React.FC<ModeRailProps> = ({
+  activeSection,
+  leftCollapsed,
+  rightOpen,
+  selectedCount,
+  onSelectSection,
+  onToggleLeftCollapse,
+  onToggleRightDrawer,
+}) => {
+  return (
+    <nav className="mode-rail" aria-label="工作台模式导航">
+      <div className="mode-rail-group">
+        <button
+          className={`rail-btn ${!leftCollapsed && activeSection === "project" ? "active" : ""}`}
+          title="工程管理：新建、打开工程与编译设置"
+          onClick={() => onSelectSection("project")}
+        >
+          <IconProject size={16} />
+          <span>工程</span>
+        </button>
+        <button
+          className={`rail-btn ${!leftCollapsed && activeSection === "config" ? "active" : ""}`}
+          title="配置与排布：可视化 CSV 编辑器与 2D 基板拖拽"
+          onClick={() => onSelectSection("config")}
+        >
+          <IconSliders size={16} />
+          <span>配置</span>
+        </button>
+        <button
+          className={`rail-btn ${!leftCollapsed && activeSection === "inspect" ? "active" : ""}`}
+          title="轨迹审图：分层剖切、分区过滤与着色映射"
+          onClick={() => onSelectSection("inspect")}
+        >
+          <IconLayers size={16} />
+          <span>审图</span>
+        </button>
+        <button
+          className={`rail-btn ${rightOpen ? "active" : ""}`}
+          title="精调与评估抽屉：逐向量改参、跨层规则与五维指标"
+          onClick={onToggleRightDrawer}
+        >
+          <IconActivity size={16} />
+          <span>精调</span>
+          {selectedCount > 0 && <span className="rail-badge-dot">{selectedCount > 99 ? "99+" : selectedCount}</span>}
+        </button>
+      </div>
+
+      <div className="mode-rail-group">
+        <button
+          className="rail-btn"
+          title={leftCollapsed ? "展开左侧工作面板" : "折叠左侧工作面板以最大化视口"}
+          onClick={onToggleLeftCollapse}
+        >
+          <IconPanelLeft size={16} />
+          <span>{leftCollapsed ? "展开" : "收起"}</span>
+        </button>
+      </div>
+    </nav>
+  );
+};

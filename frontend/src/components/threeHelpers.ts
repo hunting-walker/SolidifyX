@@ -92,6 +92,7 @@ function makeTextPlane(
   ctx.fillText(text, cv.width / 2, cv.height / 2);
   const tex = new THREE.CanvasTexture(cv);
   tex.minFilter = THREE.LinearFilter;
+  tex.userData.disposeWithGroup = true;
   const geom = new THREE.PlaneGeometry(widthMm, heightMm);
   const mat = new THREE.MeshBasicMaterial({
     map: tex,
@@ -297,7 +298,9 @@ export function disposeThreeGroup(group: THREE.Group): void {
       const mats = Array.isArray(m.material) ? m.material : [m.material];
       for (const mat of mats) {
         const basic = mat as THREE.MeshBasicMaterial | THREE.PointsMaterial;
-        if (basic.map) basic.map.dispose();
+        if (basic.map && basic.map.userData?.disposeWithGroup === true) {
+          basic.map.dispose();
+        }
         mat.dispose();
       }
     }
