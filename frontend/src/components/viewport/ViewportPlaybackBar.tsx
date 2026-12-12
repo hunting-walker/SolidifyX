@@ -1,10 +1,18 @@
 import React from "react";
-import { IconPause, IconPlay, IconRotateCcw } from "../Icons";
+import type { StackMode } from "../../types";
+import { IconLayers, IconPause, IconPlay, IconRotateCcw } from "../Icons";
 
 interface ViewportPlaybackBarProps {
   playbackRatio: number;
   playing: boolean;
+  playAllLayers: boolean;
+  playbackSpeed: 0.5 | 1 | 2 | 4;
+  activeLayer: number;
+  totalLayers: number;
+  stackMode: StackMode;
   onTogglePlay: () => void;
+  onTogglePlayAllLayers: () => void;
+  onCycleSpeed: () => void;
   onReset: () => void;
   onChangeRatio: (r: number) => void;
 }
@@ -12,10 +20,20 @@ interface ViewportPlaybackBarProps {
 export const ViewportPlaybackBar: React.FC<ViewportPlaybackBarProps> = ({
   playbackRatio,
   playing,
+  playAllLayers,
+  playbackSpeed,
+  activeLayer,
+  totalLayers,
+  stackMode,
   onTogglePlay,
+  onTogglePlayAllLayers,
+  onCycleSpeed,
   onReset,
   onChangeRatio,
 }) => {
+  const singlePlaying = playing && !playAllLayers;
+  const allPlaying = playing && playAllLayers;
+
   return (
     <div
       className="viewport-playback-bar"
@@ -25,12 +43,30 @@ export const ViewportPlaybackBar: React.FC<ViewportPlaybackBarProps> = ({
     >
       <button
         type="button"
-        className="btn primary icon-btn"
+        className={`btn icon-btn ${singlePlaying ? "primary" : ""}`}
         style={{ borderRadius: "999px", width: 26, height: 26, padding: 0 }}
-        title={playing ? "暂停回放" : "播放扫描时序"}
+        title={singlePlaying ? "暂停单层回放" : "播放当前层扫描时序"}
         onClick={onTogglePlay}
       >
-        {playing ? <IconPause size={12} /> : <IconPlay size={12} />}
+        {singlePlaying ? <IconPause size={12} /> : <IconPlay size={12} />}
+      </button>
+      <button
+        type="button"
+        className={`btn ${allPlaying ? "primary" : ""}`}
+        style={{
+          borderRadius: "999px",
+          padding: "3px 9px",
+          fontSize: 11,
+          whiteSpace: "nowrap",
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 4,
+        }}
+        title={allPlaying ? "暂停逐层全部播放" : "从当前层（若已在末层则从第 1 层）起逐层连续播放至顶层"}
+        onClick={onTogglePlayAllLayers}
+      >
+        {allPlaying ? <IconPause size={11} /> : <IconLayers size={11} />}
+        <span>{allPlaying ? "暂停全播" : "逐层全播"}</span>
       </button>
       <button
         type="button"
@@ -41,13 +77,29 @@ export const ViewportPlaybackBar: React.FC<ViewportPlaybackBarProps> = ({
       >
         <IconRotateCcw size={12} />
       </button>
+      <button
+        type="button"
+        className="btn tabular"
+        style={{
+          borderRadius: "999px",
+          padding: "2px 6px",
+          fontSize: 11,
+          fontFamily: "var(--font-mono)",
+          minWidth: 36,
+          whiteSpace: "nowrap",
+        }}
+        title="切换播放倍速 (0.5× / 1× / 2× / 4×)"
+        onClick={onCycleSpeed}
+      >
+        {playbackSpeed}×
+      </button>
       <input
         type="range"
         min={0.01}
         max={1.0}
         step={0.01}
         value={playbackRatio}
-        style={{ flex: 1 }}
+        style={{ flex: 1, minWidth: 90 }}
         onChange={(e) => onChangeRatio(Number(e.target.value))}
       />
       <span
@@ -56,11 +108,13 @@ export const ViewportPlaybackBar: React.FC<ViewportPlaybackBarProps> = ({
           fontFamily: "var(--font-mono)",
           fontSize: 11,
           color: "var(--text-main)",
-          minWidth: 38,
+          whiteSpace: "nowrap",
           textAlign: "right",
         }}
       >
-        {Math.round(playbackRatio * 100)}%
+        {stackMode === "range"
+          ? `${Math.round(playbackRatio * 100)}%`
+          : `L${activeLayer}/${totalLayers} · ${Math.round(playbackRatio * 100)}%`}
       </span>
     </div>
   );

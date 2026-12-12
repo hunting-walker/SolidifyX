@@ -95,11 +95,16 @@ export const App: React.FC = () => {
   const [visibleZones, setVisibleZones] = useState<Record<ZoneKey, boolean>>(ALL_ZONES_ON);
   const [showSpots, setShowSpots] = useState(true);
   const [showJumps, setShowJumps] = useState(false);
-  const [showArrows, setShowArrows] = useState(false);
+  const [showArrows, setShowArrows] = useState(true);
 
   const [layerData, setLayerData] = useState<LayerQueryResponse | null>(null);
   const [playbackRatio, setPlaybackRatio] = useState(1.0);
   const [playing, setPlaying] = useState(false);
+  const [playAllLayers, setPlayAllLayers] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState<0.5 | 1 | 2 | 4>(1);
+  const [loadedLayerKey, setLoadedLayerKey] = useState("");
+  const playAllLayersRef = useRef(playAllLayers);
+  playAllLayersRef.current = playAllLayers;
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [logFilter, setLogFilter] = useState<"ALL" | "WARN" | "ERROR">("ALL");
@@ -147,6 +152,8 @@ export const App: React.FC = () => {
       setPartFilter("all");
       setPlaybackRatio(1.0);
       setPlaying(false);
+      setPlayAllLayers(false);
+      setLoadedLayerKey("");
       if (maxLyr > 50) setStackMode("single");
 
       const totalH = res.layer_z_mm[String(maxLyr)] || maxLyr * 0.03;
@@ -180,12 +187,33 @@ export const App: React.FC = () => {
   }, []);
 
   const fetchLowerContourOnly = stackMode === "cutaway3d" && lowerContourOnly;
+  const totalLayers = Math.max(1, project?.manifest.total_layers || 1);
+  const clampedActiveLayer = Math.max(1, Math.min(totalLayers, activeLayer));
+  const currentLayerReqKey =
+    project && displayMode === "toolpath"
+      ? `${project.project_dir}|${clampedActiveLayer}|${partFilter}|${stackMode}|${rangeStart}|${rangeEnd}|${ghostPrev}|${includeDisabled}|${fetchLowerContourOnly}|${layerReloadSeq}`
+      : "";
+  const isLayerReady = Boolean(currentLayerReqKey && loadedLayerKey === currentLayerReqKey);
+  const hasActiveLayerVectors = Boolean(
+    layerData &&
+      layerData.slices.some((sl) => (stackMode === "range" || sl.layer_num === clampedActiveLayer) && sl.count > 0)
+  );
+
+  const stopPlayback = () => {
+    setPlaying(false);
+    setPlayAllLayers(false);
+  };
+
+  const handleUserActiveLayerChange = (nextLayer: number) => {
+    stopPlayback();
+    setActiveLayer(nextLayer);
+  };
 
   useEffect(() => {
     if (!project || displayMode !== "toolpath") return;
     const ac = new AbortController();
-    const total = Math.max(1, project.manifest.total_layers || 1);
-    const lyr = Math.max(1, Math.min(total, activeLayer));
+    const lyr = clampedActiveLayer;
+    const reqKey = currentLayerReqKey;
 
     const queryParams =
       stackMode === "cutaway3d"
@@ -197,14 +225,19 @@ export const App: React.FC = () => {
           ? { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, layerStart: rangeStart, layerEnd: rangeEnd, includeDisabled, signal: ac.signal }
           : { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, includePrev: ghostPrev, includeDisabled, signal: ac.signal };
 
-    const delayMs = stackMode === "cutaway3d" ? 80 : 35;
+    const delayMs = playAllLayersRef.current ? 0 : stackMode === "cutaway3d" ? 80 : 35;
     const timer = window.setTimeout(() => {
       void fetchLayerData(queryParams)
         .then((res) => {
-          if (!ac.signal.aborted) setLayerData(res);
+          if (!ac.signal.aborted) {
+            setLayerData(res);
+            setLoadedLayerKey(reqKey);
+          }
         })
         .catch((e) => {
           if (ac.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
+          setPlaying(false);
+          setPlayAllLayers(false);
           pushLog("ERROR", `读取层轨迹失败: ${e instanceof Error ? e.message : String(e)}`);
         });
     }, delayMs);
@@ -213,7 +246,7 @@ export const App: React.FC = () => {
       window.clearTimeout(timer);
       ac.abort();
     };
-  }, [project, displayMode, stackMode, partFilter, activeLayer, rangeStart, rangeEnd, ghostPrev, includeDisabled, fetchLowerContourOnly, layerReloadSeq]);
+  }, [project, displayMode, stackMode, partFilter, clampedActiveLayer, rangeStart, rangeEnd, ghostPrev, includeDisabled, fetchLowerContourOnly, layerReloadSeq, currentLayerReqKey]);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -224,9 +257,11 @@ export const App: React.FC = () => {
       const maxL = Math.max(1, project.manifest.total_layers || 1);
       if (ev.key === "ArrowLeft" || ev.key === "ArrowDown") {
         if (ev.key === "ArrowDown") ev.preventDefault();
+        stopPlayback();
         setActiveLayer((v) => Math.max(1, v - 1));
       } else if (ev.key === "ArrowRight" || ev.key === "ArrowUp") {
         if (ev.key === "ArrowUp") ev.preventDefault();
+        stopPlayback();
         setActiveLayer((v) => Math.min(maxL, v + 1));
       }
     };
@@ -239,16 +274,34 @@ export const App: React.FC = () => {
   }, [activeLayer, partFilter]);
 
   useEffect(() => {
-    if (!playing) return;
-    const timer = window.setInterval(() => {
-      setPlaybackRatio((prev) => Math.min(1.0, prev + 0.02));
-    }, 33);
-    return () => window.clearInterval(timer);
-  }, [playing]);
+    if (!project || displayMode !== "toolpath") {
+      stopPlayback();
+    }
+  }, [project, displayMode]);
 
   useEffect(() => {
-    if (playing && playbackRatio >= 1.0) setPlaying(false);
-  }, [playing, playbackRatio]);
+    if (!playing || !isLayerReady) return;
+    if (playAllLayers && !hasActiveLayerVectors) return;
+    const timer = window.setInterval(() => {
+      setPlaybackRatio((prev) => Math.min(1.0, prev + 0.015 * playbackSpeed));
+    }, 33);
+    return () => window.clearInterval(timer);
+  }, [playing, isLayerReady, playAllLayers, hasActiveLayerVectors, playbackSpeed]);
+
+  useEffect(() => {
+    if (!playing || !isLayerReady) return;
+    const layerDone = playbackRatio >= 1.0 || (playAllLayers && !hasActiveLayerVectors);
+    if (!layerDone) return;
+    if (playAllLayers && stackMode !== "range" && clampedActiveLayer < totalLayers) {
+      const pauseMs = !hasActiveLayerVectors ? 60 : Math.round(160 / Math.max(1, playbackSpeed));
+      const timer = window.setTimeout(() => {
+        setPlaybackRatio(0.01);
+        setActiveLayer((v) => Math.min(totalLayers, v + 1));
+      }, pauseMs);
+      return () => window.clearTimeout(timer);
+    }
+    stopPlayback();
+  }, [playing, isLayerReady, playbackRatio, playAllLayers, hasActiveLayerVectors, stackMode, clampedActiveLayer, totalLayers, playbackSpeed]);
 
   useEffect(() => {
     return () => {
@@ -439,7 +492,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const totalLayers = Math.max(1, project?.manifest.total_layers || 1);
   const selectedVecKeys = useMemo(() => selectedVectors.map(vectorKeyOf), [selectedVectors]);
   const activeGasAngle = useMemo(() => {
     const lpPart = layoutPreview?.parts[0];
@@ -575,8 +627,14 @@ export const App: React.FC = () => {
             showArrows={showArrows}
             showChamberEnvelope={showChamberEnvelope}
             layerData={layerData}
-            onPartFilterChange={setPartFilter}
-            onStackModeChange={setStackMode}
+            onPartFilterChange={(v) => {
+              stopPlayback();
+              setPartFilter(v);
+            }}
+            onStackModeChange={(m) => {
+              if (m === "range") stopPlayback();
+              setStackMode(m);
+            }}
             onRangeStartChange={setRangeStart}
             onRangeEndChange={setRangeEnd}
             onGhostPrevChange={setGhostPrev}
@@ -618,6 +676,8 @@ export const App: React.FC = () => {
           showArrows={showArrows}
           playbackRatio={playbackRatio}
           playing={playing}
+          playAllLayers={playAllLayers}
+          playbackSpeed={playbackSpeed}
           basePlateX={layoutPreview?.base_plate_x_mm || project?.manifest.base_plate_x_mm || 100}
           basePlateY={layoutPreview?.base_plate_y_mm || project?.manifest.base_plate_y_mm || 100}
           gasFlowAngleDeg={activeGasAngle}
@@ -660,13 +720,39 @@ export const App: React.FC = () => {
               setViewMode("2d");
             }
           }}
-          onActiveLayerChange={setActiveLayer}
+          onActiveLayerChange={handleUserActiveLayerChange}
           onTogglePlay={() => {
-            if (playbackRatio >= 0.99) setPlaybackRatio(0.02);
-            setPlaying((p) => !p);
+            if (playing) {
+              stopPlayback();
+              return;
+            }
+            setPlayAllLayers(false);
+            if (playbackRatio >= 0.99) setPlaybackRatio(0.01);
+            setPlaying(true);
+          }}
+          onTogglePlayAllLayers={() => {
+            if (!project) return;
+            if (playing && playAllLayers) {
+              stopPlayback();
+              return;
+            }
+            if (stackMode === "range") {
+              setStackMode(totalLayers > 50 ? "single" : "cutaway3d");
+            }
+            if (clampedActiveLayer >= totalLayers && playbackRatio >= 0.99) {
+              setActiveLayer(1);
+              setPlaybackRatio(0.01);
+            } else if (playbackRatio >= 0.99) {
+              setPlaybackRatio(0.01);
+            }
+            setPlayAllLayers(true);
+            setPlaying(true);
+          }}
+          onCyclePlaybackSpeed={() => {
+            setPlaybackSpeed((prev) => (prev === 0.5 ? 1 : prev === 1 ? 2 : prev === 2 ? 4 : 0.5));
           }}
           onPlaybackRatioChange={(r) => {
-            setPlaying(false);
+            stopPlayback();
             setPlaybackRatio(r);
           }}
           onEmptyNewProject={() => setWizardOpen(true)}

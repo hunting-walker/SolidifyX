@@ -9,6 +9,10 @@ interface ViewportVectorHudProps {
 }
 
 export const ViewportVectorHud: React.FC<ViewportVectorHudProps> = ({ pickedVec, onClose }) => {
+  const angleDeg = !pickedVec.is_spot
+    ? (Math.atan2(pickedVec.y2 - pickedVec.y1, pickedVec.x2 - pickedVec.x1) * 180) / Math.PI
+    : 0;
+
   return (
     <div
       className="hud-card"
@@ -59,15 +63,29 @@ export const ViewportVectorHud: React.FC<ViewportVectorHudProps> = ({ pickedVec,
         <span>
           {pickedVec.length_mm.toFixed(3)} mm · Isl={pickedVec.island_id} R={pickedVec.round_id}
         </span>
+        {!pickedVec.is_spot && (
+          <>
+            <span className="hud-k">扫描方向</span>
+            <span>
+              {angleDeg.toFixed(1)}° · <span style={{ color: "#10b981" }}>●起</span> →{" "}
+              <span style={{ color: "#f97316" }}>▲终</span>
+              {pickedVec.reverse_dir ? " [已翻转]" : ""}
+            </span>
+          </>
+        )}
         <span className="hud-k">前后等待</span>
         <span>
           {pickedVec.before_wait_s.toFixed(4)}s / {pickedVec.after_wait_s.toFixed(4)}s
         </span>
-        <span className="hud-k">局部起点</span>
+        <span className="hud-k">
+          <span style={{ color: "#10b981" }}>●</span> 局部起点
+        </span>
         <span>
           ({pickedVec.x1.toFixed(3)}, {pickedVec.y1.toFixed(3)})
         </span>
-        <span className="hud-k">局部终点</span>
+        <span className="hud-k">
+          <span style={{ color: "#f97316" }}>▲</span> 局部终点
+        </span>
         <span>
           ({pickedVec.x2.toFixed(3)}, {pickedVec.y2.toFixed(3)})
         </span>

@@ -42,7 +42,7 @@ export interface BuildSceneResult {
   topLinesObj: THREE.LineSegments | null;
   topSpotsObj: THREE.Points | null;
   topJumpsObj: THREE.LineSegments | null;
-  topArrowsObj: THREE.LineSegments | null;
+  topArrowsObj: THREE.Mesh | null;
   pickList: TopPickEntry[];
   timeline: PlaybackStep[];
   bounds: RawBounds;
@@ -105,7 +105,7 @@ export function buildToolpathOrLayoutScene(params: {
   let topLinesObj: THREE.LineSegments | null = null;
   let topSpotsObj: THREE.Points | null = null;
   let topJumpsObj: THREE.LineSegments | null = null;
-  let topArrowsObj: THREE.LineSegments | null = null;
+  let topArrowsObj: THREE.Mesh | null = null;
 
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
   const expandBox = (x: number, y: number, z: number) => {
@@ -299,23 +299,44 @@ export function buildToolpathOrLayoutScene(params: {
             }
           } else {
             topLinePos.push(gx1, gy1, sl.z_mm, gx2, gy2, sl.z_mm);
-            topLineCol.push(r, g, b, r, g, b);
-
             if (showArrows) {
+              const sr = r * 0.52;
+              const sg = g * 0.52;
+              const sb = b * 0.52;
+              const er = Math.min(1, r * 1.18 + 0.14);
+              const eg = Math.min(1, g * 1.18 + 0.14);
+              const eb = Math.min(1, b * 1.18 + 0.14);
+              topLineCol.push(sr, sg, sb, er, eg, eb);
+
               const dx = gx2 - gx1;
               const dy = gy2 - gy1;
               const l = Math.hypot(dx, dy);
-              if (l > 0.08) {
+              if (l > 0.03) {
                 const ux = dx / l;
                 const uy = dy / l;
-                const hl = Math.min(0.14, l * 0.28);
-                const mx = gx1 + dx * 0.68;
-                const my = gy1 + dy * 0.68;
+                const px = -uy;
+                const py = ux;
+                const headLen = Math.min(0.32, Math.max(0.06, l * 0.22));
+                const headHalfW = Math.min(0.11, headLen * 0.4);
+                const az = sl.z_mm + 0.004;
+                const tx = gx1 + dx * 0.66;
+                const ty = gy1 + dy * 0.66;
+                const bx = tx - ux * headLen;
+                const by = ty - uy * headLen;
                 arrowPos.push(
-                  mx, my, sl.z_mm + 0.002, mx - hl * (ux * 0.85 - uy * 0.5), my - hl * (uy * 0.85 + ux * 0.5), sl.z_mm + 0.002,
-                  mx, my, sl.z_mm + 0.002, mx - hl * (ux * 0.85 + uy * 0.5), my - hl * (uy * 0.85 - ux * 0.5), sl.z_mm + 0.002
+                  tx,
+                  ty,
+                  az,
+                  bx + px * headHalfW,
+                  by + py * headHalfW,
+                  az,
+                  bx - px * headHalfW,
+                  by - py * headHalfW,
+                  az
                 );
               }
+            } else {
+              topLineCol.push(r, g, b, r, g, b);
             }
           }
 
@@ -368,22 +389,29 @@ export function buildToolpathOrLayoutScene(params: {
       worldGroup.add(topJumpsObj);
     }
 
-    if (arrowPos.length > 0) {
-      const ag = new THREE.BufferGeometry();
-      ag.setAttribute("position", new THREE.Float32BufferAttribute(arrowPos, 3));
-      topArrowsObj = new THREE.LineSegments(
-        ag,
-        new THREE.LineBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: 0.72 })
-      );
-      worldGroup.add(topArrowsObj);
-    }
-
     if (topLinePos.length > 0) {
       const tg = new THREE.BufferGeometry();
       tg.setAttribute("position", new THREE.Float32BufferAttribute(topLinePos, 3));
       tg.setAttribute("color", new THREE.Float32BufferAttribute(topLineCol, 3));
       topLinesObj = new THREE.LineSegments(tg, new THREE.LineBasicMaterial({ vertexColors: true }));
       worldGroup.add(topLinesObj);
+    }
+
+    if (arrowPos.length > 0) {
+      const ag = new THREE.BufferGeometry();
+      ag.setAttribute("position", new THREE.Float32BufferAttribute(arrowPos, 3));
+      topArrowsObj = new THREE.Mesh(
+        ag,
+        new THREE.MeshBasicMaterial({
+          color: 0xfef08a,
+          transparent: true,
+          opacity: 0.92,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      topArrowsObj.renderOrder = 2;
+      worldGroup.add(topArrowsObj);
     }
 
     if (topSpotPos.length > 0) {

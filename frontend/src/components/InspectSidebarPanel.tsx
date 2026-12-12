@@ -150,7 +150,7 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
           </div>
         ) : (
           <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-            请使用视口右侧 Z 轴层滑块或键盘 <code>←</code> / <code>→</code> 切层。
+            请使用视口右侧 Z 轴层滑块或键盘 <code>←</code> / <code>→</code> / <code>↑</code> / <code>↓</code> 切层。
           </div>
         )}
 

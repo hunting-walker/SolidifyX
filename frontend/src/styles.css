@@ -1284,8 +1284,8 @@ select.input-error {
   align-items: center;
   gap: 8px;
   padding: 6px 12px;
-  min-width: 300px;
-  max-width: 460px;
+  min-width: 380px;
+  max-width: 560px;
   background: rgba(24, 25, 28, 0.90);
   backdrop-filter: blur(8px);
   border: 1px solid var(--border-bright);
