@@ -79,10 +79,12 @@ interface ThreeViewportProps {
   selectedLayoutPartId?: number | null;
   onLayoutPartSelect?: (partId: number) => void;
   onLayoutPartMove?: (partId: number, nextCx: number, nextCy: number) => void;
+  fitRequest?: { id: number; preset: CameraPreset; targetMode?: "layout" | "toolpath" } | null;
 }
 
 export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps>(
   (props, ref) => {
+    const wrapRef = useRef<HTMLDivElement | null>(null);
     const hostRef = useRef<HTMLDivElement | null>(null);
     const viewCubeRef = useRef<ViewCubeHandle | null>(null);
     const cursorTextRef = useRef<HTMLSpanElement | null>(null);
@@ -92,6 +94,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     const dragMovedRef = useRef(false);
     const marqueeStartRef = useRef<{ x: number; y: number } | null>(null);
     const capturedPointerIdRef = useRef<number | null>(null);
+    const releasedPointerIdRef = useRef<number | null>(null);
     const playbackRatioRef = useRef(props.playbackRatio);
     playbackRatioRef.current = props.playbackRatio;
     const pickedInfoMapRef = useRef<Map<string, PickedVectorInfo>>(new Map());
@@ -128,6 +131,17 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       curCy: number;
       canDrag: boolean;
     } | null>(null);
+    const pendingDragRef = useRef<{
+      partId: number;
+      origCx: number;
+      origCy: number;
+      curCx: number;
+      curCy: number;
+      canDrag: boolean;
+    } | null>(null);
+    const lastLayoutPreviewRef = useRef<LayoutPreviewResponse | null>(null);
+    const lastFitRequestIdRef = useRef<number>(0);
+    const handleHostPointerDownCaptureRef = useRef<(e: PointerEvent) => void>(() => {});
     const [layoutHudNotice, setLayoutHudNotice] = useState<string>("");
     const [layoutDragHud, setLayoutDragHud] = useState<{ partId: number; cx: number; cy: number; snap: string } | null>(null);
     const propsRef = useRef(props);
@@ -257,6 +271,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
 
       const c = boundsCenterRef.current;
       const r = Math.max(boundsRadiusRef.current, 6);
+      const prevTarget = ctrl.target.clone();
       ctrl.target.copy(c);
 
       if (mode === "2d" || preset === "top") {
@@ -286,7 +301,12 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       ctrl.enableRotate = true;
       ctrl.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
       const dist = r * 2.15;
-      if (preset === "top") persp.position.set(c.x, c.y - 0.01, c.z + dist * 1.2);
+      if (preset === "fit") {
+        const dir = new THREE.Vector3().subVectors(persp.position, prevTarget);
+        if (dir.lengthSq() < 1e-6) dir.set(0.72, -0.85, 0.72);
+        dir.normalize().multiplyScalar(dist * 1.25);
+        persp.position.copy(c).add(dir);
+      } else if (preset === "top") persp.position.set(c.x, c.y - 0.01, c.z + dist * 1.2);
       else if (preset === "front") persp.position.set(c.x, c.y - dist * 1.2, c.z + r * 0.25);
       else if (preset === "right") persp.position.set(c.x + dist * 1.2, c.y, c.z + r * 0.25);
       else persp.position.set(c.x + dist * 0.72, c.y - dist * 0.85, c.z + dist * 0.72);
@@ -329,6 +349,9 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       orthoCamRef.current = ortho;
 
       activeCamRef.current = props.viewMode === "2d" ? ortho : persp;
+      const onHostPointerDownCapture = (e: PointerEvent) => handleHostPointerDownCaptureRef.current(e);
+      host.addEventListener("pointerdown", onHostPointerDownCapture, { capture: true });
+
       const controls = new OrbitControls(activeCamRef.current, renderer.domElement);
       controls.enableDamping = true;
       controls.dampingFactor = 0.12;
@@ -369,7 +392,12 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       ro.observe(host);
 
       return () => {
-        if (rafHandleRef.current !== 0) cancelAnimationFrame(rafHandleRef.current);
+        if (rafHandleRef.current !== 0) {
+          cancelAnimationFrame(rafHandleRef.current);
+          rafHandleRef.current = 0;
+        }
+        settleFramesRef.current = 0;
+        host.removeEventListener("pointerdown", onHostPointerDownCapture, { capture: true });
         ro.disconnect();
         controls.removeEventListener("change", onCtrlChange);
         controls.dispose();
@@ -384,39 +412,10 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     }, []);
 
     useEffect(() => {
-      disposeThreeGroup(plateGroupRef.current);
-      plateGroupRef.current.add(
-        buildBuildPlateGroup(props.basePlateX, props.basePlateY, {
-          gasFlowAngleDeg: props.gasFlowAngleDeg ?? 0,
-          showGasFlow: true,
-          showChamberEnvelope: props.viewMode === "3d" && Boolean(props.showChamberEnvelope),
-          chamberHeightMm: Math.max(18, (rawBoundsRef.current.maxZ || 1.2) * props.zScale * 1.25),
-        })
-      );
-      scheduleRender(2);
-    }, [props.basePlateX, props.basePlateY, props.gasFlowAngleDeg, props.showChamberEnvelope, props.viewMode, props.zScale]);
-
-    useEffect(() => {
-      applyPresetInternal(props.viewMode === "2d" ? "top" : "iso", props.viewMode);
-    }, [props.viewMode]);
-
-    useEffect(() => {
-      if (props.displayMode !== "layout") {
-        setLayoutHudNotice("");
-        setLayoutDragHud(null);
+      if (props.layoutPreview !== lastLayoutPreviewRef.current || props.displayMode !== "layout") {
+        lastLayoutPreviewRef.current = props.layoutPreview;
+        pendingDragRef.current = null;
       }
-      scheduleRender(2);
-    }, [props.displayMode]);
-
-    useEffect(() => {
-      worldGroupRef.current.scale.set(1, 1, props.zScale);
-      highlightGroupRef.current.scale.set(1, 1, props.zScale);
-      syncScaledBounds(props.zScale);
-      applyPlaybackDrawRange();
-      scheduleRender(2);
-    }, [props.zScale, props.basePlateX, props.basePlateY]);
-
-    useEffect(() => {
       const grp = worldGroupRef.current;
       disposeThreeGroup(grp);
       pickedInfoMapRef.current.clear();
@@ -427,7 +426,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         layoutPreview: props.layoutPreview,
         selectedLayoutPartId: props.selectedLayoutPartId,
         layoutPartGroups: layoutPartGroupsRef.current,
-        activeDrag: layoutDragRef.current,
+        activeDrag: layoutDragRef.current ?? pendingDragRef.current,
         layerData: props.layerData,
         stackMode: props.stackMode,
         activeLayer: props.activeLayer,
@@ -467,6 +466,62 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       props.showJumps,
       props.showArrows,
     ]);
+
+    useEffect(() => {
+      worldGroupRef.current.scale.set(1, 1, props.zScale);
+      highlightGroupRef.current.scale.set(1, 1, props.zScale);
+      syncScaledBounds(props.zScale);
+      applyPlaybackDrawRange();
+      scheduleRender(2);
+    }, [props.zScale, props.basePlateX, props.basePlateY]);
+
+    useEffect(() => {
+      disposeThreeGroup(plateGroupRef.current);
+      plateGroupRef.current.add(
+        buildBuildPlateGroup(props.basePlateX, props.basePlateY, {
+          gasFlowAngleDeg: props.gasFlowAngleDeg ?? 0,
+          showGasFlow: true,
+          showChamberEnvelope: props.viewMode === "3d" && Boolean(props.showChamberEnvelope),
+          chamberHeightMm: Math.max(18, (rawBoundsRef.current.maxZ || 1.2) * props.zScale * 1.25),
+        })
+      );
+      scheduleRender(2);
+    }, [
+      props.basePlateX,
+      props.basePlateY,
+      props.gasFlowAngleDeg,
+      props.showChamberEnvelope,
+      props.viewMode,
+      props.zScale,
+      props.layerData,
+      props.displayMode,
+      props.stackMode,
+      props.activeLayer,
+    ]);
+
+    useEffect(() => {
+      applyPresetInternal(props.viewMode === "2d" ? "top" : "iso", props.viewMode);
+    }, [props.viewMode]);
+
+    useEffect(() => {
+      const req = props.fitRequest;
+      if (!req || req.id === lastFitRequestIdRef.current) return;
+      if (req.targetMode && req.targetMode !== props.displayMode) return;
+      const hasReadyData =
+        (props.displayMode === "layout" && Boolean(props.layoutPreview)) ||
+        (props.displayMode === "toolpath" && Boolean(props.layerData));
+      if (!hasReadyData) return;
+      lastFitRequestIdRef.current = req.id;
+      applyPresetInternal(req.preset, props.viewMode);
+    }, [props.fitRequest, props.displayMode, props.layoutPreview, props.layerData, props.viewMode]);
+
+    useEffect(() => {
+      if (props.displayMode !== "layout") {
+        setLayoutHudNotice("");
+        setLayoutDragHud(null);
+      }
+      scheduleRender(2);
+    }, [props.displayMode]);
 
     useEffect(() => {
       applyPlaybackDrawRange();
@@ -519,7 +574,17 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         }
       }
       scheduleRender(1);
-    }, [props.selectedVecKeys, props.activeRoi, props.layerData, props.activeLayer, props.displayMode]);
+    }, [
+      props.selectedVecKeys,
+      props.activeRoi,
+      props.layerData,
+      props.activeLayer,
+      props.displayMode,
+      props.visibleZones,
+      props.showSpots,
+      props.stackMode,
+      props.lowerContourOnly,
+    ]);
 
     const unprojectToBuildPlane = (clientX: number, clientY: number): THREE.Vector3 | null => {
       const host = hostRef.current;
@@ -533,21 +598,29 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       return raycasterRef.current.ray.intersectPlane(planeRef.current, hitPtRef.current) ? hitPtRef.current : null;
     };
 
-    const releaseMarqueeCapture = (el: HTMLDivElement, pointerId?: number) => {
+    const releaseMarqueeCapture = (el: HTMLDivElement, pointerId?: number, fromNormalUp = false) => {
       const pid = pointerId ?? capturedPointerIdRef.current;
       capturedPointerIdRef.current = null;
       if (pid !== null && pid !== undefined) {
         try {
-          if (typeof el.hasPointerCapture !== "function" || el.hasPointerCapture(pid)) el.releasePointerCapture(pid);
+          if (typeof el.hasPointerCapture !== "function" || el.hasPointerCapture(pid)) {
+            if (fromNormalUp) releasedPointerIdRef.current = pid;
+            el.releasePointerCapture(pid);
+          }
         } catch {
-          /* ignore */
+          releasedPointerIdRef.current = null;
         }
       }
     };
 
-    const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    handleHostPointerDownCaptureRef.current = (e: PointerEvent) => {
       const host = hostRef.current;
-      if (!host) return;
+      const wrap = wrapRef.current;
+      const domEl = rendererRef.current?.domElement;
+      if (!host || !wrap || !domEl) return;
+      if (e.target !== domEl && e.target !== host) return;
+
+      releasedPointerIdRef.current = null;
       const rect = host.getBoundingClientRect();
       const lx = e.clientX - rect.left;
       const ly = e.clientY - rect.top;
@@ -557,11 +630,21 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       if (e.button === 0 && props.displayMode === "layout" && props.layoutPreview) {
         const hitPt = unprojectToBuildPlane(e.clientX, e.clientY);
         if (hitPt) {
-          const hitPart = [...props.layoutPreview.parts].reverse().find((pt) => pointInLayoutPart(hitPt.x, hitPt.y, pt));
+          const pending = pendingDragRef.current;
+          const getPendingOffset = (partId: number) =>
+            pending && pending.canDrag && pending.partId === partId
+              ? { dx: pending.curCx - pending.origCx, dy: pending.curCy - pending.origCy }
+              : { dx: 0, dy: 0 };
+          const hitPart = [...props.layoutPreview.parts].reverse().find((pt) => {
+            const { dx, dy } = getPendingOffset(pt.part_id);
+            return pointInLayoutPart(hitPt.x - dx, hitPt.y - dy, pt);
+          });
           if (hitPart) {
             props.onLayoutPartSelect?.(hitPart.part_id);
             const isKeepMagics = hitPart.geometry_source === "cli" && hitPart.coordinate_mode !== "override";
             if (props.viewMode === "2d") {
+              e.preventDefault();
+              e.stopPropagation();
               setLayoutHudNotice("");
               if (!props.allowLayoutDrag) {
                 setLayoutHudNotice("只读排布预览：切入左侧「配置」面板后可拖拽调整坐标");
@@ -571,18 +654,22 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
                   origCx: hitPart.cx_mm, origCy: hitPart.cy_mm, curCx: hitPart.cx_mm, curCy: hitPart.cy_mm, canDrag: false,
                 };
               } else {
+                const { dx, dy } = getPendingOffset(hitPart.part_id);
+                const curCx = Number((hitPart.cx_mm + dx).toFixed(3));
+                const curCy = Number((hitPart.cy_mm + dy).toFixed(3));
+                pendingDragRef.current = null;
                 if (controlsRef.current) controlsRef.current.enabled = false;
                 try {
-                  e.currentTarget.setPointerCapture(e.pointerId);
+                  wrap.setPointerCapture(e.pointerId);
                   capturedPointerIdRef.current = e.pointerId;
                 } catch {
                   capturedPointerIdRef.current = null;
                 }
                 layoutDragRef.current = {
-                  partId: hitPart.part_id, startWorldX: hitPt.x, startWorldY: hitPt.y,
-                  origCx: hitPart.cx_mm, origCy: hitPart.cy_mm, curCx: hitPart.cx_mm, curCy: hitPart.cy_mm, canDrag: true,
+                  partId: hitPart.part_id, startWorldX: hitPt.x - dx, startWorldY: hitPt.y - dy,
+                  origCx: hitPart.cx_mm, origCy: hitPart.cy_mm, curCx, curCy, canDrag: true,
                 };
-                setLayoutDragHud({ partId: hitPart.part_id, cx: hitPart.cx_mm, cy: hitPart.cy_mm, snap: "" });
+                setLayoutDragHud({ partId: hitPart.part_id, cx: curCx, cy: curCy, snap: "" });
               }
             }
             return;
@@ -593,9 +680,11 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       }
 
       if (e.button === 0 && props.displayMode === "toolpath" && (props.roiToolActive || (e.shiftKey && props.viewMode === "2d"))) {
+        e.preventDefault();
+        e.stopPropagation();
         if (controlsRef.current) controlsRef.current.enabled = false;
         try {
-          e.currentTarget.setPointerCapture(e.pointerId);
+          wrap.setPointerCapture(e.pointerId);
           capturedPointerIdRef.current = e.pointerId;
         } catch {
           capturedPointerIdRef.current = null;
@@ -608,6 +697,12 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
       const host = hostRef.current;
       if (!host) return;
+      if (e.pointerType === "mouse" && e.buttons === 0 && capturedPointerIdRef.current === null) {
+        pointerDownPosRef.current = null;
+        if (layoutDragRef.current && !layoutDragRef.current.canDrag) {
+          layoutDragRef.current = null;
+        }
+      }
       const rect = host.getBoundingClientRect();
       const lx = e.clientX - rect.left;
       const ly = e.clientY - rect.top;
@@ -656,12 +751,25 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       marqueeStartRef.current = null;
       pointerDownPosRef.current = null;
       if (controlsRef.current) controlsRef.current.enabled = true;
-      releaseMarqueeCapture(e.currentTarget, e.pointerId);
+      releaseMarqueeCapture(e.currentTarget, e.pointerId, true);
 
       if (drag) {
         if (drag.canDrag) {
           setLayoutDragHud(null);
-          if (Math.hypot(drag.curCx - drag.origCx, drag.curCy - drag.origCy) > 1e-4) {
+          const hasOffset = Math.hypot(drag.curCx - drag.origCx, drag.curCy - drag.origCy) > 1e-4;
+          if (hasOffset) {
+            pendingDragRef.current = {
+              partId: drag.partId,
+              origCx: drag.origCx,
+              origCy: drag.origCy,
+              curCx: drag.curCx,
+              curCy: drag.curCy,
+              canDrag: true,
+            };
+          } else {
+            pendingDragRef.current = null;
+          }
+          if (hasOffset || dragMovedRef.current) {
             props.onLayoutPartMove?.(drag.partId, drag.curCx, drag.curCy);
           }
         }
@@ -724,8 +832,17 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       props.onRoiToolChange(false);
     };
 
-    const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
-      releaseMarqueeCapture(e.currentTarget, e.pointerId);
+    const abortActiveInteraction = (el: HTMLDivElement, pointerId?: number) => {
+      const activeDrag = layoutDragRef.current;
+      if (activeDrag?.canDrag) {
+        const partGrp = layoutPartGroupsRef.current.get(activeDrag.partId);
+        if (partGrp) {
+          partGrp.position.set(0, 0, 0);
+          scheduleRender(1);
+        }
+      }
+      pendingDragRef.current = null;
+      releaseMarqueeCapture(el, pointerId, false);
       pointerDownPosRef.current = null;
       dragMovedRef.current = false;
       marqueeStartRef.current = null;
@@ -733,6 +850,21 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       setLayoutDragHud(null);
       if (controlsRef.current) controlsRef.current.enabled = true;
       setMarquee(null);
+    };
+
+    const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+      releasedPointerIdRef.current = null;
+      abortActiveInteraction(e.currentTarget, e.pointerId);
+    };
+
+    const handleLostPointerCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.target !== e.currentTarget) return;
+      if (releasedPointerIdRef.current === e.pointerId) {
+        releasedPointerIdRef.current = null;
+        return;
+      }
+      if (!layoutDragRef.current && !marqueeStartRef.current) return;
+      abortActiveInteraction(e.currentTarget, e.pointerId);
     };
 
     const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -797,12 +929,12 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
 
     return (
       <div
+        ref={wrapRef}
         className="viewport-wrap"
-        onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
-        onLostPointerCapture={handlePointerCancel}
+        onLostPointerCapture={handleLostPointerCapture}
         onClick={handleClick}
       >
         <div ref={hostRef} className="viewport-canvas-host" />
@@ -913,7 +1045,12 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
           />
         )}
 
-        <div className="viewport-bottom-bar">
+        <div
+          className="viewport-bottom-bar"
+          onPointerDown={(ev) => ev.stopPropagation()}
+          onPointerUp={(ev) => ev.stopPropagation()}
+          onClick={(ev) => ev.stopPropagation()}
+        >
           <div className="floating-pill">
             <span ref={cursorTextRef}>XY: --</span>
             {stats && (

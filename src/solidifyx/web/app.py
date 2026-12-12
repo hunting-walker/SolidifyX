@@ -216,12 +216,14 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
         return {"job_id": job.job_id}
 
     @app.get("/api/build/stream/{job_id}")
-    def api_build_stream(job_id: str) -> StreamingResponse:
+    def api_build_stream(job_id: str, request: Request) -> StreamingResponse:
         job = job_mgr.get(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"未知编译任务 ID: {job_id}")
+        raw_last_id = request.headers.get("last-event-id", "").strip()
+        start_cursor = int(raw_last_id) if raw_last_id.isdigit() else 0
         return StreamingResponse(
-            iter_sse_events(job),
+            iter_sse_events(job, start_cursor=start_cursor),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

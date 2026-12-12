@@ -63,7 +63,17 @@ def list_local_fs(target_path: Optional[str] = None) -> Dict[str, Any]:
         for root_drv in _list_windows_drives():
             bookmarks.append({"label": f"{root_drv[0]}: 盘", "path": root_drv})
 
-    cur = os.path.abspath(target_path) if (target_path and os.path.exists(target_path)) else cwd
+    warning = ""
+    if target_path and target_path.strip():
+        abs_target = os.path.abspath(target_path.strip())
+        if os.path.exists(abs_target):
+            cur = abs_target
+        else:
+            cand_parent = os.path.dirname(abs_target)
+            cur = cand_parent if os.path.isdir(cand_parent) else cwd
+            warning = f"路径不存在，已回退至可用目录: {target_path}"
+    else:
+        cur = cwd
     if os.path.isfile(cur):
         cur = os.path.dirname(cur)
 
@@ -105,6 +115,7 @@ def list_local_fs(target_path: Optional[str] = None) -> Dict[str, Any]:
         "current_path": cur,
         "parent_path": parent if parent != cur else None,
         "is_current_project": _is_compiled_project_dir(cur),
+        "warning": warning,
         "bookmarks": bookmarks,
         "entries": entries[:300],
         "truncated": len(entries) > 300,

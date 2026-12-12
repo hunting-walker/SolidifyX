@@ -357,3 +357,55 @@ def test_web_api_origin_fs_txt_cutaway_relative_cli_doe_and_preview_init(tmp_pat
     assert rc == 0
     _, cli_parts = parse_csv_config(str(cli_out_csv))
     assert len(cli_parts) == 4 and cli_parts[1].spot_dwell_time_s[0] == 0.0025
+
+
+def test_fs_warning_preset_is_spot_and_sse_last_event_id(tmp_path: Path) -> None:
+    """验证 /api/fs/list 不存在路径告警、/api/presets is_spot 字段与 SSE Last-Event-ID 断点续传。"""
+    from solidifyx.web.jobs import BuildJob, iter_sse_events
+
+    app = create_app()
+    client = TestClient(app)
+
+    # 1) /api/fs/list 正常目录 warning 为空；不存在目录回退到可用父目录并返回 warning
+    ok_dir = tmp_path / "existing_dir"
+    ok_dir.mkdir()
+    ok_res = client.get("/api/fs/list", params={"path": str(ok_dir)}).json()
+    assert ok_res["warning"] == ""
+    assert os.path.abspath(ok_res["current_path"]) == os.path.abspath(str(ok_dir))
+
+    missing_child = ok_dir / "nonexistent_subdir"
+    miss_res = client.get("/api/fs/list", params={"path": str(missing_child)})
+    assert miss_res.status_code == 200
+    miss_data = miss_res.json()
+    assert miss_data["warning"] != ""
+    assert os.path.abspath(miss_data["current_path"]) == os.path.abspath(str(ok_dir))
+
+    # 2) /api/presets 携带 authoritative is_spot 标记
+    presets = {p["key"]: p["defaults"] for p in client.get("/api/presets").json()["presets"]}
+    assert presets["spot_research"]["is_spot"] is True
+    assert presets["scheme_b"]["is_spot"] is False
+    assert presets["spiral_inward"]["is_spot"] is False
+
+    # 3) SSE 事件流输出 id: 且按 Last-Event-ID 跳过已接收事件
+    job = BuildJob(
+        job_id="sse_resume_test",
+        csv_path="dummy.csv",
+        output_root=str(tmp_path),
+        project_name=None,
+        allow_collision=True,
+        force_export_all_vectors=False,
+    )
+    job.log("INFO", "ev1")
+    job.log("INFO", "ev2")
+    job.log("INFO", "ev3")
+    job.finish()
+
+    chunks_all = list(iter_sse_events(job))
+    assert len(chunks_all) == 3
+    assert chunks_all[0].startswith("id: 1\n")
+    assert chunks_all[2].startswith("id: 3\n")
+
+    chunks_resumed = list(iter_sse_events(job, start_cursor=2))
+    assert len(chunks_resumed) == 1
+    assert chunks_resumed[0].startswith("id: 3\n")
+    assert '"ev3"' in chunks_resumed[0]

@@ -31,6 +31,7 @@ export interface FsListResponse {
   current_path: string;
   parent_path: string | null;
   is_current_project: boolean;
+  warning?: string;
   bookmarks: FsBookmark[];
   entries: FsEntry[];
   truncated?: boolean;

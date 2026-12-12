@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import { IconAlert, IconClose } from "./Icons";
 
 interface ConfirmModalProps {
@@ -22,6 +22,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  const backdropPressedRef = useRef(false);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (ev: KeyboardEvent) => {
@@ -34,7 +36,16 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   if (!open) return null;
 
   return (
-    <div className="modal-backdrop" onClick={onCancel}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        backdropPressedRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (backdropPressedRef.current && e.target === e.currentTarget) onCancel();
+        backdropPressedRef.current = false;
+      }}
+    >
       <div
         className="modal-box"
         style={{ width: 420, maxWidth: "92vw" }}

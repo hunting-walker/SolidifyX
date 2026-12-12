@@ -3,6 +3,7 @@ import { DraftNumberInput } from "../DraftNumberInput";
 
 interface DoeGeneratorSectionProps {
   meltStrategy: number;
+  busy?: boolean;
   doeRows: number;
   doeCols: number;
   doeGapX: number;
@@ -20,6 +21,7 @@ interface DoeGeneratorSectionProps {
 
 export const DoeGeneratorSection: React.FC<DoeGeneratorSectionProps> = ({
   meltStrategy,
+  busy = false,
   doeRows,
   doeCols,
   doeGapX,
@@ -66,10 +68,10 @@ export const DoeGeneratorSection: React.FC<DoeGeneratorSectionProps> = ({
           </div>
         </div>
         <div className="grid-2">
-          <button type="button" className="btn" onClick={() => onGenerateDoe(true)}>
+          <button type="button" className="btn" disabled={busy} onClick={() => onGenerateDoe(true)}>
             生成并替换列表
           </button>
-          <button type="button" className="btn" onClick={() => onGenerateDoe(false)}>
+          <button type="button" className="btn" disabled={busy} onClick={() => onGenerateDoe(false)}>
             生成并追加零件
           </button>
         </div>

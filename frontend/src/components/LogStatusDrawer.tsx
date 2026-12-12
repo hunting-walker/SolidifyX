@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import type { LogEntry } from "../types";
 import { IconChevronDown, IconChevronUp } from "./Icons";
 
@@ -23,8 +23,16 @@ export const LogStatusDrawer: React.FC<LogStatusDrawerProps> = ({
   onLogFilterChange,
   onClearLogs,
 }) => {
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const shownLogs = logs.filter((l) => logFilter === "ALL" || l.level === logFilter);
   const lastLog = logs[logs.length - 1];
+  const lastShownLogId = shownLogs[shownLogs.length - 1]?.id ?? 0;
+
+  useEffect(() => {
+    if (drawerOpen && bodyRef.current) {
+      bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+    }
+  }, [drawerOpen, shownLogs.length, lastShownLogId]);
 
   return (
     <section className="drawer">
@@ -47,7 +55,7 @@ export const LogStatusDrawer: React.FC<LogStatusDrawerProps> = ({
               {buildProgress.done}/{buildProgress.total} 层
             </span>
           )}
-          <span className="drawer-last-msg">
+          <span className={`drawer-last-msg${lastLog ? ` log-${lastLog.level}` : ""}`}>
             {lastLog
               ? `[${lastLog.ts}] [${lastLog.level}] ${lastLog.message}`
               : "就绪 · 键盘 ←/→ 切层 · 点击轨迹查看 8 列协议"}
@@ -73,7 +81,7 @@ export const LogStatusDrawer: React.FC<LogStatusDrawerProps> = ({
         </div>
       </div>
       {drawerOpen && (
-        <div className="drawer-body">
+        <div ref={bodyRef} className="drawer-body">
           {shownLogs.map((l) => (
             <div key={l.id} className={`log-line log-${l.level}`}>
               [{l.ts}] [{l.level}] {l.message}

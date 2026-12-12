@@ -98,8 +98,13 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
 
     const previewSeqRef = useRef(0);
+    const loadSeqRef = useRef(0);
     const skipNextDebounceRef = useRef(false);
     const lastLayoutGeomKeyRef = useRef("");
+    const lastOwnCsvPathRef = useRef(initialCsvPath);
+    const partsLengthRef = useRef(parts.length);
+    partsLengthRef.current = parts.length;
+    const [initError, setInitError] = useState("");
     const advDetailsRef = useRef<HTMLDetailsElement>(null);
     const fieldWrapRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
@@ -169,10 +174,14 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     };
 
     const loadFromPathOrDefault = async (targetPath?: string) => {
+      const seq = ++loadSeqRef.current;
       setBusy(true);
+      setInitError("");
       try {
         const cfg = targetPath ? await loadCsvConfig(targetPath) : await fetchDefaultConfig();
+        if (seq !== loadSeqRef.current) return;
         skipNextDebounceRef.current = true;
+        lastOwnCsvPathRef.current = cfg.csv_path;
         setCsvPath(cfg.csv_path);
         setGlobalCfg(cfg.global_config);
         setParts(cfg.parts);
@@ -186,18 +195,29 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
         }
         await runInMemoryPreview(cfg.global_config, cfg.parts, cfg.csv_path, true, false);
       } catch (e) {
+        if (seq !== loadSeqRef.current) return;
         const msg = e instanceof Error ? e.message : String(e);
-        onLog("WARN", `无法读取 '${targetPath || ""}' (${msg})，已初始化默认配置模板`);
-        const def = await fetchDefaultConfig();
-        skipNextDebounceRef.current = true;
-        setCsvPath(def.csv_path);
-        setGlobalCfg(def.global_config);
-        setParts(def.parts);
-        setActiveIdx(0);
-        setDiskSnapshot(null);
-        await runInMemoryPreview(def.global_config, def.parts, def.csv_path, true, false);
+        onLog("WARN", `无法读取 '${targetPath || ""}' (${msg})，尝试初始化默认配置模板`);
+        try {
+          const def = await fetchDefaultConfig();
+          if (seq !== loadSeqRef.current) return;
+          skipNextDebounceRef.current = true;
+          lastOwnCsvPathRef.current = def.csv_path;
+          setCsvPath(def.csv_path);
+          setGlobalCfg(def.global_config);
+          setParts(def.parts);
+          setActiveIdx(0);
+          setDiskSnapshot(null);
+          await runInMemoryPreview(def.global_config, def.parts, def.csv_path, true, false);
+        } catch (fallbackErr) {
+          if (seq !== loadSeqRef.current) return;
+          const fallbackMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+          setInitError(fallbackMsg);
+          setLayoutError(`初始化默认配置模板失败: ${fallbackMsg}`);
+          onLog("ERROR", `初始化默认配置模板失败: ${fallbackMsg}`);
+        }
       } finally {
-        setBusy(false);
+        if (seq === loadSeqRef.current) setBusy(false);
       }
     };
 
@@ -209,8 +229,15 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
           setPartFields(sch.part_fields);
         })
         .catch(() => undefined);
+      lastOwnCsvPathRef.current = initialCsvPath;
       void loadFromPathOrDefault(initialCsvPath);
     }, []);
+
+    useEffect(() => {
+      if (!initialCsvPath || initialCsvPath === lastOwnCsvPathRef.current) return;
+      lastOwnCsvPathRef.current = initialCsvPath;
+      void loadFromPathOrDefault(initialCsvPath);
+    }, [initialCsvPath]);
 
     const globalThicknessKey = globalCfg ? globalCfg.layer_thickness_um.join(",") : "";
     const globalWaitAfterKey = globalCfg ? globalCfg.wait_after_layer_s.join(",") : "";
@@ -351,23 +378,27 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     };
 
     const handleAddCliPart = async (cliPath: string) => {
+      if (busy) return;
       const { nextParts } = flushDraftsToConfig();
       setBusy(true);
       try {
         const info = await inspectCliFile(cliPath, csvPath);
         const baseTemplate = nextParts[activeIdx] || currentPart || (await fetchDefaultConfig()).parts[0];
         const presetRes = await applyPresetToPartConfig({ ...baseTemplate }, selectedPreset || "scheme_b");
-        const newPart: PartConfigForm = {
-          ...presetRes.part,
-          part_id: nextParts.length + 1,
-          geometry_source: "cli",
-          cli_file_path: info.file_path,
-          support_cli_file_path: info.suggested_support_cli || "",
-          coordinate_mode: nextParts.length === 0 ? "keep_magics" : "override",
-          export_editable_vectors: "all",
-        };
-        setParts([...nextParts, newPart]);
-        setActiveIdx(nextParts.length);
+        const insertedIdx = partsLengthRef.current;
+        setParts((prev) => {
+          const newPart: PartConfigForm = {
+            ...presetRes.part,
+            part_id: prev.length + 1,
+            geometry_source: "cli",
+            cli_file_path: info.file_path,
+            support_cli_file_path: info.suggested_support_cli || "",
+            coordinate_mode: prev.length === 0 ? "keep_magics" : "override",
+            export_editable_vectors: "all",
+          };
+          return [...prev, newPart];
+        });
+        setActiveIdx(insertedIdx);
         setCliInfo(info);
         onLog(
           info.is_floating_z ? "WARN" : "INFO",
@@ -382,7 +413,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     };
 
     const handleAddRectPart = () => {
-      if (!currentPart) return;
+      if (!currentPart || busy) return;
       const { nextParts } = flushDraftsToConfig();
       const basePart = nextParts[activeIdx] || currentPart;
       setParts([
@@ -406,7 +437,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     };
 
     const handleDuplicateCurrent = () => {
-      if (!currentPart) return;
+      if (!currentPart || busy) return;
       const { nextParts } = flushDraftsToConfig();
       const basePart = nextParts[activeIdx] || currentPart;
       setParts([
@@ -422,6 +453,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     };
 
     const handleDeleteCurrent = () => {
+      if (busy) return;
       const { nextParts } = flushDraftsToConfig();
       if (nextParts.length <= 1) {
         onLog("WARN", "至少保留 1 个零件");
@@ -435,25 +467,35 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     };
 
     const handleApplyPreset = async () => {
-      if (!currentPart) return;
+      if (!currentPart || busy) return;
       const { nextParts } = flushDraftsToConfig();
       const targetPart = nextParts[activeIdx] || currentPart;
+      const targetPartId = targetPart.part_id;
+      const keepExport = targetPart.export_editable_vectors || "all";
+      const presetToApply = selectedPreset;
+      setBusy(true);
       try {
-        const res = await applyPresetToPartConfig(targetPart, selectedPreset);
-        updateCurrentPart({
-          ...res.part,
-          export_editable_vectors: targetPart.export_editable_vectors || "all",
-        });
-        onLog("INFO", `Part ${targetPart.part_id} 已套用预设 [${selectedPreset}]`);
+        const res = await applyPresetToPartConfig(targetPart, presetToApply);
+        setParts((prev) =>
+          prev.map((p) =>
+            p.part_id === targetPartId
+              ? { ...p, ...res.part, part_id: targetPartId, export_editable_vectors: keepExport }
+              : p
+          )
+        );
+        onLog("INFO", `Part ${targetPartId} 已套用预设 [${presetToApply}]`);
       } catch (e) {
         onLog("ERROR", `套用预设失败: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        setBusy(false);
       }
     };
 
     const handleGenerateDoe = async (replaceAll: boolean) => {
-      if (!currentPart) return;
+      if (!currentPart || busy) return;
       const { nextParts } = flushDraftsToConfig();
       const targetPart = nextParts[activeIdx] || currentPart;
+      setBusy(true);
       try {
         const isLineStrategy = [1, 4, 5].includes(targetPart.melt_strategy);
         const res = await generateDoeGrid({
@@ -471,11 +513,13 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
           setParts(res.parts);
           setActiveIdx(0);
         } else {
-          setParts([...nextParts, ...res.parts].map((p, idx) => ({ ...p, part_id: idx + 1 })));
+          setParts((prev) => [...prev, ...res.parts].map((p, idx) => ({ ...p, part_id: idx + 1 })));
         }
         onLog("INFO", `已生成 ${doeRows}×${doeCols} = ${res.parts.length} 件 DoE 正交试样阵列`);
       } catch (e) {
         onLog("ERROR", `DoE 生成失败: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        setBusy(false);
       }
     };
 
@@ -486,6 +530,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       try {
         const res = await saveCsvConfig(csvPath, nextGlobalCfg, nextParts, pathMode);
         skipNextDebounceRef.current = true;
+        lastOwnCsvPathRef.current = res.csv_path;
         setCsvPath(res.csv_path);
         setGlobalCfg(res.global_config);
         setParts(res.parts);
@@ -503,7 +548,9 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
         }
         if (compileAfter) onCompileSaved(res.csv_path);
       } catch (e) {
-        onLog("ERROR", `保存配置失败: ${e instanceof Error ? e.message : String(e)}`);
+        const msg = e instanceof Error ? e.message : String(e);
+        setLayoutError(`保存配置失败: ${msg}`);
+        onLog("ERROR", `保存配置失败: ${msg}`);
       } finally {
         setBusy(false);
       }
@@ -560,7 +607,21 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       return (
         <aside className="config-panel" style={width ? { width } : undefined}>
           <div className="config-scroll">
-            <div style={{ color: "var(--text-muted)" }}>正在初始化配置工作台...</div>
+            {initError ? (
+              <div className="validation-bar" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div>配置工作台初始化失败：{initError}</div>
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void loadFromPathOrDefault(initialCsvPath)}
+                >
+                  重新加载
+                </button>
+              </div>
+            ) : (
+              <div style={{ color: "var(--text-muted)" }}>正在初始化配置工作台...</div>
+            )}
           </div>
         </aside>
       );
@@ -719,18 +780,19 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
               <div style={{ display: "flex", gap: 4 }}>
                 <button
                   className="btn"
+                  disabled={busy}
                   style={{ padding: "2px 6px", fontSize: 11 }}
                   onClick={() => setPickerTarget({ mode: "cli", target: "cli_add" })}
                 >
                   + .cli
                 </button>
-                <button className="btn" style={{ padding: "2px 6px", fontSize: 11 }} onClick={handleAddRectPart}>
+                <button className="btn" disabled={busy} style={{ padding: "2px 6px", fontSize: 11 }} onClick={handleAddRectPart}>
                   + 矩形
                 </button>
-                <button className="btn" style={{ padding: "2px 6px", fontSize: 11 }} onClick={handleDuplicateCurrent}>
+                <button className="btn" disabled={busy} style={{ padding: "2px 6px", fontSize: 11 }} onClick={handleDuplicateCurrent}>
                   复制
                 </button>
-                <button className="btn" style={{ padding: "2px 6px", fontSize: 11 }} onClick={handleDeleteCurrent}>
+                <button className="btn" disabled={busy} style={{ padding: "2px 6px", fontSize: 11 }} onClick={handleDeleteCurrent}>
                   删
                 </button>
               </div>
@@ -789,7 +851,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                   </option>
                 ))}
               </select>
-              <button className="btn" style={{ whiteSpace: "nowrap" }} onClick={() => void handleApplyPreset()}>
+              <button className="btn" disabled={busy} style={{ whiteSpace: "nowrap" }} onClick={() => void handleApplyPreset()}>
                 套用预设
               </button>
             </div>
@@ -862,6 +924,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
 
             <DoeGeneratorSection
               meltStrategy={currentPart.melt_strategy}
+              busy={busy}
               doeRows={doeRows}
               doeCols={doeCols}
               doeGapX={doeGapX}
@@ -882,7 +945,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
           </div>
         </div>
 
-        <div className="config-footer" style={{ flexDirection: "column", gap: 6, alignItems: "stretch" }}>
+        <div className="config-footer" style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "stretch" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11 }}>
             <span style={{ color: "var(--text-muted)" }}>CLI/规则路径写入模式</span>
             <select

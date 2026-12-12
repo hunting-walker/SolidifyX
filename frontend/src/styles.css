@@ -609,9 +609,10 @@ input[type="checkbox"] {
   padding: 8px 10px;
   border-top: 1px solid var(--border);
   background: #141518;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: stretch;
 }
 
 .grid-2 {
@@ -1049,13 +1050,6 @@ select.input-error {
   white-space: nowrap;
 }
 
-.layout-part-badge.selected {
-  border-color: var(--accent);
-  background: rgba(245, 158, 11, 0.92);
-  color: #111214;
-  box-shadow: 0 0 10px rgba(245, 158, 11, 0.45);
-}
-
 .layout-part-badge.status-collision,
 .layout-part-badge.status-out_of_bounds {
   border-color: #ef4444;
@@ -1065,6 +1059,13 @@ select.input-error {
 .layout-part-badge.status-xy_only {
   border-color: #f59e0b;
   color: #fde68a;
+}
+
+.layout-part-badge.selected {
+  border-color: var(--accent);
+  background: rgba(245, 158, 11, 0.92);
+  color: #111214;
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.45);
 }
 
 /* Mode Rail, Panel Resizer & Viewport Overlays */

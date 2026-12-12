@@ -20,6 +20,7 @@ import { RightWorkbenchDrawer, type RightDrawerTab } from "./components/RightWor
 import { ThreeViewport, vectorKeyOf, type ViewportHandle } from "./components/ThreeViewport";
 import { WorkbenchTopbar } from "./components/WorkbenchTopbar";
 import type {
+  CameraPreset,
   ColorMode,
   LayerQueryResponse,
   LayoutPreviewResponse,
@@ -48,6 +49,13 @@ export const App: React.FC = () => {
   const logSeqRef = useRef(1);
   const buildEventSourceRef = useRef<EventSource | null>(null);
   const benchmarkEventSourceRef = useRef<EventSource | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const fitSeqRef = useRef(0);
+  const [fitRequest, setFitRequest] = useState<{
+    id: number;
+    preset: CameraPreset;
+    targetMode?: "layout" | "toolpath";
+  } | null>(null);
   const [shuttingDown, setShuttingDown] = useState(false);
   const [confirmExitOpen, setConfirmExitOpen] = useState(false);
 
@@ -110,6 +118,11 @@ export const App: React.FC = () => {
   const [benchmarkRecords, setBenchmarkRecords] = useState<SchemeMetrics[]>([]);
   const [benchmarkRunning, setBenchmarkRunning] = useState(false);
 
+  const requestViewportFit = (preset: CameraPreset, targetMode?: "layout" | "toolpath") => {
+    fitSeqRef.current += 1;
+    setFitRequest({ id: fitSeqRef.current, preset, targetMode });
+  };
+
   const pushLog = (level: "INFO" | "WARN" | "ERROR", message: string, ts?: string) => {
     const stamp = ts || new Date().toTimeString().slice(0, 8);
     setLogs((prev) => [...prev.slice(-250), { id: logSeqRef.current++, ts: stamp, level, message }]);
@@ -145,7 +158,7 @@ export const App: React.FC = () => {
       if (maxLyr > 50) {
         pushLog("INFO", `工程包含 ${maxLyr} 层（> 50 层大件），已默认进入「单层精审」模式以优化加载速度`);
       }
-      setTimeout(() => viewportRef.current?.applyCameraPreset(viewModeRef.current === "2d" ? "top" : "iso"), 80);
+      requestViewportFit(viewModeRef.current === "2d" ? "top" : "iso", "toolpath");
     } catch (e) {
       pushLog("ERROR", `打开工程失败: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -207,31 +220,46 @@ export const App: React.FC = () => {
       if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
       const tgt = ev.target as HTMLElement | null;
       if (tgt instanceof HTMLInputElement || tgt instanceof HTMLSelectElement || tgt instanceof HTMLTextAreaElement || tgt?.isContentEditable) return;
-      if (!project || displayMode === "layout" || pickerMode || wizardOpen || confirmExitOpen) return;
+      if (!project || displayMode === "layout" || pickerMode || wizardOpen || confirmExitOpen || pendingNavAction) return;
       const maxL = Math.max(1, project.manifest.total_layers || 1);
-      if (ev.key === "ArrowLeft") setActiveLayer((v) => Math.max(1, v - 1));
-      else if (ev.key === "ArrowRight") setActiveLayer((v) => Math.min(maxL, v + 1));
+      if (ev.key === "ArrowLeft" || ev.key === "ArrowDown") {
+        if (ev.key === "ArrowDown") ev.preventDefault();
+        setActiveLayer((v) => Math.max(1, v - 1));
+      } else if (ev.key === "ArrowRight" || ev.key === "ArrowUp") {
+        if (ev.key === "ArrowUp") ev.preventDefault();
+        setActiveLayer((v) => Math.min(maxL, v + 1));
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [project, displayMode, pickerMode, wizardOpen, confirmExitOpen]);
+  }, [project, displayMode, pickerMode, wizardOpen, confirmExitOpen, pendingNavAction]);
+
+  useEffect(() => {
+    setSelectedVectors([]);
+  }, [activeLayer, partFilter]);
 
   useEffect(() => {
     if (!playing) return;
     const timer = window.setInterval(() => {
-      setPlaybackRatio((prev) => {
-        if (prev >= 1.0) {
-          setPlaying(false);
-          return 1.0;
-        }
-        return Math.min(1.0, prev + 0.02);
-      });
+      setPlaybackRatio((prev) => Math.min(1.0, prev + 0.02));
     }, 33);
     return () => window.clearInterval(timer);
   }, [playing]);
 
+  useEffect(() => {
+    if (playing && playbackRatio >= 1.0) setPlaying(false);
+  }, [playing, playbackRatio]);
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+    };
+  }, []);
+
   const startResizingSidebar = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    resizeCleanupRef.current?.();
     setResizingSidebar(true);
     const startX = e.clientX;
     const startW = sidebarWidth;
@@ -239,13 +267,17 @@ export const App: React.FC = () => {
       const next = Math.max(280, Math.min(520, startW + (me.clientX - startX)));
       setSidebarWidth(next);
     };
-    const onUp = () => {
+    const cleanup = () => {
       setResizingSidebar(false);
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+      if (resizeCleanupRef.current === cleanup) resizeCleanupRef.current = null;
     };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
   };
 
   const applySelectRailSection = (sec: RailSection) => {
@@ -283,7 +315,7 @@ export const App: React.FC = () => {
       setDisplayMode("layout");
       setViewMode("2d");
       pushLog(rep.has_severe_collision ? "WARN" : "INFO", `[排布预览] ${rep.summary}${rep.floating_z_warning ? "\n" + rep.floating_z_warning : ""}`);
-      setTimeout(() => viewportRef.current?.applyCameraPreset("top"), 60);
+      requestViewportFit("top", "layout");
     } catch (e) {
       pushLog("ERROR", `排布预览失败: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -321,7 +353,9 @@ export const App: React.FC = () => {
       es.close();
       if (refSlot.current === es) refSlot.current = null;
     };
+    let retryCount = 0;
     es.onmessage = (msg) => {
+      retryCount = 0;
       let evt: Record<string, unknown>;
       try {
         evt = JSON.parse(msg.data) as Record<string, unknown>;
@@ -334,7 +368,11 @@ export const App: React.FC = () => {
         closeCurrent();
         setBuilding(false);
         setBuildProgress(null);
-        if (!evt.aborted && typeof evt.project_dir === "string") void loadOpenedProject(evt.project_dir);
+        if (!evt.aborted && typeof evt.project_dir === "string") {
+          void loadOpenedProject(evt.project_dir);
+        } else if (evt.aborted) {
+          setDrawerOpen(true);
+        }
       } else if (evt.event === "benchmark_done") {
         closeCurrent();
         setBenchmarkRunning(false);
@@ -343,6 +381,7 @@ export const App: React.FC = () => {
         setRightTab("eval");
       } else if (evt.event === "error") {
         closeCurrent();
+        setDrawerOpen(true);
         if (kind === "build") {
           setBuilding(false);
           setBuildProgress(null);
@@ -350,7 +389,12 @@ export const App: React.FC = () => {
       }
     };
     es.onerror = () => {
+      if (es.readyState === EventSource.CONNECTING && retryCount < 3) {
+        retryCount += 1;
+        return;
+      }
       closeCurrent();
+      setDrawerOpen(true);
       pushLog("WARN", `${kind === "build" ? "编译" : "消融评测"} SSE 实时日志流连接中断或已断开 (${jobId})`);
       if (kind === "build") {
         setBuilding(false);
@@ -373,15 +417,16 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleStartBuild = async (overrideCsv?: string) => {
+  const handleStartBuild = async (overrideCsv?: string, overrideProjectName?: string) => {
     closeEventSource("build");
     setBuilding(true);
     setBuildProgress(null);
+    const effectiveProjectName = overrideProjectName !== undefined ? overrideProjectName : projectName;
     try {
       const { job_id } = await startBuildJob({
         csv_path: overrideCsv || csvPath,
         output_root: outputRoot || "output",
-        project_name: projectName.trim() || undefined,
+        project_name: effectiveProjectName.trim() || undefined,
         allow_collision: allowCollision,
         force_export_all_vectors: exportAllSemantics,
       });
@@ -389,6 +434,7 @@ export const App: React.FC = () => {
     } catch (e) {
       setBuilding(false);
       setBuildProgress(null);
+      setDrawerOpen(true);
       pushLog("ERROR", `启动编译失败: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
@@ -423,7 +469,11 @@ export const App: React.FC = () => {
           rightOpen={rightOpen}
           selectedCount={selectedVectors.length}
           onSelectSection={handleSelectRailSection}
-          onToggleLeftCollapse={() => setLeftCollapsed((v) => !v)}
+          onToggleLeftCollapse={() =>
+            !leftCollapsed && railSection === "config"
+              ? handleSelectRailSection("config")
+              : setLeftCollapsed((v) => !v)
+          }
           onToggleRightDrawer={() => setRightOpen((v) => !v)}
         />
 
@@ -432,7 +482,14 @@ export const App: React.FC = () => {
             ref={configEditorRef}
             width={sidebarWidth}
             initialCsvPath={csvPath}
-            onClose={() => setRailSection(project ? "inspect" : "project")}
+            onClose={() => {
+              if (project) {
+                setRailSection("inspect");
+                setDisplayMode("toolpath");
+              } else {
+                setRailSection("project");
+              }
+            }}
             onLog={pushLog}
             onActivePartIdChange={(pid) => setSelectedLayoutPartId(pid)}
             onLayoutPreviewChange={(preview, fitTop) => {
@@ -440,7 +497,7 @@ export const App: React.FC = () => {
               setDisplayMode("layout");
               if (fitTop) {
                 setViewMode("2d");
-                setTimeout(() => viewportRef.current?.applyCameraPreset("top"), 60);
+                requestViewportFit("top", "layout");
               }
             }}
             onConfigSaved={(res) => {
@@ -449,13 +506,15 @@ export const App: React.FC = () => {
                 setLayoutPreview(res.layout_preview);
                 setDisplayMode("layout");
                 setViewMode("2d");
-                setTimeout(() => viewportRef.current?.applyCameraPreset("top"), 60);
+                requestViewportFit("top", "layout");
               }
             }}
             onCompileSaved={(savedCsv) => {
               setCsvPath(savedCsv);
+              setProjectName("");
               setRailSection("inspect");
-              void handleStartBuild(savedCsv);
+              setDrawerOpen(true);
+              void handleStartBuild(savedCsv, "");
             }}
           />
         )}
@@ -475,7 +534,13 @@ export const App: React.FC = () => {
             onProjectNameChange={setProjectName}
             onAllowCollisionChange={setAllowCollision}
             onExportAllSemanticsChange={setExportAllSemantics}
-            onDisplayModeChange={setDisplayMode}
+            onDisplayModeChange={(mode) => {
+              if (mode === "layout" && !layoutPreview && csvPath.trim()) {
+                void handlePreviewLayout();
+              } else {
+                setDisplayMode(mode);
+              }
+            }}
             onOpenWizard={() => setWizardOpen(true)}
             onPickCsv={() => setPickerMode("csv")}
             onPickProject={() => setPickerMode("project")}
@@ -537,6 +602,7 @@ export const App: React.FC = () => {
 
         <ThreeViewport
           ref={viewportRef}
+          fitRequest={fitRequest}
           viewMode={viewMode}
           stackMode={stackMode}
           activeLayer={activeLayer}
@@ -713,19 +779,25 @@ export const App: React.FC = () => {
           onCreatedForEdit={(res) => {
             setWizardOpen(false);
             setCsvPath(res.csv_path);
+            setProjectName("");
             setLayoutPreview(res.layout_preview);
             setDisplayMode("layout");
             setViewMode("2d");
             setLeftCollapsed(false);
             setRailSection("config");
             if (sidebarWidth < 400) setSidebarWidth(420);
-            setTimeout(() => viewportRef.current?.applyCameraPreset("top"), 60);
+            requestViewportFit("top", "layout");
           }}
           onCreatedForBuild={(res) => {
             setWizardOpen(false);
             setCsvPath(res.csv_path);
+            setProjectName("");
             setLayoutPreview(res.layout_preview);
-            void handleStartBuild(res.csv_path);
+            setDisplayMode("layout");
+            setViewMode("2d");
+            setDrawerOpen(true);
+            requestViewportFit("top", "layout");
+            void handleStartBuild(res.csv_path, "");
           }}
         />
       )}

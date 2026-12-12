@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ConfigFieldSchema,
   ConfigGroupSchema,
@@ -33,6 +33,8 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
   onSelectPart,
   onClose,
 }) => {
+  const backdropPressedRef = useRef(false);
+  const rampBackdropPressedRef = useRef(false);
   const [search, setSearch] = useState("");
   const [onlyDiff, setOnlyDiff] = useState(false);
   const [pinnedDiffFields, setPinnedDiffFields] = useState<Set<string>>(new Set());
@@ -218,13 +220,15 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
           value={Array.isArray(raw) ? raw.join(", ") : String(raw ?? "")}
           style={errStyle}
           onCommit={(txt) => {
-            const nums = txt
+            const tokens = txt
               .split(",")
               .map((s) => s.trim())
-              .filter((s) => s !== "")
-              .map((s) => Number(s))
-              .filter((n) => Number.isFinite(n));
-            if (nums.length > 0) updateCell(partIdx, f.field, nums);
+              .filter((s) => s !== "");
+            if (tokens.length === 0) return false;
+            const nums = tokens.map((s) => Number(s));
+            if (nums.some((n) => !Number.isFinite(n))) return false;
+            updateCell(partIdx, f.field, nums);
+            return nums.join(", ");
           }}
         />
       );
@@ -236,13 +240,14 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
           value={Array.isArray(raw) ? raw.join(", ") : String(raw ?? "")}
           style={errStyle}
           onCommit={(txt) => {
-            const nums = txt
+            const tokens = txt
               .split(",")
               .map((s) => s.trim())
-              .filter((s) => s !== "")
-              .map((s) => Number(s))
-              .filter((n) => Number.isInteger(n));
+              .filter((s) => s !== "");
+            const nums = tokens.map((s) => Number(s));
+            if (nums.some((n) => !Number.isInteger(n))) return false;
             updateCell(partIdx, f.field, nums);
+            return nums.join(", ");
           }}
         />
       );
@@ -259,7 +264,16 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        backdropPressedRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (backdropPressedRef.current && e.target === e.currentTarget) onClose();
+        backdropPressedRef.current = false;
+      }}
+    >
       <div className="modal-box matrix-modal" onClick={(e) => e.stopPropagation()}>
         <div className="wizard-header">
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -387,7 +401,17 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
         </div>
 
         {rampPopup && (
-          <div className="modal-backdrop" style={{ zIndex: 70 }} onClick={() => setRampPopup(null)}>
+          <div
+            className="modal-backdrop"
+            style={{ zIndex: 70 }}
+            onMouseDown={(e) => {
+              rampBackdropPressedRef.current = e.target === e.currentTarget;
+            }}
+            onClick={(e) => {
+              if (rampBackdropPressedRef.current && e.target === e.currentTarget) setRampPopup(null);
+              rampBackdropPressedRef.current = false;
+            }}
+          >
             <div className="modal-box" style={{ width: 380, padding: 14, gap: 10 }} onClick={(e) => e.stopPropagation()}>
               <strong>线性递增填充：{rampPopup.field.label} ({rampPopup.field.csv_key})</strong>
               <div className="grid-2">
@@ -435,7 +459,7 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
 const MatrixListInput: React.FC<{
   value: string;
   style?: React.CSSProperties;
-  onCommit: (val: string) => void;
+  onCommit: (val: string) => string | boolean | void;
 }> = ({ value, style, onCommit }) => {
   const [draft, setDraft] = useState(value);
   React.useEffect(() => {
@@ -447,7 +471,11 @@ const MatrixListInput: React.FC<{
       style={style}
       value={draft}
       onChange={(e) => setDraft(e.target.value)}
-      onBlur={() => onCommit(draft)}
+      onBlur={() => {
+        const res = onCommit(draft);
+        if (res === false) setDraft(value);
+        else if (typeof res === "string") setDraft(res);
+      }}
     />
   );
 };

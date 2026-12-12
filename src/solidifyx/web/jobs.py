@@ -242,11 +242,12 @@ class BuildJobManager:
             self._on_job_finished(job.job_id)
 
 
-def iter_sse_events(job: BuildJob) -> Generator[str, None, None]:
+def iter_sse_events(job: BuildJob, start_cursor: int = 0) -> Generator[str, None, None]:
     """将 `BuildJob` 事件序列按 `text/event-stream` 格式流式输出至前端。"""
-    cursor = 0
+    cursor = max(0, int(start_cursor))
     while True:
         batch: List[Dict[str, Any]] = []
+        batch_start = cursor
         is_done = False
         with job._cond:
             while cursor >= len(job.events) and not job.done:
@@ -254,13 +255,15 @@ def iter_sse_events(job: BuildJob) -> Generator[str, None, None]:
                 if cursor >= len(job.events) and not job.done:
                     break
             if cursor < len(job.events):
+                batch_start = cursor
                 batch = job.events[cursor:]
                 cursor = len(job.events)
             is_done = job.done and cursor >= len(job.events)
 
         if batch:
-            for item in batch:
-                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+            for offset, item in enumerate(batch):
+                event_id = batch_start + offset + 1
+                yield f"id: {event_id}\ndata: {json.dumps(item, ensure_ascii=False)}\n\n"
         elif not is_done:
             yield f"data: {json.dumps({'event': 'ping', 'ts': _now_ts()})}\n\n"
 

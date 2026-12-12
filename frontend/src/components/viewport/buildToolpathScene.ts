@@ -278,8 +278,10 @@ export function buildToolpathOrLayoutScene(params: {
             before_wait_s: bw,
             after_wait_s: aw,
           };
-          pickList.push({ gx1, gy1, gx2, gy2, gz: sl.z_mm, info });
-          pickedInfoMap.set(vectorKeyOf(info), info);
+          if (!isSpot || showSpots) {
+            pickList.push({ gx1, gy1, gx2, gy2, gz: sl.z_mm, info });
+            pickedInfoMap.set(vectorKeyOf(info), info);
+          }
 
           if (showJumps && hasPrev) {
             if (Math.hypot(gx1 - prevEx, gy1 - prevEy) > 1e-3) {

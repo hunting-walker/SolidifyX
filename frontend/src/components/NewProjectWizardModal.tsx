@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   fetchPresets,
   initProjectFromCli,
@@ -79,8 +79,11 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
   const [copyCliIntoProject, setCopyCliIntoProject] = useState(true);
 
   const selectedDefaults = presets.find((p) => p.key === presetKey)?.defaults;
+  const backdropPressedRef = useRef(false);
   const isSpotPreset =
-    presetKey === "spot_research" || [2, 3, 6].includes(Number(selectedDefaults?.melt_strategy || 1));
+    typeof selectedDefaults?.is_spot === "boolean"
+      ? selectedDefaults.is_spot
+      : presetKey === "spot_research" || [2, 3].includes(Number(selectedDefaults?.melt_strategy || 1));
 
   useEffect(() => {
     void fetchPresets().then((r) => setPresets(r.presets)).catch(() => undefined);
@@ -186,6 +189,14 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
     doeDeltaSpeed,
     doeDeltaDwell,
     quickThickness,
+    quickPower,
+    quickSpeed,
+    quickDwell,
+    quickHatch,
+    quickContour,
+    quickZoning,
+    quickExport,
+    isSpotPreset,
     presetKey,
   ]);
 
@@ -195,7 +206,8 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
     if (!d) return;
     if (typeof d.power_hatch_w === "number") setQuickPower(d.power_hatch_w);
     if (typeof d.scan_speed_hatch_mm_s === "number") setQuickSpeed(d.scan_speed_hatch_mm_s);
-    const isSpot = d.melt_strategy === 2 || d.melt_strategy === 3 || d.melt_strategy === 6;
+    const isSpot =
+      typeof d.is_spot === "boolean" ? d.is_spot : d.melt_strategy === 2 || d.melt_strategy === 3;
     const spacing = isSpot ? d.spot_offset_x_mm : d.line_offset_hatch_mm;
     if (typeof spacing === "number") setQuickHatch(spacing);
     if (Array.isArray(d.spot_dwell_time_s) && d.spot_dwell_time_s.length > 0) {
@@ -230,7 +242,16 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
   const canDoe = draftParts.length === 1;
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        backdropPressedRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (!busy && backdropPressedRef.current && e.target === e.currentTarget) onClose();
+        backdropPressedRef.current = false;
+      }}
+    >
       <div className="modal-box wizard-modal" onClick={(e) => e.stopPropagation()}>
         <div className="wizard-header">
           <div>
@@ -239,7 +260,12 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
               导入 Magics 切片 / 智能配对支撑 / 基板排布 / 生成工程 CSV
             </span>
           </div>
-          <button className="btn" style={{ display: "inline-flex", alignItems: "center", gap: 4 }} onClick={onClose}>
+          <button
+            className="btn"
+            disabled={busy}
+            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+            onClick={onClose}
+          >
             <IconClose size={13} />
             <span>关闭</span>
           </button>

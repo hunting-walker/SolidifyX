@@ -110,12 +110,23 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
     }
     const items = currentLayerEntries();
     if (items.length === 0) return;
-    const pid = partFilter === "all" ? items[0].part_id : partFilter;
+    const distinctParts = Array.from(new Set(items.map((it) => it.part_id)));
+    const pid =
+      partFilter === "all"
+        ? distinctParts.includes(targetPartId)
+          ? targetPartId
+          : items[0].part_id
+        : partFilter;
     const samePart = items.filter((it) => it.part_id === pid);
-    if (mode === "all") onQuickSelectVectors(samePart);
-    else if (mode === "zone") onQuickSelectVectors(samePart.filter((it) => it.zone === quickZone));
-    else if (mode === "short") {
-      onQuickSelectVectors(samePart.filter((it) => !it.is_spot && it.length_mm <= shortThreshMm));
+    const picked =
+      mode === "all"
+        ? samePart
+        : mode === "zone"
+          ? samePart.filter((it) => it.zone === quickZone)
+          : samePart.filter((it) => !it.is_spot && it.length_mm <= shortThreshMm);
+    onQuickSelectVectors(picked);
+    if (partFilter === "all" && distinctParts.length > 1) {
+      onLog("INFO", `单层精调每次仅针对单个零件：当前快捷选择已锁定 Part ${pid}（命中 ${picked.length} 条）；如需切换零件请在左侧调整筛选或先点击目标轨迹。`);
     }
   };
 
@@ -209,7 +220,9 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
         </div>
         <div className="grid-2">
           <button className="btn" onClick={() => selectByFilter("all")}>
-            全选当前层
+            {partFilter === "all" && Object.keys(project?.manifest.parts || {}).length > 1
+              ? `全选 P${targetPartId} 当前层`
+              : "全选当前层"}
           </button>
           <button className="btn" onClick={() => selectByFilter("clear")}>
             清空选择

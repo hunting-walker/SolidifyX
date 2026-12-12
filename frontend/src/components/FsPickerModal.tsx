@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { fetchFsList } from "../api";
 import type { FsEntry, FsListResponse } from "../types";
 import { IconBox, IconClose, IconFile, IconFolder } from "./Icons";
@@ -31,13 +31,15 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
     return base.toLowerCase().endsWith(".csv") ? base : "custom_config.csv";
   });
   const [error, setError] = useState("");
+  const backdropPressedRef = useRef(false);
 
-  const browse = async (target?: string) => {
+  const browse = async (target?: string, explicitJump = false) => {
     setError("");
     try {
       const res = await fetchFsList(target);
       setData(res);
       setPathInput(res.current_path);
+      if (explicitJump && res.warning) setError(res.warning);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -102,7 +104,16 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
                 : "选择已编译 SolidifyX 工程目录";
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        backdropPressedRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (backdropPressedRef.current && e.target === e.currentTarget) onClose();
+        backdropPressedRef.current = false;
+      }}
+    >
       <div className="modal-box" onClick={(e) => e.stopPropagation()}>
         <div
           style={{
@@ -125,9 +136,9 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
               type="text"
               value={pathInput}
               onChange={(e) => setPathInput(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && void browse(pathInput)}
+              onKeyDown={(e) => e.key === "Enter" && void browse(pathInput, true)}
             />
-            <button className="btn" onClick={() => void browse(pathInput)}>
+            <button className="btn" onClick={() => void browse(pathInput, true)}>
               跳转
             </button>
             {data?.parent_path && (

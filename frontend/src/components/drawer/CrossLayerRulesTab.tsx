@@ -67,8 +67,14 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
 
   useEffect(() => {
     setRulePartId(defaultPartId);
+    setLayerStart(1);
     setLayerEnd(totalLayers);
-  }, [project?.project_dir, totalLayers]);
+  }, [project?.project_dir]);
+
+  useEffect(() => {
+    setLayerStart((prev) => Math.max(1, Math.min(prev, totalLayers)));
+    setLayerEnd(totalLayers);
+  }, [totalLayers]);
 
   useEffect(() => {
     if (roiBox) {

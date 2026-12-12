@@ -78,6 +78,8 @@ export const ViewportLayerScrubber: React.FC<ViewportLayerScrubberProps> = ({
             /* ignore */
           }
         }}
+        onPointerCancel={() => setDragging(false)}
+        onLostPointerCapture={() => setDragging(false)}
       >
         <div className="scrubber-fill" style={{ height: `${pct}%` }} />
         <div className="scrubber-thumb" style={{ bottom: `${pct}%` }} />

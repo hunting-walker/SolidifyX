@@ -26,7 +26,22 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
     let msg = `${resp.status} ${resp.statusText}`;
     try {
       const err = await resp.json();
-      if (err && err.detail) msg = String(err.detail);
+      if (err && err.detail) {
+        msg = Array.isArray(err.detail)
+          ? err.detail
+              .map((item: unknown) => {
+                if (item && typeof item === "object") {
+                  const rec = item as { loc?: unknown[]; msg?: unknown };
+                  const loc = Array.isArray(rec.loc) ? rec.loc.join(".") : "";
+                  return loc ? `${loc}: ${String(rec.msg ?? "")}` : String(rec.msg ?? JSON.stringify(item));
+                }
+                return String(item);
+              })
+              .join("; ")
+          : typeof err.detail === "object"
+            ? JSON.stringify(err.detail)
+            : String(err.detail);
+      }
     } catch {
       /* ignore parse failure */
     }

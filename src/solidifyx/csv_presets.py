@@ -6,7 +6,7 @@ import csv
 import os
 from typing import Any, Dict, List
 
-from .models import PartConfig
+from .models import SPOT_MELT_STRATEGIES, PartConfig
 
 PROCESS_PRESETS: Dict[str, str] = {
     "scheme_b": "方案 B：复杂件全自适应（默认推荐）",
@@ -258,6 +258,7 @@ def get_preset_defaults(preset_key: str) -> Dict[str, Any]:
         "beam_compensation_mm": p.beam_compensation_mm,
         "thinwall_threshold_mm": p.thinwall_threshold_mm,
         "thinwall_strategy": p.thinwall_strategy,
+        "is_spot": p.melt_strategy in SPOT_MELT_STRATEGIES,
         "switch_contour": p.switch_contour,
         "switch_adaptive_zoning": p.switch_adaptive_zoning,
         "switch_monotone_decomp": p.switch_monotone_decomp,
