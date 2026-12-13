@@ -110,6 +110,38 @@ export interface BuildPlateOptions {
   chamberHeightMm?: number;
 }
 
+export function buildChamberEnvelopeGroup(
+  basePlateX: number,
+  basePlateY: number,
+  chamberHeightMm?: number
+): THREE.Group {
+  const bpX = Math.max(basePlateX || 100, 10);
+  const bpY = Math.max(basePlateY || 100, 10);
+  const hx = bpX / 2;
+  const hy = bpY / 2;
+  const ch = Math.max(12, chamberHeightMm ?? Math.max(bpX, bpY) * 0.45);
+  const grp = new THREE.Group();
+  const envVerts = new Float32Array([
+    -hx, -hy, 0, -hx, -hy, ch,
+    hx, -hy, 0, hx, -hy, ch,
+    hx, hy, 0, hx, hy, ch,
+    -hx, hy, 0, -hx, hy, ch,
+    -hx, -hy, ch, hx, -hy, ch,
+    hx, -hy, ch, hx, hy, ch,
+    hx, hy, ch, -hx, hy, ch,
+    -hx, hy, ch, -hx, -hy, ch,
+  ]);
+  const eg = new THREE.BufferGeometry();
+  eg.setAttribute("position", new THREE.BufferAttribute(envVerts, 3));
+  grp.add(
+    new THREE.LineSegments(
+      eg,
+      new THREE.LineBasicMaterial({ color: 0x4b5563, transparent: true, opacity: 0.4 })
+    )
+  );
+  return grp;
+}
+
 export function buildBuildPlateGroup(
   bpX: number,
   bpY: number,
@@ -248,27 +280,9 @@ export function buildBuildPlateGroup(
     grp.add(gasLbl);
   }
 
-  // 可切换 3D 成型缸包络线框
+  // 可切换 3D 成型缸包络线框（若未单独挂载 chamberGroup 则按需兼容附着）
   if (options?.showChamberEnvelope) {
-    const ch = Math.max(12, options.chamberHeightMm ?? Math.max(bpX, bpY) * 0.45);
-    const envVerts = new Float32Array([
-      -hx, -hy, 0, -hx, -hy, ch,
-      hx, -hy, 0, hx, -hy, ch,
-      hx, hy, 0, hx, hy, ch,
-      -hx, hy, 0, -hx, hy, ch,
-      -hx, -hy, ch, hx, -hy, ch,
-      hx, -hy, ch, hx, hy, ch,
-      hx, hy, ch, -hx, hy, ch,
-      -hx, hy, ch, -hx, -hy, ch,
-    ]);
-    const eg = new THREE.BufferGeometry();
-    eg.setAttribute("position", new THREE.BufferAttribute(envVerts, 3));
-    grp.add(
-      new THREE.LineSegments(
-        eg,
-        new THREE.LineBasicMaterial({ color: 0x4b5563, transparent: true, opacity: 0.4 })
-      )
-    );
+    grp.add(buildChamberEnvelopeGroup(bpX, bpY, options.chamberHeightMm));
   }
 
   // 右手坐标系 XYZ 基准轴指示器

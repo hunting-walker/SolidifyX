@@ -44,6 +44,7 @@ export interface ConfigEditorHandle {
 interface ConfigEditorPanelProps {
   initialCsvPath: string;
   width?: number;
+  hidden?: boolean;
   onClose: () => void;
   onLayoutPreviewChange?: (preview: LayoutPreviewResponse, fitTop?: boolean) => void;
   onActivePartIdChange?: (partId: number) => void;
@@ -65,6 +66,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     {
       initialCsvPath,
       width,
+      hidden = false,
       onClose,
       onLayoutPreviewChange,
       onActivePartIdChange,
@@ -493,6 +495,10 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
 
     const handleGenerateDoe = async (replaceAll: boolean) => {
       if (!currentPart || busy) return;
+      if (!Number.isInteger(doeRows) || !Number.isInteger(doeCols) || doeRows < 1 || doeCols < 1 || doeRows * doeCols > 100) {
+        onLog("ERROR", `DoE 阵列规模 (${doeRows}×${doeCols}=${doeRows * doeCols}) 非法或超过上限 100 件`);
+        return;
+      }
       const { nextParts } = flushDraftsToConfig();
       const targetPart = nextParts[activeIdx] || currentPart;
       setBusy(true);
@@ -605,7 +611,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
 
     if (!globalCfg || !currentPart) {
       return (
-        <aside className="config-panel" style={width ? { width } : undefined}>
+        <aside className="config-panel" style={hidden ? { display: "none" } : width ? { width } : undefined}>
           <div className="config-scroll">
             {initError ? (
               <div className="validation-bar" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -628,7 +634,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     }
 
     return (
-      <aside className="config-panel" style={width ? { width } : undefined}>
+      <aside className="config-panel" style={hidden ? { display: "none" } : width ? { width } : undefined}>
         <div className="config-scroll">
           <div className="card">
             <div className="card-title">

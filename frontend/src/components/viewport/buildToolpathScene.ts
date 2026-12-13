@@ -23,6 +23,7 @@ export interface PlaybackStep {
   spotVerts: number;
   jumpVerts: number;
   arrowVerts: number;
+  pickCount: number;
   gx2: number;
   gy2: number;
   gz: number;
@@ -58,7 +59,7 @@ export function buildToolpathOrLayoutScene(params: {
   layoutPreview: LayoutPreviewResponse | null;
   selectedLayoutPartId?: number | null;
   layoutPartGroups: Map<number, THREE.Group>;
-  activeDrag: {
+  activeDrag?: {
     partId: number;
     origCx: number;
     origCy: number;
@@ -66,6 +67,7 @@ export function buildToolpathOrLayoutScene(params: {
     curCy: number;
     canDrag: boolean;
   } | null;
+  pendingDrags?: Map<number, { origCx: number; origCy: number; curCx: number; curCy: number }> | null;
   layerData: LayerQueryResponse | null;
   stackMode: StackMode;
   activeLayer: number;
@@ -86,6 +88,7 @@ export function buildToolpathOrLayoutScene(params: {
     selectedLayoutPartId,
     layoutPartGroups,
     activeDrag,
+    pendingDrags,
     layerData,
     stackMode,
     activeLayer,
@@ -170,8 +173,11 @@ export function buildToolpathOrLayoutScene(params: {
           );
         }
       }
+      const pend = pendingDrags?.get(pt.part_id);
       if (activeDrag && activeDrag.canDrag && activeDrag.partId === pt.part_id) {
         partGrp.position.set(activeDrag.curCx - activeDrag.origCx, activeDrag.curCy - activeDrag.origCy, 0);
+      } else if (pend) {
+        partGrp.position.set(pend.curCx - pend.origCx, pend.curCy - pend.origCy, 0);
       }
       layoutPartGroups.set(pt.part_id, partGrp);
       worldGroup.add(partGrp);
@@ -188,6 +194,10 @@ export function buildToolpathOrLayoutScene(params: {
     const arrowPos: number[] = [];
 
     const isTopSlice = (lyr: number) => (stackMode === "range" ? true : lyr === activeLayer);
+    const totalTopEst = slices.reduce((acc, sl) => acc + (isTopSlice(sl.layer_num) ? sl.count : 0), 0);
+    const MAX_ARROWS = 8000;
+    const arrowStride = totalTopEst > MAX_ARROWS ? Math.ceil(totalTopEst / MAX_ARROWS) : 1;
+    let arrowSeq = 0;
 
     for (const sl of slices) {
       const topFlag = isTopSlice(sl.layer_num);
@@ -311,7 +321,7 @@ export function buildToolpathOrLayoutScene(params: {
               const dx = gx2 - gx1;
               const dy = gy2 - gy1;
               const l = Math.hypot(dx, dy);
-              if (l > 0.03) {
+              if (l > 0.03 && arrowSeq++ % arrowStride === 0) {
                 const ux = dx / l;
                 const uy = dy / l;
                 const px = -uy;
@@ -345,6 +355,7 @@ export function buildToolpathOrLayoutScene(params: {
             spotVerts: topSpotPos.length / 3,
             jumpVerts: jumpPos.length / 3,
             arrowVerts: arrowPos.length / 3,
+            pickCount: pickList.length,
             gx2,
             gy2,
             gz: sl.z_mm,

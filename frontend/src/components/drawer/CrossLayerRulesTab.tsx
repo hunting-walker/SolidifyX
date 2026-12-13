@@ -107,6 +107,14 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
         return;
       }
     }
+    if (!Number.isInteger(layerStart) || !Number.isInteger(layerEnd) || layerStart < 1 || layerStart > layerEnd) {
+      onLog("ERROR", `跨层规则层区间非法：[${layerStart}, ${layerEnd}]，要求起始层 <= 终止层且 >= 1`);
+      return;
+    }
+    if (sp.ok && sp.value !== null && sp.value > 10 && vecKind !== "line") {
+      onLog("ERROR", "跨层规则被拦截：目标速度/驻留 > 10 且规则可能作用于点熔轨迹，请限定为仅线扫或将驻留时间控制在 <= 10 s");
+      return;
+    }
     const payloadCommon = {
       power_w: pw.ok ? pw.value : null,
       power_scale: pws.ok ? pws.value : null,
@@ -120,6 +128,28 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
       vector_kind: vecKind,
       note: ruleNote.trim(),
     };
+
+    if (ruleKind === "roi") {
+      const boxCheck = roiBox || {
+        part_id: rulePartId,
+        layer_num: activeLayer,
+        xmin_mm: -2,
+        xmax_mm: 2,
+        ymin_mm: -2,
+        ymax_mm: 2,
+      };
+      if (
+        !Number.isFinite(boxCheck.xmin_mm) ||
+        !Number.isFinite(boxCheck.xmax_mm) ||
+        !Number.isFinite(boxCheck.ymin_mm) ||
+        !Number.isFinite(boxCheck.ymax_mm) ||
+        boxCheck.xmin_mm > boxCheck.xmax_mm ||
+        boxCheck.ymin_mm > boxCheck.ymax_mm
+      ) {
+        onLog("ERROR", "跨层 ROI 坐标范围非法：请确保 xmin <= xmax 且 ymin <= ymax 且为有限数值");
+        return;
+      }
+    }
 
     onBusyChange(true);
     try {

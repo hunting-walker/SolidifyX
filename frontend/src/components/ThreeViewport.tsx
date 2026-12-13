@@ -15,6 +15,7 @@ import type {
 import { IconLock } from "./Icons";
 import {
   buildBuildPlateGroup,
+  buildChamberEnvelopeGroup,
   createSpotSpriteTexture,
   disposeThreeGroup,
   distToSegmentSq2D,
@@ -111,6 +112,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     const controlsRef = useRef<OrbitControls | null>(null);
 
     const plateGroupRef = useRef<THREE.Group>(new THREE.Group());
+    const chamberGroupRef = useRef<THREE.Group>(new THREE.Group());
     const worldGroupRef = useRef<THREE.Group>(new THREE.Group());
     const highlightGroupRef = useRef<THREE.Group>(new THREE.Group());
     const overlayGroupRef = useRef<THREE.Group>(new THREE.Group());
@@ -135,23 +137,23 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       curCy: number;
       canDrag: boolean;
     } | null>(null);
-    const pendingDragRef = useRef<{
-      partId: number;
-      origCx: number;
-      origCy: number;
-      curCx: number;
-      curCy: number;
-      canDrag: boolean;
-    } | null>(null);
+    const pendingDragsRef = useRef<
+      Map<number, { origCx: number; origCy: number; curCx: number; curCy: number }>
+    >(new Map());
     const lastLayoutPreviewRef = useRef<LayoutPreviewResponse | null>(null);
     const lastFitRequestIdRef = useRef<number>(0);
     const handleHostPointerDownCaptureRef = useRef<(e: PointerEvent) => void>(() => {});
     const [layoutHudNotice, setLayoutHudNotice] = useState<string>("");
     const [layoutDragHud, setLayoutDragHud] = useState<{ partId: number; cx: number; cy: number; snap: string } | null>(null);
+    const [contextLost, setContextLost] = useState<boolean>(false);
+    const contextLostRef = useRef<boolean>(false);
+    const lastDragHudKeyRef = useRef<string>("");
+    const lastCursorTextRef = useRef<string>("");
     const propsRef = useRef(props);
     propsRef.current = props;
 
     const rafHandleRef = useRef<number>(0);
+    const isRunningFrameRef = useRef<boolean>(false);
     const settleFramesRef = useRef<number>(0);
     const projVecRef = useRef(new THREE.Vector3());
     const raycasterRef = useRef(new THREE.Raycaster());
@@ -165,11 +167,16 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     const boundsCenterRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
     const boundsRadiusRef = useRef<number>(25);
 
+    const effectiveZScale = (mode = propsRef.current.displayMode, zScale = propsRef.current.zScale) =>
+      mode === "layout" ? 1 : zScale;
+
     const scheduleRender = (extraSettleFrames = 2) => {
       settleFramesRef.current = Math.max(settleFramesRef.current, extraSettleFrames);
-      if (rafHandleRef.current !== 0) return;
+      if (contextLostRef.current) return;
+      if (rafHandleRef.current !== 0 || isRunningFrameRef.current) return;
       const run = () => {
         rafHandleRef.current = 0;
+        if (contextLostRef.current) return;
         const renderer = rendererRef.current;
         const scene = sceneRef.current;
         const cam = activeCamRef.current;
@@ -177,35 +184,45 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         const host = hostRef.current;
         if (!renderer || !scene || !cam || !host) return;
 
+        isRunningFrameRef.current = true;
         let moved = false;
-        if (ctrl) {
-          lastCamPosRef.current.copy(cam.position);
-          lastTargetRef.current.copy(ctrl.target);
-          ctrl.update();
-          moved =
-            lastCamPosRef.current.distanceToSquared(cam.position) > 1e-8 ||
-            lastTargetRef.current.distanceToSquared(ctrl.target) > 1e-8;
-        }
-
-        renderer.render(scene, cam);
-        viewCubeRef.current?.syncQuaternion(cam.quaternion);
-
-        const lp = propsRef.current.layoutPreview;
-        if (propsRef.current.displayMode === "layout" && lp) {
-          const cw = host.clientWidth || 1;
-          const ch = host.clientHeight || 1;
-          const pv = projVecRef.current;
-          for (const pt of lp.parts) {
-            const el = layoutLabelRefs.current.get(pt.part_id);
-            if (!el) continue;
-            const grp = layoutPartGroupsRef.current.get(pt.part_id);
-            const gx = pt.cx_mm + (grp ? grp.position.x : 0);
-            const gy = pt.cy_mm + (grp ? grp.position.y : 0);
-            pv.set(gx, gy, 0.12).project(cam);
-            const sx = (pv.x * 0.5 + 0.5) * cw;
-            const sy = (-pv.y * 0.5 + 0.5) * ch;
-            el.style.transform = `translate(-50%, -50%) translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px)`;
+        try {
+          if (ctrl) {
+            lastCamPosRef.current.copy(cam.position);
+            lastTargetRef.current.copy(ctrl.target);
+            ctrl.update();
+            moved =
+              lastCamPosRef.current.distanceToSquared(cam.position) > 1e-8 ||
+              lastTargetRef.current.distanceToSquared(ctrl.target) > 1e-8;
           }
+
+          renderer.render(scene, cam);
+          viewCubeRef.current?.syncQuaternion(cam.quaternion);
+
+          const lp = propsRef.current.layoutPreview;
+          if (propsRef.current.displayMode === "layout" && lp) {
+            const cw = host.clientWidth || 1;
+            const ch = host.clientHeight || 1;
+            const pv = projVecRef.current;
+            for (const pt of lp.parts) {
+              const el = layoutLabelRefs.current.get(pt.part_id);
+              if (!el) continue;
+              const grp = layoutPartGroupsRef.current.get(pt.part_id);
+              const gx = pt.cx_mm + (grp ? grp.position.x : 0);
+              const gy = pt.cy_mm + (grp ? grp.position.y : 0);
+              pv.set(gx, gy, 0.12).project(cam);
+              if (!Number.isFinite(pv.z) || pv.z < -1 || pv.z > 1) {
+                el.style.display = "none";
+              } else {
+                el.style.display = "";
+                const sx = (pv.x * 0.5 + 0.5) * cw;
+                const sy = (-pv.y * 0.5 + 0.5) * ch;
+                el.style.transform = `translate(-50%, -50%) translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px)`;
+              }
+            }
+          }
+        } finally {
+          isRunningFrameRef.current = false;
         }
 
         if (moved) {
@@ -213,7 +230,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         } else if (settleFramesRef.current > 0) {
           settleFramesRef.current -= 1;
         }
-        if (settleFramesRef.current > 0) {
+        if (settleFramesRef.current > 0 && !contextLostRef.current) {
           rafHandleRef.current = requestAnimationFrame(run);
         }
       };
@@ -221,24 +238,46 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     };
 
     const syncScaledBounds = (scaleZ: number) => {
+      const effScale = effectiveZScale(propsRef.current.displayMode, scaleZ);
       const rb = rawBoundsRef.current;
       if (rb.valid) {
         const cx = (rb.minX + rb.maxX) / 2;
         const cy = (rb.minY + rb.maxY) / 2;
         const cz = (rb.minZ + rb.maxZ) / 2;
-        boundsCenterRef.current.set(cx, cy, cz * scaleZ);
+        boundsCenterRef.current.set(cx, cy, cz * effScale);
         boundsRadiusRef.current = Math.max(
           5,
-          Math.hypot(rb.maxX - rb.minX, rb.maxY - rb.minY, (rb.maxZ - rb.minZ) * scaleZ) * 0.55
+          Math.hypot(rb.maxX - rb.minX, rb.maxY - rb.minY, (rb.maxZ - rb.minZ) * effScale) * 0.55
         );
       } else {
         boundsCenterRef.current.set(0, 0, 0);
-        boundsRadiusRef.current = Math.max(props.basePlateX, props.basePlateY) * 0.45;
+        boundsRadiusRef.current = Math.max(propsRef.current.basePlateX, propsRef.current.basePlateY) * 0.45;
+      }
+      const r = Math.max(boundsRadiusRef.current, 6);
+      if (perspCamRef.current) {
+        perspCamRef.current.near = Math.max(0.05, r * 0.001);
+        perspCamRef.current.far = Math.max(5000, r * 12);
+        perspCamRef.current.updateProjectionMatrix();
+      }
+      if (orthoCamRef.current) {
+        orthoCamRef.current.near = 0.1;
+        orthoCamRef.current.far = Math.max(3000, r * 8);
+        orthoCamRef.current.updateProjectionMatrix();
       }
       if (topFocusMarkerRef.current) {
         const s = Math.max(0.6, Math.min(2.8, boundsRadiusRef.current * 0.018));
         topFocusMarkerRef.current.scale.set(s, s, s);
       }
+    };
+
+    const getVisiblePickList = (): TopPickEntry[] => {
+      const r = Math.max(0.01, Math.min(1, playbackRatioRef.current));
+      const timeline = topTimelineRef.current;
+      const list = topPickListRef.current;
+      if (r >= 0.999 || timeline.length === 0) return list;
+      const stepIdx = Math.min(timeline.length - 1, Math.max(0, Math.floor((timeline.length - 1) * r)));
+      const pCnt = timeline[stepIdx]?.pickCount ?? list.length;
+      return list.slice(0, pCnt);
     };
 
     const applyPlaybackDrawRange = () => {
@@ -257,7 +296,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
 
       const focus = topFocusMarkerRef.current;
       if (focus && r < 0.999) {
-        focus.position.set(st.gx2, st.gy2, st.gz * propsRef.current.zScale);
+        focus.position.set(st.gx2, st.gy2, st.gz * effectiveZScale());
         focus.visible = true;
       } else if (focus) {
         focus.visible = false;
@@ -266,7 +305,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     };
 
     const applyPresetInternal = (preset: CameraPreset, modeOverride?: ViewMode) => {
-      const mode = modeOverride || props.viewMode;
+      const mode = modeOverride || propsRef.current.viewMode;
       const ctrl = controlsRef.current;
       const persp = perspCamRef.current;
       const ortho = orthoCamRef.current;
@@ -286,7 +325,9 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         ortho.top = halfH;
         ortho.bottom = -halfH;
         ortho.zoom = 1;
-        ortho.position.set(c.x, c.y, c.z + 400);
+        ortho.near = 0.1;
+        ortho.far = Math.max(3000, r * 8);
+        ortho.position.set(c.x, c.y, c.z + Math.max(400, r * 3));
         ortho.up.set(0, 1, 0);
         ortho.updateProjectionMatrix();
         if (mode === "2d") {
@@ -300,6 +341,8 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         }
       }
 
+      persp.near = Math.max(0.05, r * 0.001);
+      persp.far = Math.max(5000, r * 12);
       ctrl.object = persp;
       activeCamRef.current = persp;
       ctrl.enableRotate = true;
@@ -366,9 +409,27 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
 
       spotTexRef.current = createSpotSpriteTexture();
       scene.add(plateGroupRef.current);
+      scene.add(chamberGroupRef.current);
       scene.add(worldGroupRef.current);
       scene.add(highlightGroupRef.current);
       scene.add(overlayGroupRef.current);
+
+      const onContextLost = (ev: Event) => {
+        ev.preventDefault();
+        contextLostRef.current = true;
+        setContextLost(true);
+        if (rafHandleRef.current !== 0) {
+          cancelAnimationFrame(rafHandleRef.current);
+          rafHandleRef.current = 0;
+        }
+      };
+      const onContextRestored = () => {
+        contextLostRef.current = false;
+        setContextLost(false);
+        scheduleRender(4);
+      };
+      renderer.domElement.addEventListener("webglcontextlost", onContextLost);
+      renderer.domElement.addEventListener("webglcontextrestored", onContextRestored);
 
       const focus = new THREE.Mesh(
         new THREE.SphereGeometry(0.24, 14, 14),
@@ -381,6 +442,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       scheduleRender(2);
 
       const ro = new ResizeObserver(() => {
+        if (host.clientWidth < 10 || host.clientHeight < 10) return;
         const nw = Math.max(host.clientWidth, 100);
         const nh = Math.max(host.clientHeight, 100);
         renderer.setSize(nw, nh);
@@ -400,12 +462,16 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
           cancelAnimationFrame(rafHandleRef.current);
           rafHandleRef.current = 0;
         }
+        isRunningFrameRef.current = false;
         settleFramesRef.current = 0;
+        renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
+        renderer.domElement.removeEventListener("webglcontextrestored", onContextRestored);
         host.removeEventListener("pointerdown", onHostPointerDownCapture, { capture: true });
         ro.disconnect();
         controls.removeEventListener("change", onCtrlChange);
         controls.dispose();
         disposeThreeGroup(plateGroupRef.current);
+        disposeThreeGroup(chamberGroupRef.current);
         disposeThreeGroup(worldGroupRef.current);
         disposeThreeGroup(highlightGroupRef.current);
         disposeThreeGroup(overlayGroupRef.current);
@@ -418,7 +484,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     useEffect(() => {
       if (props.layoutPreview !== lastLayoutPreviewRef.current || props.displayMode !== "layout") {
         lastLayoutPreviewRef.current = props.layoutPreview;
-        pendingDragRef.current = null;
+        pendingDragsRef.current.clear();
       }
       const grp = worldGroupRef.current;
       disposeThreeGroup(grp);
@@ -430,7 +496,8 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         layoutPreview: props.layoutPreview,
         selectedLayoutPartId: props.selectedLayoutPartId,
         layoutPartGroups: layoutPartGroupsRef.current,
-        activeDrag: layoutDragRef.current ?? pendingDragRef.current,
+        activeDrag: layoutDragRef.current,
+        pendingDrags: pendingDragsRef.current,
         layerData: props.layerData,
         stackMode: props.stackMode,
         activeLayer: props.activeLayer,
@@ -472,12 +539,13 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     ]);
 
     useEffect(() => {
-      worldGroupRef.current.scale.set(1, 1, props.zScale);
-      highlightGroupRef.current.scale.set(1, 1, props.zScale);
+      const effZ = effectiveZScale(props.displayMode, props.zScale);
+      worldGroupRef.current.scale.set(1, 1, effZ);
+      highlightGroupRef.current.scale.set(1, 1, effZ);
       syncScaledBounds(props.zScale);
       applyPlaybackDrawRange();
       scheduleRender(2);
-    }, [props.zScale, props.basePlateX, props.basePlateY]);
+    }, [props.zScale, props.displayMode, props.basePlateX, props.basePlateY]);
 
     useEffect(() => {
       disposeThreeGroup(plateGroupRef.current);
@@ -485,15 +553,28 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         buildBuildPlateGroup(props.basePlateX, props.basePlateY, {
           gasFlowAngleDeg: props.gasFlowAngleDeg ?? 0,
           showGasFlow: true,
-          showChamberEnvelope: props.viewMode === "3d" && Boolean(props.showChamberEnvelope),
-          chamberHeightMm: Math.max(18, (rawBoundsRef.current.maxZ || 1.2) * props.zScale * 1.25),
+          showChamberEnvelope: false,
         })
       );
+      scheduleRender(2);
+    }, [props.basePlateX, props.basePlateY, props.gasFlowAngleDeg]);
+
+    useEffect(() => {
+      disposeThreeGroup(chamberGroupRef.current);
+      if (props.viewMode === "3d" && props.showChamberEnvelope) {
+        const effZ = effectiveZScale(props.displayMode, props.zScale);
+        chamberGroupRef.current.add(
+          buildChamberEnvelopeGroup(
+            props.basePlateX,
+            props.basePlateY,
+            Math.max(18, (rawBoundsRef.current.maxZ || 1.2) * effZ * 1.25)
+          )
+        );
+      }
       scheduleRender(2);
     }, [
       props.basePlateX,
       props.basePlateY,
-      props.gasFlowAngleDeg,
       props.showChamberEnvelope,
       props.viewMode,
       props.zScale,
@@ -737,11 +818,10 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       if (e.button === 0 && props.displayMode === "layout" && props.layoutPreview) {
         const hitPt = unprojectToBuildPlane(e.clientX, e.clientY);
         if (hitPt) {
-          const pending = pendingDragRef.current;
-          const getPendingOffset = (partId: number) =>
-            pending && pending.canDrag && pending.partId === partId
-              ? { dx: pending.curCx - pending.origCx, dy: pending.curCy - pending.origCy }
-              : { dx: 0, dy: 0 };
+          const getPendingOffset = (partId: number) => {
+            const pend = pendingDragsRef.current.get(partId);
+            return pend ? { dx: pend.curCx - pend.origCx, dy: pend.curCy - pend.origCy } : { dx: 0, dy: 0 };
+          };
           const hitPart = [...props.layoutPreview.parts].reverse().find((pt) => {
             const { dx, dy } = getPendingOffset(pt.part_id);
             return pointInLayoutPart(hitPt.x - dx, hitPt.y - dy, pt);
@@ -764,7 +844,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
                 const { dx, dy } = getPendingOffset(hitPart.part_id);
                 const curCx = Number((hitPart.cx_mm + dx).toFixed(3));
                 const curCy = Number((hitPart.cy_mm + dy).toFixed(3));
-                pendingDragRef.current = null;
+                pendingDragsRef.current.delete(hitPart.part_id);
                 if (controlsRef.current) controlsRef.current.enabled = false;
                 try {
                   wrap.setPointerCapture(e.pointerId);
@@ -776,6 +856,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
                   partId: hitPart.part_id, startWorldX: hitPt.x - dx, startWorldY: hitPt.y - dy,
                   origCx: hitPart.cx_mm, origCy: hitPart.cy_mm, curCx, curCy, canDrag: true,
                 };
+                lastDragHudKeyRef.current = `${hitPart.part_id}:${curCx}:${curCy}:`;
                 setLayoutDragHud({ partId: hitPart.part_id, cx: curCx, cy: curCy, snap: "" });
               }
             }
@@ -821,7 +902,11 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       }
       const hitPt = unprojectToBuildPlane(e.clientX, e.clientY);
       if (hitPt) {
-        if (cursorTextRef.current) cursorTextRef.current.textContent = `XY: ${hitPt.x.toFixed(2)}, ${hitPt.y.toFixed(2)} mm`;
+        const nextCursor = `XY: ${hitPt.x.toFixed(2)}, ${hitPt.y.toFixed(2)} mm`;
+        if (cursorTextRef.current && lastCursorTextRef.current !== nextCursor) {
+          lastCursorTextRef.current = nextCursor;
+          cursorTextRef.current.textContent = nextCursor;
+        }
         const drag = layoutDragRef.current;
         if (drag && drag.canDrag) {
           let nextCx = drag.origCx + (hitPt.x - drag.startWorldX);
@@ -843,7 +928,11 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
             partGrp.position.set(drag.curCx - drag.origCx, drag.curCy - drag.origCy, 0);
             scheduleRender(1);
           }
-          setLayoutDragHud({ partId: drag.partId, cx: drag.curCx, cy: drag.curCy, snap: snapLabel });
+          const hudKey = `${drag.partId}:${drag.curCx}:${drag.curCy}:${snapLabel}`;
+          if (lastDragHudKeyRef.current !== hudKey) {
+            lastDragHudKeyRef.current = hudKey;
+            setLayoutDragHud({ partId: drag.partId, cx: drag.curCx, cy: drag.curCy, snap: snapLabel });
+          }
         } else if (drag && !drag.canDrag && dragMovedRef.current) {
           setLayoutHudNotice("当前为 keep_magics 模式，请先切换为 override 坐标映射");
         }
@@ -862,19 +951,18 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
 
       if (drag) {
         if (drag.canDrag) {
+          lastDragHudKeyRef.current = "";
           setLayoutDragHud(null);
           const hasOffset = Math.hypot(drag.curCx - drag.origCx, drag.curCy - drag.origCy) > 1e-4;
           if (hasOffset) {
-            pendingDragRef.current = {
-              partId: drag.partId,
+            pendingDragsRef.current.set(drag.partId, {
               origCx: drag.origCx,
               origCy: drag.origCy,
               curCx: drag.curCx,
               curCy: drag.curCy,
-              canDrag: true,
-            };
+            });
           } else {
-            pendingDragRef.current = null;
+            pendingDragsRef.current.delete(drag.partId);
           }
           if (hasOffset || dragMovedRef.current) {
             props.onLayoutPartMove?.(drag.partId, drag.curCx, drag.curCy);
@@ -896,8 +984,8 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
 
       const gXmin = Math.min(ax, pB.x), gXmax = Math.max(ax, pB.x);
       const gYmin = Math.min(ay, pB.y), gYmax = Math.max(ay, pB.y);
-      const hitEntries = topPickListRef.current.filter((item) => {
-        if (item.info.layer_num !== props.activeLayer) return false;
+      const hitEntries = getVisiblePickList().filter((item) => {
+        if (props.stackMode !== "range" && item.info.layer_num !== props.activeLayer) return false;
         const mx = (item.gx1 + item.gx2) * 0.5;
         const my = (item.gy1 + item.gy2) * 0.5;
         return mx >= gXmin && mx <= gXmax && my >= gYmin && my <= gYmax;
@@ -926,10 +1014,12 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         }
       }
 
-      const targetSlice = props.layerData.slices.find((s) => s.part_id === targetPartId);
+      const targetSlice =
+        props.layerData.slices.find((s) => s.part_id === targetPartId && s.layer_num === props.activeLayer) ||
+        props.layerData.slices.find((s) => s.part_id === targetPartId);
       const cx = targetSlice?.cx_mm || 0, cy = targetSlice?.cy_mm || 0;
       const roi: RoiBoxLocal = {
-        part_id: targetPartId, layer_num: props.activeLayer,
+        part_id: targetPartId, layer_num: targetSlice?.layer_num ?? props.activeLayer,
         xmin_mm: Number((gXmin - cx).toFixed(3)), xmax_mm: Number((gXmax - cx).toFixed(3)),
         ymin_mm: Number((gYmin - cy).toFixed(3)), ymax_mm: Number((gYmax - cy).toFixed(3)),
       };
@@ -947,8 +1037,9 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
           partGrp.position.set(0, 0, 0);
           scheduleRender(1);
         }
+        pendingDragsRef.current.delete(activeDrag.partId);
       }
-      pendingDragRef.current = null;
+      lastDragHudKeyRef.current = "";
       releaseMarqueeCapture(el, pointerId, false);
       pointerDownPosRef.current = null;
       dragMovedRef.current = false;
@@ -980,17 +1071,18 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         return;
       }
       if (props.displayMode === "layout") return;
-      const host = hostRef.current, cam = activeCamRef.current, list = topPickListRef.current;
+      const host = hostRef.current, cam = activeCamRef.current, list = getVisiblePickList();
       if (!host || !cam || list.length === 0) return;
 
+      const effZ = effectiveZScale();
       const rect = host.getBoundingClientRect();
       const px = e.clientX - rect.left, py = e.clientY - rect.top;
       let best: TopPickEntry | null = null, bestDist2 = 144;
       const v1 = new THREE.Vector3(), v2 = new THREE.Vector3();
 
       for (const item of list) {
-        v1.set(item.gx1, item.gy1, item.gz * props.zScale).project(cam);
-        v2.set(item.gx2, item.gy2, item.gz * props.zScale).project(cam);
+        v1.set(item.gx1, item.gy1, item.gz * effZ).project(cam);
+        v2.set(item.gx2, item.gy2, item.gz * effZ).project(cam);
         if (v1.z < -1 || v1.z > 1 || v2.z < -1 || v2.z > 1) continue;
         const d2 = distToSegmentSq2D(
           px, py,
@@ -1054,6 +1146,12 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
             onOpenProject={props.onEmptyOpenProject}
             onExportTemplate={props.onEmptyExportTemplate}
           />
+        )}
+
+        {contextLost && (
+          <div className="viewport-top-pill" style={{ top: 50 }}>
+            <span className="badge warn-badge">WebGL 上下文暂时丢失，正在尝试恢复渲染…</span>
+          </div>
         )}
 
         {props.displayMode === "layout" && props.layoutPreview && (

@@ -124,29 +124,36 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
         </div>
 
         {stackMode === "range" ? (
-          <div className="grid-2">
-            <div className="field-row">
-              <label>起始层</label>
-              <DraftNumberInput
-                value={rangeStart}
-                fallback={1}
-                min={1}
-                max={rangeEnd}
-                integer
-                onCommit={(v) => onRangeStartChange(Math.max(1, Math.min(rangeEnd, v)))}
-              />
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <div className="grid-2">
+              <div className="field-row">
+                <label>起始层</label>
+                <DraftNumberInput
+                  value={rangeStart}
+                  fallback={1}
+                  min={1}
+                  max={totalLayers}
+                  integer
+                  onCommit={(v) => onRangeStartChange(v)}
+                />
+              </div>
+              <div className="field-row">
+                <label>终止层</label>
+                <DraftNumberInput
+                  value={rangeEnd}
+                  fallback={totalLayers}
+                  min={1}
+                  max={totalLayers}
+                  integer
+                  onCommit={(v) => onRangeEndChange(v)}
+                />
+              </div>
             </div>
-            <div className="field-row">
-              <label>终止层</label>
-              <DraftNumberInput
-                value={rangeEnd}
-                fallback={totalLayers}
-                min={rangeStart}
-                max={totalLayers}
-                integer
-                onCommit={(v) => onRangeEndChange(Math.max(rangeStart, Math.min(totalLayers, v)))}
-              />
-            </div>
+            {totalLayers > 50 && (
+              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                单次叠加最多显示 50 层（调整起止层将自动滑动窗口）。
+              </div>
+            )}
           </div>
         ) : (
           <div style={{ fontSize: 11, color: "var(--text-muted)" }}>

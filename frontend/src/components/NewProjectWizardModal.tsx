@@ -219,6 +219,21 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
 
   const handleSubmit = async (compileAfter: boolean) => {
     if (draftParts.length === 0) return;
+    if (layoutMode === "doe_grid" && doeRows * doeCols > 100) {
+      setErrorMsg("DoE 阵列总零件数不得超过 100");
+      return;
+    }
+    if (isSpotPreset) {
+      const dwellVals = quickDwell
+        .split(/[,;\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map(Number);
+      if (dwellVals.length === 0 || dwellVals.some((v) => !Number.isFinite(v) || v <= 0 || v > 10)) {
+        setErrorMsg("点熔驻留时间 Spot_dwell_time 必须为逗号分隔的 (0, 10] 秒内有效数值");
+        return;
+      }
+    }
     setBusy(true);
     setErrorMsg("");
     try {

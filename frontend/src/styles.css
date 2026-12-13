@@ -1314,3 +1314,50 @@ select.input-error {
   box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
 }
 
+.error-boundary-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+  padding: 28px;
+  background: var(--bg-canvas);
+  color: var(--text-main);
+  text-align: center;
+}
+
+.error-boundary-box.compact {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.error-boundary-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--err);
+}
+
+.error-boundary-msg {
+  max-width: 520px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-bright);
+  border-radius: 6px;
+  padding: 10px 14px;
+  word-break: break-word;
+}
+
+.error-boundary-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+

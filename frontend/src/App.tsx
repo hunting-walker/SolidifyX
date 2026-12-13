@@ -10,6 +10,7 @@ import {
 } from "./api";
 import { ConfigEditorPanel, type ConfigEditorHandle } from "./components/ConfigEditorPanel";
 import { ConfirmModal } from "./components/ConfirmModal";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FsPickerModal } from "./components/FsPickerModal";
 import { InspectSidebarPanel } from "./components/InspectSidebarPanel";
 import { LogStatusDrawer } from "./components/LogStatusDrawer";
@@ -33,6 +34,8 @@ import type {
   ViewMode,
   ZoneKey,
 } from "./types";
+
+const MAX_LAYER_QUERY_SPAN = 50;
 
 const ALL_ZONES_ON: Record<ZoneKey, boolean> = {
   contour: true,
@@ -148,7 +151,7 @@ export const App: React.FC = () => {
       const maxLyr = Math.max(1, res.manifest.total_layers || 1);
       setActiveLayer(maxLyr);
       setRangeStart(1);
-      setRangeEnd(maxLyr);
+      setRangeEnd(Math.min(maxLyr, MAX_LAYER_QUERY_SPAN));
       setPartFilter("all");
       setPlaybackRatio(1.0);
       setPlaying(false);
@@ -215,14 +218,31 @@ export const App: React.FC = () => {
     const lyr = clampedActiveLayer;
     const reqKey = currentLayerReqKey;
 
+    const rangeLo = Math.max(1, Math.min(rangeStart, rangeEnd));
+    const rangeHi = Math.min(totalLayers, Math.max(rangeStart, rangeEnd), rangeLo + MAX_LAYER_QUERY_SPAN - 1);
     const queryParams =
       stackMode === "cutaway3d"
         ? {
-            projectDir: project.project_dir, partId: partFilter, layerNum: lyr,
-            layerStart: 1, layerEnd: lyr, includeDisabled, lowerContourOnly: fetchLowerContourOnly, activeLayer: lyr, signal: ac.signal,
+            projectDir: project.project_dir,
+            partId: partFilter,
+            layerNum: lyr,
+            layerStart: Math.max(1, lyr - MAX_LAYER_QUERY_SPAN + 1),
+            layerEnd: lyr,
+            includeDisabled,
+            lowerContourOnly: fetchLowerContourOnly,
+            activeLayer: lyr,
+            signal: ac.signal,
           }
         : stackMode === "range"
-          ? { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, layerStart: rangeStart, layerEnd: rangeEnd, includeDisabled, signal: ac.signal }
+          ? {
+              projectDir: project.project_dir,
+              partId: partFilter,
+              layerNum: lyr,
+              layerStart: rangeLo,
+              layerEnd: rangeHi,
+              includeDisabled,
+              signal: ac.signal,
+            }
           : { projectDir: project.project_dir, partId: partFilter, layerNum: lyr, includePrev: ghostPrev, includeDisabled, signal: ac.signal };
 
     const delayMs = playAllLayersRef.current ? 0 : stackMode === "cutaway3d" ? 80 : 35;
@@ -351,8 +371,8 @@ export const App: React.FC = () => {
 
   const handleSelectRailSection = (sec: RailSection) => {
     const leavingConfig =
-      !leftCollapsed &&
       railSection === "config" &&
+      sec !== "config" &&
       Boolean(configEditorRef.current?.hasUnsavedChanges());
     if (leavingConfig) {
       setPendingNavAction(() => () => applySelectRailSection(sec));
@@ -521,18 +541,15 @@ export const App: React.FC = () => {
           rightOpen={rightOpen}
           selectedCount={selectedVectors.length}
           onSelectSection={handleSelectRailSection}
-          onToggleLeftCollapse={() =>
-            !leftCollapsed && railSection === "config"
-              ? handleSelectRailSection("config")
-              : setLeftCollapsed((v) => !v)
-          }
+          onToggleLeftCollapse={() => setLeftCollapsed((v) => !v)}
           onToggleRightDrawer={() => setRightOpen((v) => !v)}
         />
 
-        {!leftCollapsed && railSection === "config" && (
+        {railSection === "config" && (
           <ConfigEditorPanel
             ref={configEditorRef}
             width={sidebarWidth}
+            hidden={leftCollapsed}
             initialCsvPath={csvPath}
             onClose={() => {
               if (project) {
@@ -635,8 +652,16 @@ export const App: React.FC = () => {
               if (m === "range") stopPlayback();
               setStackMode(m);
             }}
-            onRangeStartChange={setRangeStart}
-            onRangeEndChange={setRangeEnd}
+            onRangeStartChange={(v) => {
+              const s = Math.max(1, Math.min(totalLayers, v));
+              setRangeStart(s);
+              setRangeEnd((prev) => Math.max(s, Math.min(totalLayers, prev, s + MAX_LAYER_QUERY_SPAN - 1)));
+            }}
+            onRangeEndChange={(v) => {
+              const e = Math.max(1, Math.min(totalLayers, v));
+              setRangeEnd(e);
+              setRangeStart((prev) => Math.min(e, Math.max(1, prev, e - MAX_LAYER_QUERY_SPAN + 1)));
+            }}
             onGhostPrevChange={setGhostPrev}
             onLowerOpacityChange={setLowerOpacity}
             onLowerContourOnlyChange={setLowerContourOnly}
@@ -658,7 +683,12 @@ export const App: React.FC = () => {
           />
         )}
 
-        <ThreeViewport
+        <ErrorBoundary
+          compact
+          title="3D 视口渲染出现异常"
+          onReset={() => setDisplayMode("toolpath")}
+        >
+          <ThreeViewport
           ref={viewportRef}
           fitRequest={fitRequest}
           viewMode={viewMode}
@@ -759,6 +789,7 @@ export const App: React.FC = () => {
           onEmptyOpenProject={() => setPickerMode("project")}
           onEmptyExportTemplate={() => void handleExportTemplate()}
         />
+        </ErrorBoundary>
 
         {rightOpen && (
           <RightWorkbenchDrawer
@@ -829,7 +860,7 @@ export const App: React.FC = () => {
       <ConfirmModal
         open={Boolean(pendingNavAction)}
         title="离开配置工作台"
-        message="CSV 配置编辑器尚有未保存的修改，切换或收起左侧栏将丢失未保存草稿，确定继续？"
+        message="CSV 配置编辑器尚有未保存的修改，切换面板将丢失未保存草稿，确定继续？"
         confirmLabel="放弃修改并切换"
         danger
         onCancel={() => setPendingNavAction(null)}

@@ -46,8 +46,9 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
   };
 
   useEffect(() => {
+    setSelectedMulti([]);
     void browse(initialPath);
-  }, [initialPath]);
+  }, [initialPath, mode]);
 
   const handleEntryClick = (entry: FsEntry) => {
     if (entry.kind === "dir") {

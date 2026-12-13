@@ -169,6 +169,15 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
       onLog("ERROR", "批量改参被拦截：终止速度/驻留必须大于 0");
       return;
     }
+    const hasSpotSelected = selectedVectors.some((v) => v.is_spot);
+    if (
+      (speedMode === "set" || speedMode === "ramp") &&
+      hasSpotSelected &&
+      (speedVal > 10 || (speedMode === "ramp" && speedEndVal > 10))
+    ) {
+      onLog("ERROR", "批量改参被拦截：选区包含点熔轨迹，驻留时间超过 10 s（防止误填线扫速度导致过烧）");
+      return;
+    }
     const bw = parseOptionalFinite(beforeWaitStr, "出光前等待", { min: 0 });
     if (!bw.ok) {
       onLog("ERROR", `批量改参被拦截：${bw.error}`);

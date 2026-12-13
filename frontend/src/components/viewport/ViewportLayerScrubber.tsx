@@ -85,7 +85,7 @@ export const ViewportLayerScrubber: React.FC<ViewportLayerScrubberProps> = ({
         <div className="scrubber-thumb" style={{ bottom: `${pct}%` }} />
         {(hovering || dragging) && (
           <div className="scrubber-bubble" style={{ bottom: `${pct}%` }}>
-            L{clamped} / {safeTotal} · Z={zMm.toFixed(3)} mm
+            L{clamped} / {safeTotal} · Z={(Number.isFinite(zMm) ? zMm : 0).toFixed(3)} mm
           </div>
         )}
       </div>
