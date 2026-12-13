@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..compiler import _parse_kv_blocks, audit_project_directory
 from ..csv_parser import parse_csv_config
+from ..io_utils import validate_local_path_safe
 from ..layout_preview import preview_layout_from_configs
 from ..models import GlobalConfig, PartConfig, ScanVector
 from ..planner.optimizer import compute_total_jump_distance_mm
@@ -65,7 +66,8 @@ def list_local_fs(target_path: Optional[str] = None) -> Dict[str, Any]:
 
     warning = ""
     if target_path and target_path.strip():
-        abs_target = os.path.abspath(target_path.strip())
+        safe_target = validate_local_path_safe(target_path, allow_empty=True)
+        abs_target = os.path.abspath(safe_target)
         if os.path.exists(abs_target):
             cur = abs_target
         else:
@@ -108,8 +110,8 @@ def list_local_fs(target_path: Optional[str] = None) -> Dict[str, Any]:
                             "ext": ext,
                             "size_bytes": size_bytes,
                         })
-    except PermissionError:
-        pass
+    except (PermissionError, OSError) as exc:
+        warning = warning or f"目录读取受限: {exc}"
 
     return {
         "current_path": cur,
@@ -125,10 +127,11 @@ def list_local_fs(target_path: Optional[str] = None) -> Dict[str, Any]:
 
 def preview_csv_layout(csv_path: str) -> Dict[str, Any]:
     """读取 CSV 配置并转发至 `preview_layout_from_configs` 序列化基板尺寸、轮廓与碰撞状态。"""
-    if not os.path.isfile(csv_path):
+    safe_csv = validate_local_path_safe(csv_path, required_exts=(".csv",))
+    if not os.path.isfile(safe_csv):
         raise FileNotFoundError(f"未找到配置文件: {csv_path}")
-    gcfg, parts = parse_csv_config(csv_path)
-    return preview_layout_from_configs(gcfg, parts, csv_path=csv_path)
+    gcfg, parts = parse_csv_config(safe_csv)
+    return preview_layout_from_configs(gcfg, parts, csv_path=safe_csv)
 
 
 def _recover_manifest_fallback(project_dir: str) -> Dict[str, Any]:
@@ -166,7 +169,7 @@ def _recover_manifest_fallback(project_dir: str) -> Dict[str, Any]:
 
 def load_project_manifest_light(project_dir: str) -> Dict[str, Any]:
     """轻量读取工程 `manifest.json` 与物理层 Z 映射，不执行 `laser1/` 全量目录扫描。"""
-    abs_proj = os.path.abspath(project_dir)
+    abs_proj = os.path.abspath(validate_local_path_safe(project_dir))
     if not _is_compiled_project_dir(abs_proj):
         raise FileNotFoundError(f"目录 '{abs_proj}' 不是有效的 SolidifyX 工程目录（缺少 layer_setting.txt 或 laser1/）。")
 
@@ -201,10 +204,16 @@ def open_project_summary(project_dir: str) -> Dict[str, Any]:
     layer_z_mm = light["layer_z_mm"]
 
     audit_path = os.path.join(abs_proj, "audit_report.json")
+    audit: Optional[Dict[str, Any]] = None
     if os.path.isfile(audit_path):
-        with open(audit_path, "r", encoding="utf-8") as f:
-            audit = json.load(f)
-    else:
+        try:
+            with open(audit_path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                audit = loaded
+        except (OSError, json.JSONDecodeError):
+            audit = None
+    if audit is None:
         rep = audit_project_directory(
             abs_proj,
             base_plate_x_mm=float(manifest.get("base_plate_x_mm", 100.0)),

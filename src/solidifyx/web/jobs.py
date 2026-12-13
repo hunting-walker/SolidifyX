@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, Generator, List, Optional, Sequence, Tuple
+from typing import Any, AsyncGenerator, Dict, Generator, List, Optional, Sequence, Tuple
 
 from ..benchmark_runner import run_ablation_benchmark
 from ..pipeline import compile_project_from_csv
+from .security import ProjectLockManager
+
+
+class TooManyJobsError(RuntimeError):
+    """后台并发编译/Benchmark 任务数量达到上限时抛出。"""
 
 
 def _now_ts() -> str:
@@ -31,12 +39,21 @@ class BuildJob:
     events: List[Dict[str, Any]] = field(default_factory=list)
     done: bool = False
     _cond: threading.Condition = field(default_factory=threading.Condition)
+    _async_waiters: List[Tuple[asyncio.AbstractEventLoop, asyncio.Event]] = field(default_factory=list)
+
+    def _notify_async_locked(self) -> None:
+        for loop, ev in list(self._async_waiters):
+            try:
+                loop.call_soon_threadsafe(ev.set)
+            except RuntimeError:
+                pass
 
     def push(self, payload: Dict[str, Any]) -> None:
         item = {"ts": _now_ts(), **payload}
         with self._cond:
             self.events.append(item)
             self._cond.notify_all()
+            self._notify_async_locked()
 
     def log(self, level: str, message: str) -> None:
         self.push({"event": "log", "level": level, "message": message})
@@ -45,16 +62,27 @@ class BuildJob:
         with self._cond:
             self.done = True
             self._cond.notify_all()
+            self._notify_async_locked()
 
 
 class BuildJobManager:
     """线程安全的构建任务调度器（支持多客户端重连回放与 SSE 推送）。"""
 
-    def __init__(self, max_completed_jobs: int = 20) -> None:
+    def __init__(
+        self,
+        max_completed_jobs: int = 20,
+        max_active_jobs: int = 4,
+        project_locks: Optional[ProjectLockManager] = None,
+    ) -> None:
         self._lock = threading.Lock()
         self._jobs: Dict[str, BuildJob] = {}
         self._max_completed_jobs = max(1, int(max_completed_jobs))
+        self._max_active_jobs = max(1, int(max_active_jobs))
+        self._project_locks = project_locks
         self._completed_order: List[str] = []
+
+    def _active_job_count_locked(self) -> int:
+        return sum(1 for j in self._jobs.values() if not j.done)
 
     def _prune_completed_locked(self) -> None:
         """在锁内淘汰超出上限的最早已完成任务，避免内存无限增长。"""
@@ -99,6 +127,10 @@ class BuildJobManager:
         )
         with self._lock:
             self._prune_completed_locked()
+            if self._active_job_count_locked() >= self._max_active_jobs:
+                raise TooManyJobsError(
+                    f"后台并发任务数已达上限 ({self._max_active_jobs})，请等待现有任务完成。"
+                )
             self._jobs[job_id] = job
 
         job.log("INFO", f"已启动纯内核编译任务: {csv_path}")
@@ -136,14 +168,22 @@ class BuildJobManager:
                 job.push(evt)
 
         try:
-            res = compile_project_from_csv(
-                csv_path=job.csv_path,
-                output_root=job.output_root,
-                project_name=job.project_name,
-                allow_collision=job.allow_collision,
-                on_progress=_on_progress,
-                force_export_all_vectors=job.force_export_all_vectors,
+            proj_name = job.project_name or os.path.splitext(os.path.basename(job.csv_path))[0]
+            target_dir = os.path.abspath(os.path.join(job.output_root, proj_name))
+            lock_ctx = (
+                self._project_locks.lock_for(target_dir)
+                if self._project_locks is not None
+                else nullcontext()
             )
+            with lock_ctx:
+                res = compile_project_from_csv(
+                    csv_path=job.csv_path,
+                    output_root=job.output_root,
+                    project_name=job.project_name,
+                    allow_collision=job.allow_collision,
+                    on_progress=_on_progress,
+                    force_export_all_vectors=job.force_export_all_vectors,
+                )
             if res.get("aborted"):
                 rep = res["conflict_report"]
                 job.log("ERROR", f"严格防碰撞已中止编译：\n{rep.format_summary()}")
@@ -201,6 +241,10 @@ class BuildJobManager:
         )
         with self._lock:
             self._prune_completed_locked()
+            if self._active_job_count_locked() >= self._max_active_jobs:
+                raise TooManyJobsError(
+                    f"后台并发任务数已达上限 ({self._max_active_jobs})，请等待现有任务完成。"
+                )
             self._jobs[job_id] = job
 
         target_schemes = tuple(schemes) if schemes else ("Baseline", "Scheme_A", "Scheme_B", "Scheme_B_HullCore")
@@ -270,3 +314,50 @@ def iter_sse_events(job: BuildJob, start_cursor: int = 0) -> Generator[str, None
         if is_done:
             break
         time.sleep(0.01)
+
+
+async def iter_sse_events_async(
+    job: BuildJob,
+    start_cursor: int = 0,
+) -> AsyncGenerator[str, None]:
+    """异步非阻塞地将 `BuildJob` 事件序列按 `text/event-stream` 格式流式输出至 FastAPI。"""
+    loop = asyncio.get_running_loop()
+    wake_ev = asyncio.Event()
+    waiter = (loop, wake_ev)
+    with job._cond:
+        job._async_waiters.append(waiter)
+
+    cursor = max(0, int(start_cursor))
+    try:
+        while True:
+            batch: List[Dict[str, Any]] = []
+            batch_start = cursor
+            is_done = False
+            with job._cond:
+                wake_ev.clear()
+                if cursor < len(job.events):
+                    batch_start = cursor
+                    batch = job.events[cursor:]
+                    cursor = len(job.events)
+                is_done = job.done and cursor >= len(job.events)
+
+            if batch:
+                for offset, item in enumerate(batch):
+                    event_id = batch_start + offset + 1
+                    yield f"id: {event_id}\ndata: {json.dumps(item, ensure_ascii=False)}\n\n"
+            elif not is_done:
+                try:
+                    await asyncio.wait_for(wake_ev.wait(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    yield f"data: {json.dumps({'event': 'ping', 'ts': _now_ts()})}\n\n"
+                continue
+
+            if is_done:
+                break
+            await asyncio.sleep(0.005)
+    finally:
+        with job._cond:
+            try:
+                job._async_waiters.remove(waiter)
+            except ValueError:
+                pass

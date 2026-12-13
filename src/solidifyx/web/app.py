@@ -18,9 +18,17 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from ..csv_presets import PROCESS_PRESETS, get_preset_defaults, write_template_csv
+from ..io_utils import validate_local_path_safe, validate_project_name
 from ..version_info import get_app_title, get_display_version, get_resource_root
-from .jobs import BuildJobManager, iter_sse_events
+from .jobs import BuildJobManager, TooManyJobsError, iter_sse_events_async
 from .routes_stage2 import build_stage2_router
+from .security import (
+    MaxBodySizeMiddleware,
+    ProjectLockManager,
+    _LOOPBACK_HOSTS,
+    _LocalOriginGuardMiddleware,
+    _is_allowed_local_origin,
+)
 from .serializers import (
     list_local_fs,
     load_compact_layers,
@@ -28,6 +36,8 @@ from .serializers import (
     open_project_summary,
     preview_csv_layout,
 )
+
+MAX_LAYER_QUERY_SPAN = 50
 
 
 class CsvPathReq(BaseModel):
@@ -86,97 +96,38 @@ def _resolve_frontend_dist() -> Optional[str]:
     return None
 
 
-_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost", "testclient"}
-
-
-def _extract_host_port(host_header: str) -> Tuple[str, Optional[int]]:
-    """解析 HTTP Host 头中的主机名与可选端口（兼容 IPv6 `[::1]:port`）。"""
-    raw = host_header.strip()
-    if not raw:
-        return "", None
-    if raw.startswith("["):
-        end = raw.find("]")
-        if end != -1:
-            host = raw[1:end].lower()
-            rest = raw[end + 1 :]
-            if rest.startswith(":") and rest[1:].isdigit():
-                return host, int(rest[1:])
-            return host, None
-    if ":" in raw and raw.count(":") == 1:
-        host, port_s = raw.split(":", 1)
-        if port_s.isdigit():
-            return host.lower(), int(port_s)
-    return raw.lower(), None
-
-
-def _is_allowed_local_origin(origin: str, host_header: str = "") -> bool:
-    """仅放行本地回环 Origin，并在提供真实本机 Host 端口时强制校验端口同源。"""
-    try:
-        parsed = urllib.parse.urlparse(origin.strip())
-    except Exception:
-        return False
-    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
-        return False
-    if parsed.username or parsed.password or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
-        return False
-    req_host, req_port = _extract_host_port(host_header)
-    if req_host in ("127.0.0.1", "localhost", "::1") and req_port is not None:
-        dev_port = os.environ.get("SOLIDIFYX_DEV_ORIGIN_PORT", "").strip()
-        if dev_port.isdigit() and parsed.port == int(dev_port):
-            return True
-        if parsed.port != req_port:
-            return False
-    return True
-
-
-class _LocalOriginGuardMiddleware:
-    """轻量纯 ASGI 同源防护中间件（避免 BaseHTTPMiddleware 对 SSE 流式响应的缓冲影响）。"""
-
-    def __init__(self, app: Any) -> None:
-        self.app = app
-
-    async def __call__(self, scope: Dict[str, Any], receive: Any, send: Any) -> None:
-        if scope.get("type") == "http" and scope.get("method", "").upper() == "POST":
-            origin: Optional[str] = None
-            host_header = ""
-            for k, v in scope.get("headers", []):
-                kl = k.lower()
-                if kl == b"origin":
-                    origin = v.decode("latin-1")
-                elif kl == b"host":
-                    host_header = v.decode("latin-1")
-            if origin is not None and not _is_allowed_local_origin(origin, host_header):
-                resp = JSONResponse(
-                    status_code=403,
-                    content={"detail": f"禁止跨源 POST 请求: {origin}"},
-                )
-                await resp(scope, receive, send)
-                return
-        await self.app(scope, receive, send)
-
-
 def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
     """构建 SolidifyX v2.0 本地 Web 工作台 FastAPI 实例。"""
     _ensure_web_mimetypes()
-    app = FastAPI(title=get_app_title(), version=get_display_version())
+    cached_version = get_display_version()
+    cached_title = get_app_title()
+    app = FastAPI(title=cached_title, version=cached_version)
     app.state.uvicorn_server = None
+    app.add_middleware(MaxBodySizeMiddleware, max_bytes=10 * 1024 * 1024)
     app.add_middleware(_LocalOriginGuardMiddleware)
-    job_mgr = BuildJobManager()
+    project_locks = ProjectLockManager()
+    app.state.project_locks = project_locks
+    job_mgr = BuildJobManager(project_locks=project_locks)
     init_proj = os.path.abspath(initial_project_dir) if (initial_project_dir and os.path.isdir(initial_project_dir)) else None
 
     @app.get("/api/health")
     def api_health() -> Dict[str, Any]:
         return {
             "status": "ok",
-            "version": get_display_version(),
-            "title": get_app_title(),
+            "version": cached_version,
+            "title": cached_title,
             "initial_project_dir": init_proj,
             "cwd": os.path.abspath(os.getcwd()),
         }
 
     @app.get("/api/fs/list")
     def api_fs_list(path: Optional[str] = Query(default=None)) -> Dict[str, Any]:
-        return list_local_fs(path)
+        try:
+            return list_local_fs(path)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/presets")
     def api_presets() -> Dict[str, Any]:
@@ -190,7 +141,9 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
     @app.post("/api/template/export")
     def api_export_template(req: ExportTemplateReq) -> Dict[str, Any]:
         try:
-            saved = write_template_csv(req.out_path)
+            safe_out = validate_local_path_safe(req.out_path, required_exts=(".csv",))
+            with project_locks.lock_for(safe_out):
+                saved = write_template_csv(safe_out)
             return {"csv_path": saved}
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -198,32 +151,42 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
     @app.post("/api/layout/preview")
     def api_layout_preview(req: CsvPathReq) -> Dict[str, Any]:
         try:
-            return preview_csv_layout(req.csv_path)
+            safe_csv = validate_local_path_safe(req.csv_path, required_exts=(".csv",))
+            return preview_csv_layout(safe_csv)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/build/start")
     def api_build_start(req: BuildStartReq) -> Dict[str, Any]:
-        if not os.path.isfile(req.csv_path):
+        try:
+            safe_csv = validate_local_path_safe(req.csv_path, required_exts=(".csv",))
+            safe_root = validate_local_path_safe(req.output_root or "output")
+            safe_proj = validate_project_name(req.project_name) if (req.project_name and req.project_name.strip()) else None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not os.path.isfile(safe_csv):
             raise HTTPException(status_code=404, detail=f"未找到配置文件: {req.csv_path}")
-        job = job_mgr.start_build(
-            csv_path=os.path.abspath(req.csv_path),
-            output_root=os.path.abspath(req.output_root or "output"),
-            project_name=req.project_name.strip() if req.project_name else None,
-            allow_collision=req.allow_collision,
-            force_export_all_vectors=req.force_export_all_vectors,
-        )
-        return {"job_id": job.job_id}
+        try:
+            job = job_mgr.start_build(
+                csv_path=safe_csv,
+                output_root=safe_root,
+                project_name=safe_proj,
+                allow_collision=req.allow_collision,
+                force_export_all_vectors=req.force_export_all_vectors,
+            )
+            return {"job_id": job.job_id}
+        except TooManyJobsError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
 
     @app.get("/api/build/stream/{job_id}")
-    def api_build_stream(job_id: str, request: Request) -> StreamingResponse:
+    async def api_build_stream(job_id: str, request: Request) -> StreamingResponse:
         job = job_mgr.get(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"未知编译任务 ID: {job_id}")
         raw_last_id = request.headers.get("last-event-id", "").strip()
         start_cursor = int(raw_last_id) if raw_last_id.isdigit() else 0
         return StreamingResponse(
-            iter_sse_events(job, start_cursor=start_cursor),
+            iter_sse_events_async(job, start_cursor=start_cursor),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -231,7 +194,9 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
     @app.post("/api/project/open")
     def api_project_open(req: ProjectDirReq) -> Dict[str, Any]:
         try:
-            return open_project_summary(req.project_dir)
+            safe_dir = validate_local_path_safe(req.project_dir)
+            with project_locks.lock_for(safe_dir):
+                return open_project_summary(safe_dir)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
@@ -251,42 +216,48 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
         active_layer: Optional[int] = Query(default=None, ge=1),
     ) -> Dict[str, Any]:
         try:
-            summary = load_project_manifest_light(project_dir)
-            parts_meta = summary["manifest"].get("parts", {})
-            if all_parts or part_id is None:
-                target_parts = sorted(int(k) for k in parts_meta.keys()) or [1]
-            else:
-                target_parts = [int(part_id)]
+            safe_dir = validate_local_path_safe(project_dir)
+            with project_locks.lock_for(safe_dir):
+                summary = load_project_manifest_light(safe_dir)
+                parts_meta = summary["manifest"].get("parts", {})
+                if all_parts or part_id is None:
+                    target_parts = sorted(int(k) for k in parts_meta.keys()) or [1]
+                else:
+                    target_parts = [int(part_id)]
 
-            if layer_start is not None and layer_end is not None:
-                lo, hi = min(layer_start, layer_end), max(layer_start, layer_end)
-                target_layers = list(range(lo, hi + 1))
-            else:
-                target_layers = [layer_num]
-                if include_prev and layer_num > 1:
-                    target_layers = [layer_num - 1, layer_num]
+                if layer_start is not None and layer_end is not None:
+                    lo, hi = min(layer_start, layer_end), max(layer_start, layer_end)
+                    if (hi - lo + 1) > MAX_LAYER_QUERY_SPAN:
+                        raise ValueError(
+                            f"单次请求层区间 [{lo}, {hi}] 跨度 ({hi - lo + 1}) 超过上限 {MAX_LAYER_QUERY_SPAN} 层。"
+                        )
+                    target_layers = list(range(lo, hi + 1))
+                else:
+                    target_layers = [layer_num]
+                    if include_prev and layer_num > 1:
+                        target_layers = [layer_num - 1, layer_num]
 
-            eff_active = active_layer if active_layer is not None else (max(target_layers) if (lower_contour_only and target_layers) else None)
-            return load_compact_layers(
-                summary["project_dir"],
-                target_parts,
-                target_layers,
-                include_disabled=include_disabled,
-                summary=summary,
-                lower_contour_only=lower_contour_only,
-                active_layer=eff_active,
-            )
+                eff_active = active_layer if active_layer is not None else (max(target_layers) if (lower_contour_only and target_layers) else None)
+                return load_compact_layers(
+                    summary["project_dir"],
+                    target_parts,
+                    target_layers,
+                    include_disabled=include_disabled,
+                    summary=summary,
+                    lower_contour_only=lower_contour_only,
+                    active_layer=eff_active,
+                )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    app.include_router(build_stage2_router(job_mgr))
+    app.include_router(build_stage2_router(job_mgr, project_locks=project_locks))
 
     @app.post("/api/shutdown")
     def api_shutdown(request: Request) -> Dict[str, str]:
         client_host = request.client.host if request.client else ""
-        if client_host not in _LOOPBACK_HOSTS:
+        if client_host not in (_LOOPBACK_HOSTS | {"testclient"}):
             raise HTTPException(status_code=403, detail="仅限本地环回请求退出工作台服务。")
 
         def _trigger_exit() -> None:
@@ -329,8 +300,10 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
 
 
 def _pick_free_port(host: str) -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind((host, 0))
+    infos = socket.getaddrinfo(host, 0, type=socket.SOCK_STREAM)
+    family, socktype, proto, _, sockaddr = infos[0]
+    with socket.socket(family, socktype, proto) as s:
+        s.bind(sockaddr[:2])
         return int(s.getsockname()[1])
 
 
@@ -343,7 +316,8 @@ def run_web_server(
     """启动本地 FastAPI + Uvicorn 工作台服务并按需拉起系统浏览器。"""
     bind_port = _pick_free_port(host) if port <= 0 else int(port)
     app = create_app(initial_project_dir=initial_project_dir)
-    url = f"http://{host}:{bind_port}/"
+    host_disp = f"[{host}]" if (":" in host and not host.startswith("[")) else host
+    url = f"http://{host_disp}:{bind_port}/"
     if initial_project_dir:
         q = urllib.parse.urlencode({"project": os.path.abspath(initial_project_dir)})
         url = f"{url}?{q}"

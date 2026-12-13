@@ -6,6 +6,7 @@ import os
 from dataclasses import asdict
 from typing import Any, Dict, List, Optional, Sequence
 
+from ..io_utils import validate_local_path_safe
 from ..metrics import evaluate_compiled_project
 from ..models import AuditReport
 from ..override_rules import (
@@ -57,7 +58,7 @@ def batch_edit_layer_vectors(
     enabled: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """批量修改指定 `(part_id, layer_num)` 的选中向量，按需物化 CSV 并重编审计。"""
-    abs_proj = os.path.abspath(project_dir)
+    abs_proj = os.path.abspath(validate_local_path_safe(project_dir))
     gcfg, min_dwell_by_part, _ = scan_project_metadata(abs_proj)
     txt_path = os.path.join(abs_proj, "laser1", f"laser_1_part_{part_id}_layer_{layer_num}.txt")
     csv_path = os.path.join(
@@ -92,6 +93,7 @@ def batch_edit_layer_vectors(
         reverse_dir=reverse_dir,
         enabled=enabled,
         min_spot_dwell_s=min_dwell,
+        time_decimals=gcfg.time_decimal_places,
     )
     rep = save_and_audit_editor_layer(
         project_dir=abs_proj,
@@ -104,7 +106,7 @@ def batch_edit_layer_vectors(
         part_id=part_id,
         layer_num=layer_num,
     )
-    if not had_csv:
+    if not had_csv and rep.passed:
         export_layer_vectors_csv(
             csv_path,
             vectors,
@@ -119,7 +121,7 @@ def batch_edit_layer_vectors(
 
 def get_project_rules_payload(project_dir: str) -> Dict[str, Any]:
     """读取工程目录下的 `override_rules.json` 规则历史。"""
-    abs_proj = os.path.abspath(project_dir)
+    abs_proj = os.path.abspath(validate_local_path_safe(project_dir))
     if not os.path.isdir(abs_proj):
         raise FileNotFoundError(f"工程目录不存在: {abs_proj}")
     rules_path = os.path.join(abs_proj, "override_rules.json")
@@ -139,7 +141,7 @@ def apply_project_rule_payload(
     template_rule: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """追加单条 ROI/跨层模板规则、对既有工程执行增量广播重审计并保存记录。"""
-    abs_proj = os.path.abspath(project_dir)
+    abs_proj = os.path.abspath(validate_local_path_safe(project_dir))
     if not os.path.isdir(os.path.join(abs_proj, "laser1")):
         raise FileNotFoundError(f"无效的 SolidifyX 工程目录: {abs_proj}")
 
@@ -158,12 +160,13 @@ def apply_project_rule_payload(
         }
 
     delta_set: OverrideRuleSet
+    new_roi: Optional[RoiOverrideRule] = None
+    new_tpl: Optional[LayerTemplateRule] = None
     if action == "add_roi":
         if not roi_rule:
             raise ValueError("缺少 roi_rule 参数。")
-        rule = RoiOverrideRule(**dict(roi_rule))
-        delta_set = OverrideRuleSet(roi_rules=[rule])
-        persisted.roi_rules.append(rule)
+        new_roi = RoiOverrideRule(**dict(roi_rule))
+        delta_set = OverrideRuleSet(roi_rules=[new_roi])
     elif action == "add_template":
         if not template_rule:
             raise ValueError("缺少 template_rule 参数。")
@@ -171,14 +174,18 @@ def apply_project_rule_payload(
         if d.get("bbox_mm") is not None:
             b = d["bbox_mm"]
             d["bbox_mm"] = (float(b[0]), float(b[1]), float(b[2]), float(b[3]))
-        rule_t = LayerTemplateRule(**d)
-        delta_set = OverrideRuleSet(template_rules=[rule_t])
-        persisted.template_rules.append(rule_t)
+        new_tpl = LayerTemplateRule(**d)
+        delta_set = OverrideRuleSet(template_rules=[new_tpl])
     else:
         raise ValueError(f"不支持的规则操作 '{action}'，仅支持 add_roi / add_template / clear。")
 
     res = apply_ruleset_to_project(abs_proj, delta_set, refresh_csvs=True)
-    save_override_ruleset(persisted, rules_path)
+    if res["audit_report"].passed:
+        if new_roi is not None:
+            persisted.roi_rules.append(new_roi)
+        if new_tpl is not None:
+            persisted.template_rules.append(new_tpl)
+        save_override_ruleset(persisted, rules_path)
     return {
         "project_dir": res["project_dir"],
         "total_hits": res["total_hits"],
@@ -192,7 +199,7 @@ def apply_project_rule_payload(
 
 def evaluate_project_metrics_payload(project_dir: str) -> Dict[str, Any]:
     """对已编译工程运行五维定量评估并保存 JSON/CSV 报告。"""
-    abs_proj = os.path.abspath(project_dir)
+    abs_proj = os.path.abspath(validate_local_path_safe(project_dir))
     if not os.path.isdir(os.path.join(abs_proj, "laser1")):
         raise FileNotFoundError(f"无效的 SolidifyX 工程目录: {abs_proj}")
     m = evaluate_compiled_project(

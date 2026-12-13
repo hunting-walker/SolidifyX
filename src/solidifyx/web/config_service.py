@@ -17,6 +17,7 @@ from ..csv_serializer import (
     validate_global_config,
     validate_part_config,
 )
+from ..io_utils import validate_local_path_safe
 from ..layout_preview import preview_layout_from_configs
 from ..models import LINE_MELT_STRATEGIES, GlobalConfig, PartConfig
 from ..path_utils import (
@@ -146,11 +147,12 @@ def get_default_config_payload() -> Dict[str, Any]:
 
 def load_csv_config_payload(csv_path: str) -> Dict[str, Any]:
     """读取已有 `.csv` 配置表并返回结构化全局与多零件 JSON 数据。"""
-    if not os.path.isfile(csv_path):
+    safe_csv = validate_local_path_safe(csv_path, required_exts=(".csv",))
+    if not os.path.isfile(safe_csv):
         raise FileNotFoundError(f"未找到配置文件: {csv_path}")
-    gcfg, parts = parse_csv_config(csv_path)
+    gcfg, parts = parse_csv_config(safe_csv)
     return {
-        "csv_path": os.path.abspath(csv_path),
+        "csv_path": os.path.abspath(safe_csv),
         "global_config": asdict(gcfg),
         "parts": [asdict(p) for p in parts],
     }
@@ -163,12 +165,11 @@ def save_csv_config_payload(
     path_mode: Literal["relative", "absolute"] = "relative",
 ) -> Dict[str, Any]:
     """校验、回写标准多列 `.csv` 配置文件（可选相对路径规范化），并返回最新排布预览。"""
-    if not csv_path.strip():
-        raise ValueError("保存 CSV 路径不能为空。")
+    safe_csv = validate_local_path_safe(csv_path, required_exts=(".csv",))
     if not parts_data:
         raise ValueError("至少需要配置 1 个成形零件。")
 
-    abs_csv = os.path.abspath(csv_path)
+    abs_csv = os.path.abspath(safe_csv)
     gcfg = dict_to_global_config(global_data)
     validate_global_config(gcfg)
     parts: List[PartConfig] = []
@@ -290,19 +291,30 @@ def preview_config_layout_payload(
         }
 
 
-def apply_preset_payload(part_data: Dict[str, Any], preset_key: str) -> Dict[str, Any]:
+def apply_preset_payload(
+    part_data: Dict[str, Any],
+    preset_key: str,
+    time_decimal_places: Optional[int] = None,
+) -> Dict[str, Any]:
     """为单个零件表单套用指定工艺预设并返回更新后的字段对象。"""
     if preset_key not in PROCESS_PRESETS:
         raise ValueError(f"未知预设 '{preset_key}'，可用 presets: {sorted(PROCESS_PRESETS.keys())}")
     pid = max(1, int(float(part_data.get("part_id", 1))))
     part = dict_to_part_config(part_data, part_id=pid)
-    apply_preset_to_part(part, preset_key)
+    apply_preset_to_part(part, preset_key, time_decimal_places=time_decimal_places)
     return {"part": asdict(part)}
 
 
 def inspect_cli_payload(cli_path: str, csv_path: str = "") -> Dict[str, Any]:
     """预检 Magics `.cli` 摘要（支持相对 CSV 路径解析）并自动识别配套支撑 `*_support.cli`。"""
-    resolved = resolve_path_against_csv(cli_path, csv_path)
+    raw_cli = (cli_path or "").strip()
+    if raw_cli.startswith(("\\\\", "//")):
+        raise ValueError(f"禁止访问网络 UNC 路径: {cli_path}")
+    safe_csv = validate_local_path_safe(csv_path, allow_empty=True)
+    resolved = validate_local_path_safe(
+        resolve_path_against_csv(raw_cli, safe_csv),
+        required_exts=(".cli",),
+    )
     if not resolved or not os.path.isfile(resolved):
         raise FileNotFoundError(f"未找到 CLI 文件: {cli_path}")
     summary = inspect_cli_summary(resolved)
