@@ -24,7 +24,9 @@ from shapely import contains_xy
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.ops import unary_union
 
-from ..models import EPSILON, PartConfig, ScanVector, quantize_coord_mm
+from ..cli_topology import _ensure_multipolygon
+from ..io_utils import ceil_to_decimals
+from ..models import DEFAULT_TIME_DECIMALS, EPSILON, PartConfig, ScanVector, quantize_coord_mm
 from .hatch_spot import plan_polygon_spot_hatch
 
 
@@ -136,6 +138,7 @@ def _prune_voronoi_spurs(
             break
 
         leaves = [u for u, nbrs in adj.items() if len(nbrs) == 1]
+        prune_candidates: List[List[int]] = []
         for leaf in leaves:
             if leaf not in adj or len(adj[leaf]) != 1:
                 continue
@@ -151,15 +154,20 @@ def _prune_voronoi_spurs(
                 chain_len += float(np.linalg.norm(verts[nxt] - verts[curr_node]))
                 prev_node, curr_node = curr_node, nxt
 
-            # 仅当链路确实汇聚到分叉枢纽（deg >= 3）且长度低于阈值时判定为毛刺并剪除
+            # 仅当链路确实汇聚到分叉枢纽（deg >= 3）且长度低于阈值时判定为毛刺并剪除（同轮对称评估）
             if curr_node in adj and len(adj[curr_node]) >= 3:
                 thresh = max(1.6 * _radius(curr_node), 2.5 * delta_s, 1.1 * w_thin_mm)
                 if chain_len < thresh:
-                    for rm_v in chain:
-                        for nbr in list(adj.get(rm_v, ())):
-                            adj[nbr].discard(rm_v)
-                        adj.pop(rm_v, None)
-                    changed = True
+                    prune_candidates.append(chain)
+
+        for chain in prune_candidates:
+            for rm_v in chain:
+                if rm_v not in adj:
+                    continue
+                for nbr in list(adj.get(rm_v, ())):
+                    adj[nbr].discard(rm_v)
+                adj.pop(rm_v, None)
+            changed = True
 
     # 清理零度孤立点
     for vid in [v for v, nbrs in adj.items() if not nbrs]:
@@ -226,6 +234,10 @@ def _chain_to_safe_vectors(
     if len(simp) < 2:
         return []
 
+    closed_ring = (
+        len(simp) >= 3
+        and math.hypot(simp[0][0] - simp[-1][0], simp[0][1] - simp[-1][1]) <= EPSILON
+    )
     min_len = max(part_cfg.short_vec_min_len_mm, 0.002)
     merged: List[Tuple[float, float]] = [simp[0]]
     for pt in simp[1:]:
@@ -235,6 +247,15 @@ def _chain_to_safe_vectors(
             rx2, ry2 = quantize_coord_mm(pt[0]), quantize_coord_mm(pt[1])
             if rx1 != rx2 or ry1 != ry2:
                 merged.append(pt)
+
+    if closed_ring and len(merged) >= 3 and merged[-1] != simp[-1]:
+        sx, sy = merged[-2]
+        ex, ey = simp[-1]
+        if math.hypot(ex - sx, ey - sy) >= min_len and (
+            quantize_coord_mm(sx) != quantize_coord_mm(ex)
+            or quantize_coord_mm(sy) != quantize_coord_mm(ey)
+        ):
+            merged[-1] = (ex, ey)
 
     # 若末点被滤除但距终点较远，替换末点以保住轮廓末端长度
     if len(merged) == 1:
@@ -272,6 +293,7 @@ def plan_thin_wall_zone(
     thin_poly: MultiPolygon,
     part_cfg: PartConfig,
     layer_num: int,
+    time_decimals: int = DEFAULT_TIME_DECIMALS,
 ) -> List[ScanVector]:
     """为 `Thin-wall` 薄壁与尖角区生成自适应扫描路径（中轴单道 + 尖角点熔补填）。
 
@@ -286,6 +308,9 @@ def plan_thin_wall_zone(
     if thin_poly.is_empty:
         return []
 
+    min_allowed = max(part_cfg.min_spot_dwell_s, 10.0 ** (-max(0, time_decimals)))
+    safe_dwell = ceil_to_decimals(max(part_cfg.thinwall_dwell_s, min_allowed), time_decimals)
+
     if part_cfg.thinwall_strategy == "spot" or part_cfg.melt_strategy in (2, 3):
         spots = plan_polygon_spot_hatch(
             thin_poly,
@@ -293,7 +318,8 @@ def plan_thin_wall_zone(
             layer_num=layer_num,
             zone="thinwall",
             power_w=part_cfg.thinwall_power_w,
-            dwell_s=max(part_cfg.thinwall_dwell_s, part_cfg.min_spot_dwell_s),
+            dwell_s=safe_dwell,
+            time_decimals=time_decimals,
         )
         if spots:
             return spots
@@ -308,7 +334,7 @@ def plan_thin_wall_zone(
                     x2=float(rp.x),
                     y2=float(rp.y),
                     power_w=part_cfg.thinwall_power_w,
-                    speed_or_dwell=max(part_cfg.thinwall_dwell_s, part_cfg.min_spot_dwell_s),
+                    speed_or_dwell=safe_dwell,
                     before_wait_s=part_cfg.wait_before_melt_s,
                     after_wait_s=part_cfg.wait_after_melt_s,
                     is_spot=True,
@@ -321,7 +347,6 @@ def plan_thin_wall_zone(
     delta_s = min(0.04, max(0.015, 0.3 * part_cfg.thinwall_threshold_mm))
     cover_r = max(part_cfg.beam_compensation_mm * 2.0, part_cfg.line_offset_hatch_mm * 0.75)
     tip_min_area = max(1e-4, 0.5 * math.pi * (max(part_cfg.beam_compensation_mm, 0.02) ** 2))
-    safe_dwell = max(part_cfg.thinwall_dwell_s, part_cfg.min_spot_dwell_s)
 
     all_vectors: List[ScanVector] = []
     for comp_idx, poly in enumerate(thin_poly.geoms, start=1):
@@ -350,12 +375,8 @@ def plan_thin_wall_zone(
         if uncovered.is_empty:
             continue
 
-        tip_geoms = (
-            list(uncovered.geoms) if hasattr(uncovered, "geoms") else [uncovered]
-        )
-        for tip in tip_geoms:
-            if not isinstance(tip, Polygon):
-                continue
+        tip_mp = _ensure_multipolygon(uncovered, min_area=1e-9)
+        for tip in tip_mp.geoms:
             min_req = tip_min_area if poly_lines else 1e-4
             if tip.area < min_req:
                 continue

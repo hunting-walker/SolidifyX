@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-import json
 import os
 from typing import Any, Dict, Optional, Sequence
 
+from .io_utils import atomic_write_json
 from .layout import LayoutConflictReport, PartPlacement
-from .models import GlobalConfig, PartConfig
+from .models import GlobalConfig, PartConfig, quantize_coord_mm
 
 
 def _expand_to_length(values: Sequence[float], length: int) -> list[float]:
     """将标量或列表展开至指定层数长度。"""
     vals = [float(v) for v in values]
+    if not vals:
+        raise ValueError("层序参数列表不能为空。")
     target = max(int(length), 1)
     if len(vals) == 1:
         return vals * target
@@ -60,8 +62,8 @@ def write_project_manifest(
         "parts": {
             str(pl.part_id): {
                 "part_id": pl.part_id,
-                "cx_mm": round(pl.global_cx_mm, 3),
-                "cy_mm": round(pl.global_cy_mm, 3),
+                "cx_mm": round(quantize_coord_mm(pl.global_cx_mm), 3),
+                "cy_mm": round(quantize_coord_mm(pl.global_cy_mm), 3),
                 "local_shift_xy_mm": [
                     round(pl.local_shift_xy_mm[0], 4),
                     round(pl.local_shift_xy_mm[1], 4),
@@ -69,6 +71,7 @@ def write_project_manifest(
                 "layer_start": pl.layer_start,
                 "layer_end": pl.layer_end,
                 "geometry_source": cfg.geometry_source,
+                "pure_scan_mode": cfg.pure_scan_mode,
                 "min_spot_dwell_s": cfg.min_spot_dwell_s,
                 "gas_flow_angle_deg": float(cfg.gas_flow_angle_deg),
                 "switch_upwind_sort": int(cfg.switch_upwind_sort),
@@ -86,6 +89,4 @@ def write_project_manifest(
         ],
     }
     manifest_path = os.path.join(project_dir, "manifest.json")
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2, ensure_ascii=False)
-    return manifest_path
+    return atomic_write_json(manifest_path, manifest)

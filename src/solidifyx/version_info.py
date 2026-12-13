@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import functools
 import importlib.metadata
 import os
 import subprocess
@@ -25,7 +26,13 @@ def _find_pyproject(start_dir: Optional[str]) -> Optional[str]:
     for _ in range(6):
         cand = os.path.join(cur, "pyproject.toml")
         if os.path.isfile(cand):
-            return cand
+            try:
+                with open(cand, "rb") as f:
+                    data = tomllib.load(f)
+                if str(data.get("project", {}).get("name", "")).strip().lower() == "solidifyx":
+                    return cand
+            except Exception:
+                pass
         parent = os.path.dirname(cur)
         if parent == cur:
             break
@@ -120,6 +127,7 @@ def resolve_display_version(base_version: Optional[str] = None, repo_dir: Option
     return f"{base}+{'.'.join(meta)}" if meta else base
 
 
+@functools.lru_cache(maxsize=1)
 def get_display_version() -> str:
     """返回当前 SolidifyX 运行期完整版本号字符串。"""
     return resolve_display_version()

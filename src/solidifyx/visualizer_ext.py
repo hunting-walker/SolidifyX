@@ -14,15 +14,16 @@
 
 from __future__ import annotations
 
-import csv
 import html
 import json
+import math
 import os
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import LineCollection
+from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
 import numpy as np
 from PIL import Image
@@ -79,106 +80,84 @@ def render_scan_animation(
     active = [v for v in vectors if v.enabled]
     if not active:
         fig = Figure(figsize=(5.5, 5.5), dpi=dpi)
-        canvas = FigureCanvasAgg(fig)
-        ax = fig.add_subplot(111)
-        ax.text(0.5, 0.5, f"Part {part_id} Layer {layer_num}: Empty Layer", ha="center", va="center")
-        ax.set_axis_off()
-        canvas.draw()
-        buf = np.asarray(canvas.buffer_rgba())
-        frame = Image.fromarray(buf).convert("P", palette=Image.Palette.ADAPTIVE)
-        frame.save(abs_out, format="GIF")
-        return abs_out
+        try:
+            canvas = FigureCanvasAgg(fig)
+            ax = fig.add_subplot(111)
+            ax.text(0.5, 0.5, f"Part {part_id} Layer {layer_num}: Empty Layer", ha="center", va="center")
+            ax.set_axis_off()
+            canvas.draw()
+            buf = np.asarray(canvas.buffer_rgba())
+            Image.fromarray(buf).convert("P", palette=Image.Palette.ADAPTIVE).save(abs_out, format="GIF")
+            return abs_out
+        finally:
+            fig.clear()
 
-    all_x = [c for v in active for c in (v.x1, v.x2)]
-    all_y = [c for v in active for c in (v.y1, v.y2)]
-    xmin, xmax = min(all_x), max(all_x)
-    ymin, ymax = min(all_y), max(all_y)
+    endpts = [v.effective_endpoints() for v in active]
+    all_x = [c for e in endpts for c in (e[0], e[2])]
+    all_y = [c for e in endpts for c in (e[1], e[3])]
+    xmin, xmax, ymin, ymax = min(all_x), max(all_x), min(all_y), max(all_y)
     pad = max(0.5, 0.08 * max(xmax - xmin, ymax - ymin))
-
     powers = [v.power_w for v in active]
     p_min, p_max = min(powers), max(powers)
-    span_p = max(p_max - p_min, 1e-6)
+    p_norm = Normalize(vmin=p_min, vmax=max(p_max, p_min + 1e-6))
 
     n_vec = len(active)
-    n_frames = max(2, min(max_frames, n_vec))
-    cutoffs = np.linspace(1, n_vec, n_frames, dtype=int)
-
+    cutoffs = np.linspace(1, n_vec, max(2, min(max_frames, n_vec)), dtype=int)
     frames: List[Image.Image] = []
     fig = Figure(figsize=(5.6, 5.6), dpi=dpi)
-    canvas = FigureCanvasAgg(fig)
-    ax = fig.add_subplot(111)
+    try:
+        canvas = FigureCanvasAgg(fig)
+        ax = fig.add_subplot(111)
+        for frame_idx, k in enumerate(cutoffs, start=1):
+            ax.clear()
+            ax.set_xlim(xmin - pad, xmax + pad)
+            ax.set_ylim(ymin - pad, ymax + pad)
+            ax.set_aspect("equal", adjustable="box")
+            ax.grid(True, linestyle=":", alpha=0.3)
 
-    for frame_idx, k in enumerate(cutoffs, start=1):
-        ax.clear()
-        ax.set_xlim(xmin - pad, xmax + pad)
-        ax.set_ylim(ymin - pad, ymax + pad)
-        ax.set_aspect("equal", adjustable="box")
-        ax.grid(True, linestyle=":", alpha=0.3)
+            bg_segs = [[(e[0], e[1]), (e[2], e[3])] for v, e in zip(active[k:], endpts[k:]) if not v.is_spot]
+            if bg_segs:
+                ax.add_collection(LineCollection(bg_segs, colors="#d9dee3", linewidths=0.7, zorder=1))
 
-        # 未扫描轨迹淡灰显示背景几何轮廓
-        bg_segs = [[(v.x1, v.y1), (v.x2, v.y2)] for v in active[k:] if not v.is_spot]
-        if bg_segs:
-            ax.add_collection(LineCollection(bg_segs, colors="#d9dee3", linewidths=0.7, zorder=1))
+            done = list(zip(active[:k], endpts[:k]))
+            done_lines = [(v, e) for v, e in done if not v.is_spot]
+            if done_lines:
+                segs = [[(e[0], e[1]), (e[2], e[3])] for _, e in done_lines]
+                lc = LineCollection(segs, cmap="plasma", norm=p_norm, linewidths=1.35, zorder=2)
+                lc.set_array(np.asarray([v.power_w for v, _ in done_lines], dtype=np.float64))
+                ax.add_collection(lc)
 
-        # 已扫描轨迹按功率映射着色（蓝 -> 橙红）
-        done = active[:k]
-        done_lines = [v for v in done if not v.is_spot]
-        if done_lines:
-            segs = [[(v.x1, v.y1), (v.x2, v.y2)] for v in done_lines]
-            norm_p = [(v.power_w - p_min) / span_p for v in done_lines]
-            lc = LineCollection(segs, array=np.array(norm_p), cmap="plasma", linewidths=1.35, zorder=2)
-            ax.add_collection(lc)
+            done_spots = [e for v, e in done if v.is_spot]
+            if done_spots:
+                ax.scatter([e[0] for e in done_spots], [e[1] for e in done_spots], c="#d62728", s=10, zorder=3)
 
-        done_spots = [v for v in done if v.is_spot]
-        if done_spots:
-            ax.scatter(
-                [v.x1 for v in done_spots],
-                [v.y1 for v in done_spots],
-                c="#d62728",
-                s=10,
-                zorder=3,
-            )
+            head_e = endpts[k - 1]
+            ax.plot([head_e[2]], [head_e[3]], "o", color="#00d084", markersize=6.0, zorder=5)
+            ax.set_xlabel("Local X (mm)")
+            ax.set_ylabel("Local Y (mm)")
+            ax.set_title(f"Scan Anim | Part {part_id} Layer {layer_num} | Vec {k}/{n_vec} ({frame_idx}/{len(cutoffs)})")
+            canvas.draw()
+            frames.append(Image.fromarray(np.asarray(canvas.buffer_rgba())).convert("P", palette=Image.Palette.ADAPTIVE))
 
-        # 当前光斑焦点高亮
-        head = done[-1]
-        ax.plot([head.x2], [head.y2], "o", color="#00d084", markersize=6.0, zorder=5)
-        ax.set_xlabel("Local X (mm)")
-        ax.set_ylabel("Local Y (mm)")
-        ax.set_title(
-            f"Scan Anim | Part {part_id} Layer {layer_num} | Vec {k}/{n_vec} ({frame_idx}/{n_frames})"
-        )
-
-        canvas.draw()
-        buf = np.asarray(canvas.buffer_rgba())
-        frames.append(Image.fromarray(buf).convert("P", palette=Image.Palette.ADAPTIVE))
-
-    duration_ms = max(40, int(1000 / max(fps, 1)))
-    frames[0].save(
-        abs_out,
-        save_all=True,
-        append_images=frames[1:],
-        duration=duration_ms,
-        loop=0,
-        optimize=False,
-    )
-
-    if mp4_if_available:
-        try:
-            from matplotlib.animation import FFMpegWriter
-
-            if FFMpegWriter.isAvailable():
-                mp4_path = os.path.splitext(abs_out)[0] + ".mp4"
-                writer = FFMpegWriter(fps=fps)
-                with writer.saving(fig, mp4_path, dpi):
-                    for fr in frames:
-                        ax.clear()
-                        ax.imshow(fr.convert("RGB"))
-                        ax.set_axis_off()
-                        writer.grab_frame()
-        except Exception:
-            pass
-
-    return abs_out
+        duration_ms = max(40, int(1000 / max(fps, 1)))
+        frames[0].save(abs_out, save_all=True, append_images=frames[1:], duration=duration_ms, loop=0, optimize=False)
+        if mp4_if_available:
+            try:
+                from matplotlib.animation import FFMpegWriter
+                if FFMpegWriter.isAvailable():
+                    mp4_path = os.path.splitext(abs_out)[0] + ".mp4"
+                    writer = FFMpegWriter(fps=fps)
+                    with writer.saving(fig, mp4_path, dpi):
+                        for fr in frames:
+                            ax.clear()
+                            ax.imshow(fr.convert("RGB"))
+                            ax.set_axis_off()
+                            writer.grab_frame()
+            except Exception:
+                pass
+        return abs_out
+    finally:
+        fig.clear()
 
 
 def _parse_project_positions_and_z(project_dir: str) -> Tuple[Dict[int, Tuple[float, float]], Dict[int, float]]:
@@ -241,19 +220,21 @@ def render_3d_interactive_html(
     segments: List[List[Any]] = []
     max_layer = 1
 
-    for fname in sorted(os.listdir(laser1_dir)):
+    layer_entries: List[Tuple[int, int, str]] = []
+    for fname in os.listdir(laser1_dir):
         m = _TXT_LAYER_RE.match(fname)
-        if not m:
-            continue
-        pid = int(m.group(1))
-        lyr = int(m.group(2))
+        if m:
+            layer_entries.append((int(m.group(1)), int(m.group(2)), fname))
+    layer_entries.sort(key=lambda item: (item[0], item[1]))
+
+    for pid, lyr, fname in layer_entries:
         max_layer = max(max_layer, lyr)
         cx, cy = pos_map.get(pid, (0.0, 0.0))
         z_mm = z_map.get(lyr, lyr * 0.030)
 
         vecs = import_machine_txt_to_vectors(os.path.join(laser1_dir, fname))
-        if len(vecs) > max_vectors_per_layer:
-            stride = max(1, len(vecs) // max_vectors_per_layer)
+        if max_vectors_per_layer > 0 and len(vecs) > max_vectors_per_layer:
+            stride = max(1, math.ceil(len(vecs) / max_vectors_per_layer))
             vecs = vecs[::stride]
 
         for v in vecs:
@@ -394,74 +375,39 @@ def render_benchmark_comparison_chart(
     os.makedirs(os.path.dirname(abs_out), exist_ok=True)
 
     fig = Figure(figsize=(13.2, 8.8), dpi=dpi)
-    FigureCanvasAgg(fig)
-    axes = [
-        fig.add_subplot(2, 2, 1),
-        fig.add_subplot(2, 2, 2),
-        fig.add_subplot(2, 2, 3),
-        fig.add_subplot(2, 2, 4),
-    ]
-
-    archetypes = list(dict.fromkeys(r["archetype"] for r in records))
-    schemes = list(dict.fromkeys(r["scheme"] for r in records))
-    palette = ["#64748b", "#f59e0b", "#10b981", "#2563eb", "#8b5cf6"]
-    lookup = {(r["archetype"], r["scheme"]): r for r in records}
-
-    x = np.arange(len(archetypes), dtype=float)
-    width = 0.78 / max(len(schemes), 1)
-
-    panel_specs = [
-        (axes[0], "total_jump_mm", "Total Jump Distance (mm) ↓", "Non-Lasering Travel (mm)"),
-        (axes[1], "jump_ratio_pct", "Non-Lasering Jump Ratio (%) ↓", "Jump / Total Path (%)"),
-        (axes[2], "short_turn_risk_count", "Thermal Hotspot Risks ↓", "Unrelaxed Short-Turn Count"),
-        (axes[3], "wall_time_s", "Compile Wall Time (s) ↓", "Execution Time (s)"),
-    ]
-
-    for ax, field_name, title, ylabel in panel_specs:
-        for s_idx, sch in enumerate(schemes):
-            vals = [float(lookup[(arch, sch)].get(field_name, 0.0)) if (arch, sch) in lookup else 0.0 for arch in archetypes]
-            offset = (s_idx - (len(schemes) - 1) / 2.0) * width
-            bars = ax.bar(
-                x + offset,
-                vals,
-                width=width * 0.92,
-                color=palette[s_idx % len(palette)],
-                label=sch,
-                alpha=0.9,
-            )
-            for bar, val in zip(bars, vals):
-                ax.text(
-                    bar.get_x() + bar.get_width() / 2.0,
-                    bar.get_height(),
-                    f"{val:.1f}" if val >= 10 else f"{val:.2f}",
-                    ha="center",
-                    va="bottom",
-                    fontsize=7.2,
-                )
-        ax.set_xticks(x)
-        ax.set_xticklabels(archetypes, fontsize=8.0, rotation=8)
-        ax.set_ylabel(ylabel, fontsize=8.5)
-        ax.set_title(title, fontsize=10.0, fontweight="bold")
-        ax.grid(True, axis="y", linestyle=":", alpha=0.45)
-
-    handles, labels = axes[0].get_legend_handles_labels()
-    if handles:
-        fig.legend(
-            handles,
-            labels,
-            loc="upper center",
-            bbox_to_anchor=(0.5, 0.945),
-            ncol=len(schemes),
-            fontsize=8.5,
-            framealpha=0.92,
-        )
-
-    fig.suptitle(
-        "SolidifyX v2.0 Ablation Benchmark: Baseline vs Scheme A vs Scheme B",
-        fontsize=12.0,
-        fontweight="bold",
-        y=0.985,
-    )
-    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.90))
-    fig.savefig(abs_out, dpi=dpi)
-    return abs_out
+    try:
+        FigureCanvasAgg(fig)
+        axes = [fig.add_subplot(2, 2, 1), fig.add_subplot(2, 2, 2), fig.add_subplot(2, 2, 3), fig.add_subplot(2, 2, 4)]
+        archetypes = list(dict.fromkeys(r["archetype"] for r in records))
+        schemes = list(dict.fromkeys(r["scheme"] for r in records))
+        palette = ["#64748b", "#f59e0b", "#10b981", "#2563eb", "#8b5cf6"]
+        lookup = {(r["archetype"], r["scheme"]): r for r in records}
+        x = np.arange(len(archetypes), dtype=float)
+        width = 0.78 / max(len(schemes), 1)
+        panel_specs = [
+            (axes[0], "total_jump_mm", "Total Jump Distance (mm) ↓", "Non-Lasering Travel (mm)"),
+            (axes[1], "jump_ratio_pct", "Non-Lasering Jump Ratio (%) ↓", "Jump / Total Path (%)"),
+            (axes[2], "short_turn_risk_count", "Thermal Hotspot Risks ↓", "Unrelaxed Short-Turn Count"),
+            (axes[3], "wall_time_s", "Compile Wall Time (s) ↓", "Execution Time (s)"),
+        ]
+        for ax, field_name, title, ylabel in panel_specs:
+            for s_idx, sch in enumerate(schemes):
+                vals = [float(lookup[(arch, sch)].get(field_name, 0.0)) if (arch, sch) in lookup else 0.0 for arch in archetypes]
+                offset = (s_idx - (len(schemes) - 1) / 2.0) * width
+                bars = ax.bar(x + offset, vals, width=width * 0.92, color=palette[s_idx % len(palette)], label=sch, alpha=0.9)
+                for bar, val in zip(bars, vals):
+                    ax.text(bar.get_x() + bar.get_width() / 2.0, bar.get_height(), f"{val:.1f}" if val >= 10 else f"{val:.2f}", ha="center", va="bottom", fontsize=7.2)
+            ax.set_xticks(x)
+            ax.set_xticklabels(archetypes, fontsize=8.0, rotation=8)
+            ax.set_ylabel(ylabel, fontsize=8.5)
+            ax.set_title(title, fontsize=10.0, fontweight="bold")
+            ax.grid(True, axis="y", linestyle=":", alpha=0.45)
+        handles, labels = axes[0].get_legend_handles_labels()
+        if handles:
+            fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0.945), ncol=len(schemes), fontsize=8.5, framealpha=0.92)
+        fig.suptitle("SolidifyX v2.0 Ablation Benchmark: Baseline vs Scheme A vs Scheme B", fontsize=12.0, fontweight="bold", y=0.985)
+        fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.90))
+        fig.savefig(abs_out, dpi=dpi)
+        return abs_out
+    finally:
+        fig.clear()

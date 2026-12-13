@@ -18,7 +18,7 @@ import struct
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from shapely.geometry import MultiPolygon
+from shapely.geometry import LineString, MultiPolygon, Polygon
 from shapely.ops import unary_union
 
 from .cli_topology import (
@@ -55,6 +55,7 @@ class CliLayerSpan:
     z_mm: float
     start_offset: int
     end_offset: int
+    extra_byte_ranges: Tuple[Tuple[int, int], ...] = ()
 
 
 @dataclass
@@ -109,10 +110,6 @@ class SliceGeometry:
     support_poly: MultiPolygon = field(default_factory=MultiPolygon)
 
 
-# ==============================================================================
-# 1. 头部解析与数值清洗工具
-# ==============================================================================
-# ==============================================================================
 # Pass 1 索引扫描、全局 Z 网格对齐与 Pass 2 按需加载公开 API
 # ==============================================================================
 def index_cli_file(file_path: str) -> CliFileIndex:
@@ -148,6 +145,8 @@ def index_cli_file(file_path: str) -> CliFileIndex:
                 if curr_z is not None:
                     spans.append(CliLayerSpan(z_mm=curr_z, start_offset=curr_start, end_offset=pos))
                 curr_z = float(line_text.split("/", 1)[1].strip()) * units_mm
+                if not math.isfinite(curr_z):
+                    raise ValueError(f"ASCII CLI $$LAYER Z 高度非有限数值: '{line_text}'")
                 curr_start = line_end
             elif upper.startswith("$$GEOMETRYEND"):
                 if curr_z is not None:
@@ -168,13 +167,19 @@ def index_cli_file(file_path: str) -> CliFileIndex:
             (ci,) = struct.unpack_from("<H", raw_bytes, pos)
             pos += 2
             if ci == _BIN_CMD_LAYER_LONG:
+                if pos + 4 > total_len:
+                    raise ValueError("Binary CLI LAYER_LONG 记录截断。")
                 (z_raw,) = struct.unpack_from("<f", raw_bytes, pos)
                 pos += 4
                 if curr_z is not None:
                     spans.append(CliLayerSpan(z_mm=curr_z, start_offset=curr_start, end_offset=cmd_pos))
                 curr_z = float(z_raw) * units_mm
+                if not math.isfinite(curr_z):
+                    raise ValueError("Binary CLI LAYER_LONG Z 高度为 NaN/Inf。")
                 curr_start = pos
             elif ci == _BIN_CMD_LAYER_SHORT:
+                if pos + 2 > total_len:
+                    raise ValueError("Binary CLI LAYER_SHORT 记录截断。")
                 (z_raw,) = struct.unpack_from("<H", raw_bytes, pos)
                 pos += 2
                 if curr_z is not None:
@@ -182,16 +187,32 @@ def index_cli_file(file_path: str) -> CliFileIndex:
                 curr_z = float(z_raw) * units_mm
                 curr_start = pos
             elif ci == _BIN_CMD_POLY_SHORT:
+                if pos + 6 > total_len:
+                    raise ValueError("Binary CLI POLY_SHORT 头截断。")
                 _, _, n_pts = struct.unpack_from("<HHH", raw_bytes, pos)
+                if pos + 6 + 4 * n_pts > total_len:
+                    raise ValueError("Binary CLI POLY_SHORT 数据越界。")
                 pos += 6 + 4 * n_pts
             elif ci == _BIN_CMD_POLY_LONG:
+                if pos + 12 > total_len:
+                    raise ValueError("Binary CLI POLY_LONG 头截断。")
                 _, _, n_pts = struct.unpack_from("<iii", raw_bytes, pos)
+                if n_pts < 0 or pos + 12 + 8 * n_pts > total_len:
+                    raise ValueError(f"Binary CLI POLY_LONG 顶点数/长度非法: n_pts={n_pts}。")
                 pos += 12 + 8 * n_pts
             elif ci == _BIN_CMD_HATCH_SHORT:
+                if pos + 4 > total_len:
+                    raise ValueError("Binary CLI HATCH_SHORT 头截断。")
                 _, n_h = struct.unpack_from("<HH", raw_bytes, pos)
+                if pos + 4 + 8 * n_h > total_len:
+                    raise ValueError("Binary CLI HATCH_SHORT 数据越界。")
                 pos += 4 + 8 * n_h
             elif ci == _BIN_CMD_HATCH_LONG:
+                if pos + 8 > total_len:
+                    raise ValueError("Binary CLI HATCH_LONG 头截断。")
                 _, n_h = struct.unpack_from("<ii", raw_bytes, pos)
+                if n_h < 0 or pos + 8 + 16 * n_h > total_len:
+                    raise ValueError(f"Binary CLI HATCH_LONG 线段数/长度非法: n_h={n_h}。")
                 pos += 8 + 16 * n_h
             else:
                 raise ValueError(f"Binary CLI 索引扫描遇到未知命令字 CI={ci}。")
@@ -229,10 +250,13 @@ def index_cli_file(file_path: str) -> CliFileIndex:
         layer_mp = reconstruct_multipolygon(closed)
         if not layer_mp.is_empty:
             footprint_polys.extend(layer_mp.geoms)
-            # 定期并集压缩以防千层下列表膨胀
-            if len(footprint_polys) >= 32:
-                merged = _ensure_multipolygon(unary_union(footprint_polys))
-                footprint_polys = list(merged.geoms)
+        open_geoms = [LineString(pl).buffer(0.04) for pl in open_pl if len(pl) >= 2] + [
+            LineString([(x1, y1), (x2, y2)]).buffer(0.04) for x1, y1, x2, y2 in hatches
+        ]
+        if open_geoms:
+            footprint_polys.extend(_ensure_multipolygon(unary_union(open_geoms)).geoms)
+        if len(footprint_polys) >= 32:
+            footprint_polys = list(_ensure_multipolygon(unary_union(footprint_polys)).geoms)
 
     if not math.isfinite(xmin):
         bounds = (0.0, 0.0, 0.0, 0.0)
@@ -284,22 +308,24 @@ def build_global_z_grid(
             dz_um = (unique_z[k] - unique_z[k - 1]) * 1000.0
             thicknesses_um.append(max(round(dz_um, 3), 1.0))
 
-    return GlobalZGrid(
-        layer_z_mm=layer_z_mm,
-        layer_thickness_um=thicknesses_um,
-        total_layers=len(unique_z),
-    )
+    return GlobalZGrid(layer_z_mm=layer_z_mm, layer_thickness_um=thicknesses_um, total_layers=len(unique_z))
 
 
-def map_index_to_global_layers(
-    cli_index: CliFileIndex,
-    z_grid: GlobalZGrid,
-) -> Dict[int, CliLayerSpan]:
+def map_index_to_global_layers(cli_index: CliFileIndex, z_grid: GlobalZGrid) -> Dict[int, CliLayerSpan]:
     """将单个 CLI 文件的局部切片映射至全局整数层号字典 `{global_layer: CliLayerSpan}`。"""
     mapping: Dict[int, CliLayerSpan] = {}
     for span in cli_index.layers:
         g_layer = z_grid.match_global_layer(span.z_mm)
-        mapping[g_layer] = span
+        if g_layer in mapping:
+            prev = mapping[g_layer]
+            mapping[g_layer] = CliLayerSpan(
+                z_mm=prev.z_mm,
+                start_offset=prev.start_offset,
+                end_offset=prev.end_offset,
+                extra_byte_ranges=prev.extra_byte_ranges + ((span.start_offset, span.end_offset),),
+            )
+        else:
+            mapping[g_layer] = span
     return mapping
 
 
@@ -322,29 +348,30 @@ def read_cli_slice(
     返回：
         包含规范化 `MultiPolygon` 实体截面、`support_poly` 支撑截面及开放支撑轨迹的 `SliceGeometry`。
     """
-    with open(cli_index.file_path, "rb") as f:
-        f.seek(span.start_offset)
-        chunk = f.read(span.end_offset - span.start_offset)
-
     sup_id_set: Optional[Set[int]] = set(support_entity_ids) if support_entity_ids else None
+    closed: List[List[Tuple[float, float]]] = []
+    open_pl: List[List[Tuple[float, float]]] = []
+    hatches: List[Tuple[float, float, float, float]] = []
     support_closed: List[List[Tuple[float, float]]] = []
 
-    if cli_index.is_binary:
-        closed, open_pl, hatches = _parse_binary_layer_payload(
-            chunk,
-            cli_index.units_mm,
-            shift_xy_mm=shift_xy_mm,
-            support_entity_ids=sup_id_set,
-            out_support_rings=support_closed,
-        )
-    else:
-        closed, open_pl, hatches = _parse_ascii_layer_payload(
-            chunk.decode("ascii", errors="ignore"),
-            cli_index.units_mm,
-            shift_xy_mm=shift_xy_mm,
-            support_entity_ids=sup_id_set,
-            out_support_rings=support_closed,
-        )
+    byte_ranges = [(span.start_offset, span.end_offset), *span.extra_byte_ranges]
+    with open(cli_index.file_path, "rb") as f:
+        for s_off, e_off in byte_ranges:
+            f.seek(s_off)
+            chunk = f.read(e_off - s_off)
+            if cli_index.is_binary:
+                c_part, o_part, h_part = _parse_binary_layer_payload(
+                    chunk, cli_index.units_mm, shift_xy_mm=shift_xy_mm,
+                    support_entity_ids=sup_id_set, out_support_rings=support_closed,
+                )
+            else:
+                c_part, o_part, h_part = _parse_ascii_layer_payload(
+                    chunk.decode("ascii", errors="ignore"), cli_index.units_mm, shift_xy_mm=shift_xy_mm,
+                    support_entity_ids=sup_id_set, out_support_rings=support_closed,
+                )
+            closed.extend(c_part)
+            open_pl.extend(o_part)
+            hatches.extend(h_part)
 
     solid_poly = reconstruct_multipolygon(closed)
     support_poly = reconstruct_multipolygon(support_closed) if support_closed else MultiPolygon()

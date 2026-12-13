@@ -60,60 +60,46 @@ def render_overview_layout(
     """渲染基板多零件真实复杂轮廓排布总览图 `Overview_Part_Layout.png`。"""
     fig_dpi = min(global_cfg.visualize_max_dpi, 220)
     fig = _create_agg_figure((7.5, 7.5), dpi=fig_dpi)
-    ax = fig.add_subplot(111)
-
-    bp_hx = global_cfg.base_plate_x_mm / 2.0
-    bp_hy = global_cfg.base_plate_y_mm / 2.0
-    plate_rect = Rectangle(
-        (-bp_hx, -bp_hy),
-        global_cfg.base_plate_x_mm,
-        global_cfg.base_plate_y_mm,
-        fill=False,
-        edgecolor="#2c3e50",
-        linewidth=2.0,
-        linestyle="--",
-        label="Base Plate",
-    )
-    ax.add_patch(plate_rect)
-
-    severe_ids = {p for pair in conflict_report.collisions for p in pair[:2]}
-    oob_ids = {pid for pid, _ in conflict_report.out_of_bounds}
-    cmap = mpl.colormaps["tab10"]
-
-    for idx, pl in enumerate(placements):
-        color = cmap(idx % 10)
-        edge = "#d62728" if pl.part_id in severe_ids else ("#ff7f0e" if pl.part_id in oob_ids else color)
-        for poly in pl.global_footprint.geoms:
-            xs, ys = poly.exterior.xy
-            ax.fill(xs, ys, facecolor=color, alpha=0.25, edgecolor=edge, linewidth=1.6)
-            for hole in poly.interiors:
-                hx, hy = hole.xy
-                ax.fill(hx, hy, facecolor="white", edgecolor=edge, linewidth=1.0)
-        ax.plot(pl.global_cx_mm, pl.global_cy_mm, "k+", markersize=7)
-        ax.text(
-            pl.global_cx_mm,
-            pl.global_cy_mm,
-            f"P{pl.part_id}\nL{pl.layer_start}-{pl.layer_end}",
-            fontsize=8.5,
-            ha="center",
-            va="center",
-            bbox={"boxstyle": "round,pad=0.2", "facecolor": "white", "alpha": 0.78},
-        )
-
-    pad = max(global_cfg.base_plate_x_mm, global_cfg.base_plate_y_mm) * 0.08
-    ax.set_xlim(-bp_hx - pad, bp_hx + pad)
-    ax.set_ylim(-bp_hy - pad, bp_hy + pad)
-    ax.set_aspect("equal", adjustable="box")
-    ax.grid(True, linestyle=":", alpha=0.4)
-    ax.set_xlabel("Global X (mm)")
-    ax.set_ylabel("Global Y (mm)")
-    status_str = "CONFLICT DETECTED" if conflict_report.has_severe_collision else "Layout OK"
-    ax.set_title(f"Build Plate Layout Overview ({status_str})")
-
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=fig_dpi)
-    return out_path
+    try:
+        ax = fig.add_subplot(111)
+        bp_hx, bp_hy = global_cfg.base_plate_x_mm / 2.0, global_cfg.base_plate_y_mm / 2.0
+        ax.add_patch(Rectangle(
+            (-bp_hx, -bp_hy), global_cfg.base_plate_x_mm, global_cfg.base_plate_y_mm,
+            fill=False, edgecolor="#2c3e50", linewidth=2.0, linestyle="--", label="Base Plate",
+        ))
+        severe_ids = {p for pair in conflict_report.collisions for p in pair[:2]}
+        oob_ids = {pid for pid, _ in conflict_report.out_of_bounds}
+        cmap = mpl.colormaps["tab10"]
+        for idx, pl in enumerate(placements):
+            color = cmap(idx % 10)
+            edge = "#d62728" if pl.part_id in severe_ids else ("#ff7f0e" if pl.part_id in oob_ids else color)
+            for poly in pl.global_footprint.geoms:
+                xs, ys = poly.exterior.xy
+                ax.fill(xs, ys, facecolor=color, alpha=0.25, edgecolor=edge, linewidth=1.6)
+                for hole in poly.interiors:
+                    hx, hy = hole.xy
+                    ax.fill(hx, hy, facecolor="white", edgecolor=edge, linewidth=1.0)
+            ax.plot(pl.global_cx_mm, pl.global_cy_mm, "k+", markersize=7)
+            ax.text(
+                pl.global_cx_mm, pl.global_cy_mm, f"P{pl.part_id}\nL{pl.layer_start}-{pl.layer_end}",
+                fontsize=8.5, ha="center", va="center",
+                bbox={"boxstyle": "round,pad=0.2", "facecolor": "white", "alpha": 0.78},
+            )
+        pad = max(global_cfg.base_plate_x_mm, global_cfg.base_plate_y_mm) * 0.08
+        ax.set_xlim(-bp_hx - pad, bp_hx + pad)
+        ax.set_ylim(-bp_hy - pad, bp_hy + pad)
+        ax.set_aspect("equal", adjustable="box")
+        ax.grid(True, linestyle=":", alpha=0.4)
+        ax.set_xlabel("Global X (mm)")
+        ax.set_ylabel("Global Y (mm)")
+        status_str = "CONFLICT DETECTED" if conflict_report.has_severe_collision else "Layout OK"
+        ax.set_title(f"Build Plate Layout Overview ({status_str})")
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        fig.tight_layout()
+        fig.savefig(out_path, dpi=fig_dpi)
+        return out_path
+    finally:
+        fig.clear()
 
 
 def render_layer_heatmap(
@@ -126,48 +112,42 @@ def render_layer_heatmap(
     """渲染单层激光功率着色轨迹图 `Power_Speed_Heatmap_Part_{i}_Layer_{j}.png`。"""
     fig_dpi = min(dpi, 260)
     fig = _create_agg_figure((7.2, 6.4), dpi=fig_dpi)
-    ax = fig.add_subplot(111)
-
-    line_vecs = [v for v in vectors if v.enabled and not v.is_spot]
-    spot_vecs = [v for v in vectors if v.enabled and v.is_spot]
-
-    all_powers = [v.power_w for v in line_vecs + spot_vecs] or [0.0]
-    vmin, vmax = min(all_powers), max(all_powers)
-    if abs(vmax - vmin) < 1e-6:
-        vmin, vmax = max(0.0, vmin - 5.0), vmax + 5.0
-    norm = Normalize(vmin=vmin, vmax=vmax)
-    cmap = mpl.colormaps["plasma"]
-
-    if line_vecs:
-        segs = np.asarray([[[v.x1, v.y1], [v.x2, v.y2]] for v in line_vecs], dtype=np.float64)
-        pvals = np.asarray([v.power_w for v in line_vecs], dtype=np.float64)
-        lc = LineCollection(segs, cmap=cmap, norm=norm, linewidths=1.35)
-        lc.set_array(pvals)
-        ax.add_collection(lc)
-
-    if spot_vecs:
-        sx = np.asarray([v.x1 for v in spot_vecs], dtype=np.float64)
-        sy = np.asarray([v.y1 for v in spot_vecs], dtype=np.float64)
-        sp = np.asarray([v.power_w for v in spot_vecs], dtype=np.float64)
-        ax.scatter(sx, sy, c=sp, cmap=cmap, norm=norm, s=16, edgecolors="none", zorder=3)
-
-    sm = ScalarMappable(cmap=cmap, norm=norm)
-    sm.set_array([])
-    fig.colorbar(sm, ax=ax, label="Laser Power (W)")
-
-    ax.autoscale()
-    ax.set_aspect("equal", adjustable="box")
-    ax.grid(True, linestyle=":", alpha=0.35)
-    ax.set_xlabel("Local X (mm)")
-    ax.set_ylabel("Local Y (mm)")
-    ax.set_title(
-        f"Part {part_id} Layer {layer_num} | Lines={len(line_vecs)}, Spots={len(spot_vecs)}"
-    )
-
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=fig_dpi)
-    return out_path
+    try:
+        ax = fig.add_subplot(111)
+        line_vecs = [v for v in vectors if v.enabled and not v.is_spot]
+        spot_vecs = [v for v in vectors if v.enabled and v.is_spot]
+        all_powers = [v.power_w for v in line_vecs + spot_vecs] or [0.0]
+        vmin, vmax = min(all_powers), max(all_powers)
+        if abs(vmax - vmin) < 1e-6:
+            vmin, vmax = max(0.0, vmin - 5.0), vmax + 5.0
+        norm = Normalize(vmin=vmin, vmax=vmax)
+        cmap = mpl.colormaps["plasma"]
+        if line_vecs:
+            segs = np.asarray([[[v.x1, v.y1], [v.x2, v.y2]] for v in line_vecs], dtype=np.float64)
+            pvals = np.asarray([v.power_w for v in line_vecs], dtype=np.float64)
+            lc = LineCollection(segs, cmap=cmap, norm=norm, linewidths=1.35)
+            lc.set_array(pvals)
+            ax.add_collection(lc)
+        if spot_vecs:
+            sx = np.asarray([v.x1 for v in spot_vecs], dtype=np.float64)
+            sy = np.asarray([v.y1 for v in spot_vecs], dtype=np.float64)
+            sp = np.asarray([v.power_w for v in spot_vecs], dtype=np.float64)
+            ax.scatter(sx, sy, c=sp, cmap=cmap, norm=norm, s=16, edgecolors="none", zorder=3)
+        sm = ScalarMappable(cmap=cmap, norm=norm)
+        sm.set_array([])
+        fig.colorbar(sm, ax=ax, label="Laser Power (W)")
+        ax.autoscale()
+        ax.set_aspect("equal", adjustable="box")
+        ax.grid(True, linestyle=":", alpha=0.35)
+        ax.set_xlabel("Local X (mm)")
+        ax.set_ylabel("Local Y (mm)")
+        ax.set_title(f"Part {part_id} Layer {layer_num} | Lines={len(line_vecs)}, Spots={len(spot_vecs)}")
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        fig.tight_layout()
+        fig.savefig(out_path, dpi=fig_dpi)
+        return out_path
+    finally:
+        fig.clear()
 
 
 def render_zone_partition(
@@ -184,71 +164,63 @@ def render_zone_partition(
     """
     fig_dpi = min(dpi, 260)
     fig = _create_agg_figure((7.6, 6.8), dpi=fig_dpi)
-    ax = fig.add_subplot(111)
+    try:
+        ax = fig.add_subplot(111)
+        zone_styles = [
+            ("Core", zones.core, "#4c9be8", "#1b4f72", 0.35),
+            ("Up-skin", zones.upskin, "#9b59b6", "#512e5f", 0.55),
+            ("Down-skin", zones.downskin, "#f39c12", "#9c640c", 0.65),
+            ("Thin-wall", zones.thinwall, "#e74c3c", "#78281f", 0.72),
+        ]
+        for label, mp, fc, ec, alpha in zone_styles:
+            if mp.is_empty:
+                continue
+            first = True
+            for poly in mp.geoms:
+                xs, ys = poly.exterior.xy
+                ax.fill(
+                    xs, ys, facecolor=fc, edgecolor=ec, alpha=alpha, linewidth=0.9,
+                    label=f"{label} ({mp.area:.2f} mm²)" if first else None,
+                )
+                first = False
+                for hole in poly.interiors:
+                    hx, hy = hole.xy
+                    ax.fill(hx, hy, facecolor="white", edgecolor=ec, linewidth=0.7)
 
-    zone_styles = [
-        ("Core", zones.core, "#4c9be8", "#1b4f72", 0.35),
-        ("Up-skin", zones.upskin, "#9b59b6", "#512e5f", 0.55),
-        ("Down-skin", zones.downskin, "#f39c12", "#9c640c", 0.65),
-        ("Thin-wall", zones.thinwall, "#e74c3c", "#78281f", 0.72),
-    ]
-
-    for label, mp, fc, ec, alpha in zone_styles:
-        if mp.is_empty:
-            continue
-        first = True
-        for poly in mp.geoms:
+        for poly in zones.raw_solid.geoms:
             xs, ys = poly.exterior.xy
-            ax.fill(
-                xs,
-                ys,
-                facecolor=fc,
-                edgecolor=ec,
-                alpha=alpha,
-                linewidth=0.9,
-                label=f"{label} ({mp.area:.2f} mm²)" if first else None,
-            )
-            first = False
+            ax.plot(xs, ys, color="#111111", linewidth=1.1, linestyle="-")
             for hole in poly.interiors:
                 hx, hy = hole.xy
-                ax.fill(hx, hy, facecolor="white", edgecolor=ec, linewidth=0.7)
+                ax.plot(hx, hy, color="#111111", linewidth=0.9, linestyle="-")
 
-    # 叠加零件原始外轮廓边界，直观检视轮廓剥壳间隙
-    for poly in zones.raw_solid.geoms:
-        xs, ys = poly.exterior.xy
-        ax.plot(xs, ys, color="#111111", linewidth=1.1, linestyle="-")
-        for hole in poly.interiors:
-            hx, hy = hole.xy
-            ax.plot(hx, hy, color="#111111", linewidth=0.9, linestyle="-")
+        medial_segs = []
+        spot_pts = []
+        for v in thinwall_vecs:
+            if v.is_spot:
+                spot_pts.append((v.x1, v.y1))
+            else:
+                medial_segs.append([(v.x1, v.y1), (v.x2, v.y2)])
+        if medial_segs:
+            ax.add_collection(LineCollection(medial_segs, colors="#7d0a0a", linewidths=1.5, label="Thin-wall Medial", zorder=4))
+        if spot_pts:
+            ax.scatter([p[0] for p in spot_pts], [p[1] for p in spot_pts], color="#900c3f", s=16, zorder=5)
 
-    # 叠加薄壁中轴与尖角补填点熔
-    for idx, v in enumerate(thinwall_vecs):
-        if v.is_spot:
-            ax.plot(v.x1, v.y1, "o", color="#900c3f", markersize=4.0, zorder=5)
-        else:
-            ax.plot(
-                [v.x1, v.x2],
-                [v.y1, v.y2],
-                color="#7d0a0a",
-                linewidth=1.5,
-                label="Thin-wall Medial" if idx == 0 else None,
-                zorder=4,
-            )
-
-    ax.autoscale()
-    ax.set_aspect("equal", adjustable="box")
-    ax.grid(True, linestyle=":", alpha=0.35)
-    ax.set_xlabel("Local X (mm)")
-    ax.set_ylabel("Local Y (mm)")
-    ax.set_title(f"Adaptive Zone Partition | Part {part_id} Layer {layer_num}")
-    handles, labels = ax.get_legend_handles_labels()
-    if handles:
-        ax.legend(loc="best", fontsize=8.0, framealpha=0.88)
-
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=fig_dpi)
-    return out_path
+        ax.autoscale()
+        ax.set_aspect("equal", adjustable="box")
+        ax.grid(True, linestyle=":", alpha=0.35)
+        ax.set_xlabel("Local X (mm)")
+        ax.set_ylabel("Local Y (mm)")
+        ax.set_title(f"Adaptive Zone Partition | Part {part_id} Layer {layer_num}")
+        handles, _ = ax.get_legend_handles_labels()
+        if handles:
+            ax.legend(loc="best", fontsize=8.0, framealpha=0.88)
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        fig.tight_layout()
+        fig.savefig(out_path, dpi=fig_dpi)
+        return out_path
+    finally:
+        fig.clear()
 
 
 def render_jump_comparison(
@@ -262,54 +234,51 @@ def render_jump_comparison(
     """渲染优化前后非出光空跳轨迹对比图 `Jump_Comparison_Part_{i}_Layer_{j}.png`。"""
     fig_dpi = min(dpi, 240)
     fig = _create_agg_figure((13.2, 6.2), dpi=fig_dpi)
-    axes = [fig.add_subplot(1, 2, 1), fig.add_subplot(1, 2, 2)]
-
-    raw_jump = compute_total_jump_distance_mm(raw_vecs)
-    opt_jump = compute_total_jump_distance_mm(opt_vecs)
-    red_pct = ((raw_jump - opt_jump) / raw_jump * 100.0) if raw_jump > 1e-6 else 0.0
-
-    panels = [
-        (axes[0], raw_vecs, f"Before Optimization | Jump = {raw_jump:.2f} mm"),
-        (axes[1], opt_vecs, f"After Monotone+TSP | Jump = {opt_jump:.2f} mm (-{red_pct:.1f}%)"),
-    ]
-
-    for ax, vecs, title in panels:
-        active = [v for v in vecs if v.enabled]
-        if active:
-            for v in active:
-                ex1, ey1, ex2, ey2 = v.effective_endpoints()
-                if v.is_spot:
-                    ax.plot(ex1, ey1, "o", color="#1f77b4", markersize=2.8)
-                else:
-                    ax.plot([ex1, ex2], [ey1, ey2], color="#1f77b4", linewidth=1.0, alpha=0.9)
-
-            # 绘制非出光虚线空跳
-            _, _, prev_ex, prev_ey = active[0].effective_endpoints()
-            for v in active[1:]:
-                sx, sy, ex, ey = v.effective_endpoints()
-                if abs(sx - prev_ex) > 1e-3 or abs(sy - prev_ey) > 1e-3:
-                    ax.plot(
-                        [prev_ex, sx],
-                        [prev_ey, sy],
-                        color="#e74c3c",
-                        linestyle="--",
-                        linewidth=0.75,
-                        alpha=0.58,
-                    )
-                prev_ex, prev_ey = ex, ey
-
-        ax.autoscale()
-        ax.set_aspect("equal", adjustable="box")
-        ax.grid(True, linestyle=":", alpha=0.35)
-        ax.set_xlabel("Local X (mm)")
-        ax.set_ylabel("Local Y (mm)")
-        ax.set_title(title)
-
-    fig.suptitle(f"Non-Firing Jump Optimization | Part {part_id} Layer {layer_num}", fontsize=12)
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=fig_dpi)
-    return out_path
+    try:
+        axes = [fig.add_subplot(1, 2, 1), fig.add_subplot(1, 2, 2)]
+        raw_jump = compute_total_jump_distance_mm(raw_vecs)
+        opt_jump = compute_total_jump_distance_mm(opt_vecs)
+        red_pct = ((raw_jump - opt_jump) / raw_jump * 100.0) if raw_jump > 1e-6 else 0.0
+        panels = [
+            (axes[0], raw_vecs, f"Before Optimization | Jump = {raw_jump:.2f} mm"),
+            (axes[1], opt_vecs, f"After Monotone+TSP | Jump = {opt_jump:.2f} mm (-{red_pct:.1f}%)"),
+        ]
+        for ax, vecs, title in panels:
+            active = [v for v in vecs if v.enabled]
+            if active:
+                line_segs, spot_x, spot_y, jump_segs = [], [], [], []
+                for v in active:
+                    ex1, ey1, ex2, ey2 = v.effective_endpoints()
+                    if v.is_spot:
+                        spot_x.append(ex1)
+                        spot_y.append(ey1)
+                    else:
+                        line_segs.append([(ex1, ey1), (ex2, ey2)])
+                _, _, prev_ex, prev_ey = active[0].effective_endpoints()
+                for v in active[1:]:
+                    sx, sy, ex, ey = v.effective_endpoints()
+                    if abs(sx - prev_ex) > 1e-3 or abs(sy - prev_ey) > 1e-3:
+                        jump_segs.append([(prev_ex, prev_ey), (sx, sy)])
+                    prev_ex, prev_ey = ex, ey
+                if line_segs:
+                    ax.add_collection(LineCollection(line_segs, colors="#1f77b4", linewidths=1.0, alpha=0.9))
+                if spot_x:
+                    ax.scatter(spot_x, spot_y, color="#1f77b4", s=8, zorder=3)
+                if jump_segs:
+                    ax.add_collection(LineCollection(jump_segs, colors="#e74c3c", linestyles="--", linewidths=0.75, alpha=0.58))
+            ax.autoscale()
+            ax.set_aspect("equal", adjustable="box")
+            ax.grid(True, linestyle=":", alpha=0.35)
+            ax.set_xlabel("Local X (mm)")
+            ax.set_ylabel("Local Y (mm)")
+            ax.set_title(title)
+        fig.suptitle(f"Non-Firing Jump Optimization | Part {part_id} Layer {layer_num}", fontsize=12)
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        fig.tight_layout()
+        fig.savefig(out_path, dpi=fig_dpi)
+        return out_path
+    finally:
+        fig.clear()
 
 
 def render_vector_id_map(
@@ -323,52 +292,53 @@ def render_vector_id_map(
     """渲染标注 `#vec_id` 序号与扫描方向箭头的轨迹编号地图，辅助 CSV 精确定位改参。"""
     fig_dpi = min(dpi, 260)
     fig = _create_agg_figure((7.6, 6.8), dpi=fig_dpi)
-    ax = fig.add_subplot(111)
-
-    zone_colors = {
-        "contour": "#1f77b4",
-        "core": "#2ca02c",
-        "downskin": "#ff7f0e",
-        "upskin": "#9467bd",
-        "thinwall": "#d62728",
-        "support": "#7f7f7f",
-    }
-
-    active = [v for v in vectors if v.enabled]
-    step_label = max(1, len(active) // max_labels) if len(active) > max_labels else 1
-
-    for idx, v in enumerate(active):
-        ex1, ey1, ex2, ey2 = v.effective_endpoints()
-        col = zone_colors.get(v.zone, "#2ca02c")
-        if v.is_spot:
-            ax.plot(ex1, ey1, "o", color=col, markersize=3.5)
-            if idx % step_label == 0:
-                ax.text(ex1, ey1, f"#{v.vec_id}", fontsize=6.2, color="#111111")
-        else:
-            ax.plot([ex1, ex2], [ey1, ey2], color=col, linewidth=1.1, alpha=0.88)
-            mx, my = (ex1 + ex2) * 0.5, (ey1 + ey2) * 0.5
-            dx, dy = ex2 - ex1, ey2 - ey1
-            if v.length_mm > 0.15 and idx % step_label == 0:
-                ax.annotate(
-                    "",
-                    xy=(mx + dx * 0.12, my + dy * 0.12),
-                    xytext=(mx - dx * 0.12, my - dy * 0.12),
-                    arrowprops={"arrowstyle": "->", "color": col, "lw": 0.9},
-                )
-            if idx % step_label == 0:
-                ax.text(mx, my, f"#{v.vec_id}", fontsize=6.0, color="#111111", ha="center")
-
-    ax.autoscale()
-    ax.set_aspect("equal", adjustable="box")
-    ax.grid(True, linestyle=":", alpha=0.35)
-    ax.set_xlabel("Local X (mm)")
-    ax.set_ylabel("Local Y (mm)")
-    ax.set_title(f"Vector ID & Direction Map | Part {part_id} Layer {layer_num} (N={len(active)})")
-
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=fig_dpi)
-    return out_path
+    try:
+        ax = fig.add_subplot(111)
+        zone_colors = {
+            "contour": "#1f77b4", "core": "#2ca02c", "downskin": "#ff7f0e",
+            "upskin": "#9467bd", "thinwall": "#d62728", "support": "#7f7f7f",
+        }
+        active = [v for v in vectors if v.enabled]
+        step_label = max(1, len(active) // max_labels) if len(active) > max_labels else 1
+        line_segs, line_cols = [], []
+        spot_x, spot_y, spot_cols = [], [], []
+        for idx, v in enumerate(active):
+            ex1, ey1, ex2, ey2 = v.effective_endpoints()
+            col = zone_colors.get(v.zone, "#2ca02c")
+            if v.is_spot:
+                spot_x.append(ex1)
+                spot_y.append(ey1)
+                spot_cols.append(col)
+                if idx % step_label == 0:
+                    ax.text(ex1, ey1, f"#{v.vec_id}", fontsize=6.2, color="#111111")
+            else:
+                line_segs.append([(ex1, ey1), (ex2, ey2)])
+                line_cols.append(col)
+                mx, my = (ex1 + ex2) * 0.5, (ey1 + ey2) * 0.5
+                dx, dy = ex2 - ex1, ey2 - ey1
+                if v.length_mm > 0.15 and idx % step_label == 0:
+                    ax.annotate(
+                        "", xy=(mx + dx * 0.12, my + dy * 0.12), xytext=(mx - dx * 0.12, my - dy * 0.12),
+                        arrowprops={"arrowstyle": "->", "color": col, "lw": 0.9},
+                    )
+                if idx % step_label == 0:
+                    ax.text(mx, my, f"#{v.vec_id}", fontsize=6.0, color="#111111", ha="center")
+        if line_segs:
+            ax.add_collection(LineCollection(line_segs, colors=line_cols, linewidths=1.1, alpha=0.88))
+        if spot_x:
+            ax.scatter(spot_x, spot_y, c=spot_cols, s=12, zorder=3)
+        ax.autoscale()
+        ax.set_aspect("equal", adjustable="box")
+        ax.grid(True, linestyle=":", alpha=0.35)
+        ax.set_xlabel("Local X (mm)")
+        ax.set_ylabel("Local Y (mm)")
+        ax.set_title(f"Vector ID & Direction Map | Part {part_id} Layer {layer_num} (N={len(active)})")
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        fig.tight_layout()
+        fig.savefig(out_path, dpi=fig_dpi)
+        return out_path
+    finally:
+        fig.clear()
 
 
 from .visualizer_ext import (  # noqa: E402, F401

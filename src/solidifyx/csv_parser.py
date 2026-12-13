@@ -18,6 +18,7 @@ import math
 import os
 from typing import Dict, List, Optional, Set, Tuple
 
+from .config_validation import parse_layer_selection
 from .csv_serializer import (
     TEMPLATE_ROWS,
     serialize_project_csv,
@@ -30,15 +31,6 @@ from .models import (
     GeometrySource, GlobalConfig, LineInterlaceMode, PartConfig, PureScanMode,
     ThinwallStrategy,
 )
-
-
-def _is_finite(value: float) -> bool:
-    """判断输入是否可转为有限浮点数（排除 NaN 与 Inf）。"""
-    try:
-        return math.isfinite(float(value))
-    except (TypeError, ValueError):
-        return False
-
 
 _PATH_KEYS = {"Cli_file_path", "Support_cli_file_path", "Override_rules_path"}
 
@@ -214,54 +206,6 @@ def _normalize_pure_scan_mode(raw: str, part_id: int) -> PureScanMode:
     raise ValueError(f"[Part {part_id}] Pure_scan_mode='{raw}' 无效，仅支持 'adaptive' / 'full_spot' / 'full_line'。")
 
 
-def parse_layer_selection(spec: str, start_layer: int, end_layer: int) -> Set[int]:
-    """解析可编辑轨迹 CSV 导出层区间表达式。
-
-    支持语法：
-        - `"0"` / `""` / `"none"`: 不导出任何层；
-        - `"all"`: 导出 `[start_layer, end_layer]` 全部层；
-        - `"1-5,10,20"`: 导出指定单层或闭区间并集（自动裁剪至有效层范围）。
-
-    参数：
-        spec: CSV 中 `Export_editable_vectors` 的配置字符串。
-        start_layer: 零件有效起始层号（含支撑）。
-        end_layer: 零件有效终止层号。
-
-    返回：
-        需要导出 `_vectors.csv` 的全局整数层号集合。
-    """
-    cleaned = spec.replace('"', "").strip().lower()
-    if cleaned in ("", "0", "none", "false"):
-        return set()
-    if cleaned in ("all", "*"):
-        return set(range(start_layer, end_layer + 1))
-
-    selected: Set[int] = set()
-    for token in cleaned.split(","):
-        tok = token.strip()
-        if not tok:
-            continue
-        if "-" in tok:
-            bounds = tok.split("-", 1)
-            try:
-                lo = int(float(bounds[0].strip()))
-                hi = int(float(bounds[1].strip()))
-            except ValueError as exc:
-                raise ValueError(f"无效的层区间表达式 '{tok}'。") from exc
-            if hi < lo:
-                lo, hi = hi, lo
-            for lyr in range(max(lo, start_layer), min(hi, end_layer) + 1):
-                selected.add(lyr)
-        else:
-            try:
-                lyr = int(float(tok))
-            except ValueError as exc:
-                raise ValueError(f"无效的层号 '{tok}'。") from exc
-            if start_layer <= lyr <= end_layer:
-                selected.add(lyr)
-    return selected
-
-
 def _validate_part_config(part: PartConfig, time_decimal_places: Optional[int] = None) -> None:
     """兼容转发至 `csv_serializer.validate_part_config`。"""
     validate_part_config(part, time_decimal_places=time_decimal_places)
@@ -286,18 +230,22 @@ def parse_csv_config(csv_path: str) -> Tuple[GlobalConfig, List[PartConfig]]:
     csv_dir = os.path.dirname(os.path.abspath(csv_path))
     raw_data: Dict[str, List[str]] = {}
 
-    with open(csv_path, "r", encoding="utf-8-sig", errors="ignore") as f:
-        reader = csv.reader(f)
-        for row in reader:
-            if len(row) < 2:
-                continue
-            key = row[0].strip()
-            if not key or key.startswith("#"):
-                continue
-            if key in _PATH_KEYS:
-                raw_data[key] = [cell.strip() for cell in row[2:]]
-            else:
-                raw_data[key] = [_strip_comment(cell) for cell in row[2:]]
+    try:
+        with open(csv_path, "r", encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.reader(f))
+    except UnicodeDecodeError:
+        with open(csv_path, "r", encoding="gb18030", newline="") as f:
+            rows = list(csv.reader(f))
+    for row in rows:
+        if len(row) < 2:
+            continue
+        key = row[0].strip()
+        if not key or key.startswith("#"):
+            continue
+        if key in _PATH_KEYS:
+            raw_data[key] = [cell.strip() for cell in row[2:]]
+        else:
+            raw_data[key] = [_strip_comment(cell) for cell in row[2:]]
 
     if "Parts_No" not in raw_data:
         raise ValueError("CSV 缺少必需行 'Parts_No'。")

@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import csv
-import json
 import os
+import threading
 import time
 import tracemalloc
 from dataclasses import asdict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .csv_parser import parse_csv_config, serialize_project_csv
+from .io_utils import atomic_write_csv_rows, atomic_write_json
 from .metrics import evaluate_compiled_project
 from .models import GlobalConfig, PartConfig
 from .pipeline import compile_project_from_csv
 from .version_info import get_resource_root
+
+_TRACEMALLOC_LOCK = threading.Lock()
 
 _SCHEME_SWITCHES: Dict[str, Dict[str, str]] = {
     "Baseline": dict(zone="0", island="0", mono="0", tsp="0", upwind="0", short="0", core="1"),
@@ -147,6 +150,9 @@ def run_ablation_benchmark(
     schemes: Sequence[str] = ("Baseline", "Scheme_A", "Scheme_B", "Scheme_B_HullCore"),
 ) -> Dict[str, Any]:
     """执行跨构型全自动消融对比测试（Baseline vs 方案 A vs 方案 B vs 隔层合并）。"""
+    unknown = [s for s in schemes if s not in _SCHEME_SWITCHES]
+    if unknown:
+        raise ValueError(f"未知消融方案 {unknown}，支持: {sorted(_SCHEME_SWITCHES)}")
     abs_out = os.path.abspath(output_dir)
     cfg_dir = os.path.join(abs_out, "configs")
     runs_dir = os.path.join(abs_out, "runs")
@@ -161,62 +167,63 @@ def run_ablation_benchmark(
         tasks.extend(_discover_default_archetypes())
 
     records: List[Dict[str, Any]] = []
-    was_tracing = tracemalloc.is_tracing()
-    if not was_tracing:
-        tracemalloc.start()
-
-    try:
-        for arch_name, src_path, src_kind in tasks:
-            for sch in schemes:
-                run_csv = os.path.join(cfg_dir, f"{arch_name}_{sch}.csv")
-                if src_kind == "custom_csv":
-                    _clone_csv_with_scheme(src_path, run_csv, sch)
-                else:
-                    _write_benchmark_csv(run_csv, src_path, src_kind, sch)
-
-                _, parsed_parts = parse_csv_config(run_csv)
-                short_min = min((p.short_vec_min_len_mm for p in parsed_parts), default=0.05)
-                relax_t = min((p.thermal_relax_time_s for p in parsed_parts), default=0.002)
-                jump_v = max((p.jump_speed_estimate_mm_s for p in parsed_parts), default=2500.0)
-
-                tracemalloc.reset_peak()
-                t0 = time.perf_counter()
-                res = compile_project_from_csv(
-                    csv_path=run_csv,
-                    output_root=runs_dir,
-                    project_name=f"{arch_name}_{sch}",
-                    allow_collision=True,
-                )
-                wall_s = time.perf_counter() - t0
-                _, peak_bytes = tracemalloc.get_traced_memory()
-                peak_mb = peak_bytes / (1024.0 * 1024.0)
-
-                m = evaluate_compiled_project(
-                    project_dir=res["project_dir"],
-                    scheme_name=sch,
-                    archetype_name=arch_name,
-                    wall_time_s=wall_s,
-                    peak_memory_mb=peak_mb,
-                    short_vec_min_len_mm=short_min,
-                    thermal_relax_time_s=relax_t,
-                    jump_speed_estimate_mm_s=jump_v,
-                    save_outputs=True,
-                )
-                records.append(asdict(m))
-    finally:
+    with _TRACEMALLOC_LOCK:
+        was_tracing = tracemalloc.is_tracing()
         if not was_tracing:
-            tracemalloc.stop()
+            tracemalloc.start()
+
+        try:
+            for arch_name, src_path, src_kind in tasks:
+                for sch in schemes:
+                    run_csv = os.path.join(cfg_dir, f"{arch_name}_{sch}.csv")
+                    if src_kind == "custom_csv":
+                        _clone_csv_with_scheme(src_path, run_csv, sch)
+                    else:
+                        _write_benchmark_csv(run_csv, src_path, src_kind, sch)
+
+                    _, parsed_parts = parse_csv_config(run_csv)
+                    short_min = min((p.short_vec_min_len_mm for p in parsed_parts), default=0.05)
+                    relax_t = min((p.thermal_relax_time_s for p in parsed_parts), default=0.002)
+                    jump_v = max((p.jump_speed_estimate_mm_s for p in parsed_parts), default=2500.0)
+
+                    tracemalloc.reset_peak()
+                    t0 = time.perf_counter()
+                    res = compile_project_from_csv(
+                        csv_path=run_csv,
+                        output_root=runs_dir,
+                        project_name=f"{arch_name}_{sch}",
+                        allow_collision=True,
+                    )
+                    wall_s = time.perf_counter() - t0
+                    _, peak_bytes = tracemalloc.get_traced_memory()
+                    peak_mb = peak_bytes / (1024.0 * 1024.0)
+
+                    m = evaluate_compiled_project(
+                        project_dir=res["project_dir"],
+                        scheme_name=sch,
+                        archetype_name=arch_name,
+                        wall_time_s=wall_s,
+                        peak_memory_mb=peak_mb,
+                        short_vec_min_len_mm=short_min,
+                        thermal_relax_time_s=relax_t,
+                        jump_speed_estimate_mm_s=jump_v,
+                        save_outputs=True,
+                    )
+                    records.append(asdict(m))
+        finally:
+            if not was_tracing:
+                tracemalloc.stop()
 
     summary_csv = os.path.join(abs_out, "benchmark_summary.csv")
     if records:
-        with open(summary_csv, "w", encoding="utf-8-sig", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=list(records[0].keys()))
-            writer.writeheader()
-            writer.writerows(records)
+        cols = list(records[0].keys())
+        atomic_write_csv_rows(
+            summary_csv,
+            [cols, *[[rec[c] for c in cols] for rec in records]],
+        )
 
     report_json = os.path.join(abs_out, "benchmark_report.json")
-    with open(report_json, "w", encoding="utf-8") as f:
-        json.dump(records, f, ensure_ascii=False, indent=2)
+    atomic_write_json(report_json, records)
 
     from .visualizer_ext import render_benchmark_comparison_chart
 

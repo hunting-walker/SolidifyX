@@ -23,7 +23,7 @@ from __future__ import annotations
 import copy
 import math
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from ..models import PartConfig, ScanVector
 from .thermal_control import apply_short_vector_and_thermal_control
@@ -129,8 +129,8 @@ class _ScanBlock:
 def _min_corner_dist(b1: _ScanBlock, b2: _ScanBlock) -> float:
     """返回两块之间在任意入口/出口状态下的最小起止空跳距离（mm）。"""
     best = float("inf")
-    for e_pt in b1.state_ends[:2]:
-        for s_pt in b2.state_starts[:2]:
+    for e_pt in b1.state_ends:
+        for s_pt in b2.state_starts:
             d = math.hypot(s_pt[0] - e_pt[0], s_pt[1] - e_pt[1])
             if d < best:
                 best = d
@@ -154,42 +154,47 @@ def _tsp_order_band(
     while remaining:
         if curr_xy is None:
             pick_idx = remaining.pop(0)
-        else:
-            best_i = min(
-                remaining,
-                key=lambda idx: min(
-                    math.hypot(pt[0] - curr_xy[0], pt[1] - curr_xy[1])
-                    for pt in blocks[idx].state_starts[:2]
-                ),
-            )
-            remaining.remove(best_i)
-            pick_idx = best_i
-        order.append(pick_idx)
-        # 用距 curr_xy 最近入口对应的对称出口作为下一跳近似锚点
-        if curr_xy is None:
             curr_xy = blocks[pick_idx].state_ends[0]
         else:
-            d0 = math.hypot(blocks[pick_idx].state_starts[0][0] - curr_xy[0], blocks[pick_idx].state_starts[0][1] - curr_xy[1])
-            d1 = math.hypot(blocks[pick_idx].state_starts[1][0] - curr_xy[0], blocks[pick_idx].state_starts[1][1] - curr_xy[1])
-            curr_xy = blocks[pick_idx].state_ends[0] if d0 <= d1 else blocks[pick_idx].state_ends[1]
+            best_idx = remaining[0]
+            best_state = 0
+            best_d = float("inf")
+            for idx in remaining:
+                for s_idx, pt in enumerate(blocks[idx].state_starts):
+                    d = math.hypot(pt[0] - curr_xy[0], pt[1] - curr_xy[1])
+                    if d < best_d:
+                        best_d = d
+                        best_idx = idx
+                        best_state = s_idx
+            remaining.remove(best_idx)
+            pick_idx = best_idx
+            curr_xy = blocks[pick_idx].state_ends[best_state]
+        order.append(pick_idx)
 
     if m <= 3:
         return [blocks[i] for i in order]
 
-    # 2) 有界 2-opt 交换（采用块间最小角点距离，兼顾精度与速度）
+    # 2) 有界 2-opt 交换（评估整段反转后的完整有向边代价，避免非对称反转误差）
     max_iters = 50
     for _ in range(max_iters):
         improved = False
         for i in range(1, m - 1):
             for j in range(i + 1, m):
-                a, b = blocks[order[i - 1]], blocks[order[i]]
-                c = blocks[order[j]]
-                curr_cost = _min_corner_dist(a, b)
-                new_cost = _min_corner_dist(a, c)
-                if j + 1 < m:
-                    d = blocks[order[j + 1]]
-                    curr_cost += _min_corner_dist(c, d)
-                    new_cost += _min_corner_dist(b, d)
+                span_lo = i - 1
+                span_hi = min(j + 1, m - 1)
+                curr_cost = sum(
+                    _min_corner_dist(blocks[order[k]], blocks[order[k + 1]])
+                    for k in range(span_lo, span_hi)
+                )
+                rev_seq = (
+                    [order[i - 1]]
+                    + list(reversed(order[i : j + 1]))
+                    + ([order[j + 1]] if j + 1 < m else [])
+                )
+                new_cost = sum(
+                    _min_corner_dist(blocks[rev_seq[k]], blocks[rev_seq[k + 1]])
+                    for k in range(len(rev_seq) - 1)
+                )
                 if new_cost + 1e-6 < curr_cost:
                     order[i : j + 1] = reversed(order[i : j + 1])
                     improved = True
@@ -322,6 +327,7 @@ def optimize_scan_path(
             rad = math.radians(part_cfg.gas_flow_angle_deg)
             gx, gy = math.cos(rad), math.sin(rad)
             projs = [gx * b.centroid_xy[0] + gy * b.centroid_xy[1] for b in sub_blocks]
+            proj_by_id = {id(blk): proj for blk, proj in zip(sub_blocks, projs)}
             max_p, min_p = max(projs), min(projs)
             band_width = max(part_cfg.island_size_mm, 3.0)
             banded: Dict[int, List[_ScanBlock]] = {}
@@ -335,6 +341,8 @@ def optimize_scan_path(
                 band_list = banded[b_idx]
                 if part_cfg.switch_tsp_sort == 1:
                     band_list = _tsp_order_band(band_list, band_anchor)
+                else:
+                    band_list = sorted(band_list, key=lambda b: -proj_by_id[id(b)])
                 res_blocks.extend(band_list)
                 band_anchor = res_blocks[-1].state_ends[0]
             return res_blocks
@@ -352,9 +360,11 @@ def optimize_scan_path(
             anchor = sub_non[-1].state_ends[0]
 
         round_blocks = [b for b in blocks if b.round_id > 0]
+        zone_distinct_rounds: Dict[str, Set[int]] = {}
         round_buckets: Dict[Tuple[str, int], List[_ScanBlock]] = {}
         round_order: List[Tuple[str, int]] = []
         for blk in round_blocks:
+            zone_distinct_rounds.setdefault(blk.zone, set()).add(blk.round_id)
             rkey = (blk.zone, blk.round_id)
             if rkey not in round_buckets:
                 round_buckets[rkey] = []
@@ -365,8 +375,10 @@ def optimize_scan_path(
             orig_bucket = round_buckets[rkey]
             sub_ordered = _order_band_group(orig_bucket, anchor)
             w = part_cfg.wait_after_round_s
+            is_zone_multi_round = len(zone_distinct_rounds.get(rkey[0], ())) > 1
             if (
                 w > 0.0
+                and is_zone_multi_round
                 and len(sub_ordered) > 1
                 and sub_ordered[-1] is not orig_bucket[-1]
                 and orig_bucket[-1].states

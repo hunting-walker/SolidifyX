@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import csv
 import os
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
+from .io_utils import atomic_write_csv_rows, ceil_to_decimals
 from .models import SPOT_MELT_STRATEGIES, PartConfig
 
 PROCESS_PRESETS: Dict[str, str] = {
@@ -43,17 +43,17 @@ TEMPLATE_ROWS: List[List[str]] = [
     ["Line_interlace_mode", "# 隔行线扫轮次序: sequential | halving (对半最大间距)", "sequential", ""],
     ["Pure_scan_mode", "# 纯度约束: adaptive | full_spot | full_line", "adaptive", "adaptive"],
     ["Power_hatch", "# 填充激光功率 (W)", "120", "100"],
-    ["Scan_speed_hatch", "# 填充线扫速度 (mm/s; Melt_strategy=1)", "600", ""],
+    ["Scan_speed_hatch", "# 填充线扫速度 (mm/s; Melt_strategy in {1,4,5})", "600", ""],
     ["Line_offset_hatch", "# 扫描线间距 (mm)", "0.25", ""],
     ["Line_order_hatch", "# 跳线子轮次 (>=1)", "2", ""],
-    ["Spot_dwell_time", "# 单点驻留出光时间 (s; Melt_strategy>1)", "", "0.002"],
+    ["Spot_dwell_time", "# 单点驻留出光时间 (s; Melt_strategy in {2,3})", "", "0.002"],
     ["Spot_offset_x", "# 相邻点 X 间距 (mm)", "", "0.25"],
     ["Spot_offset_y", "# 相邻点 Y 间距 (mm; Hex 模式忽略)", "", "0.25"],
     ["Spot_order_x", "# X 向跳点步数 (>=1)", "", "2"],
     ["Spot_order_y", "# Y 向跳点步数 (Hex 模式忽略)", "", "2"],
     ["Wait_time_before_melt", "# 每条向量出光前等待 (s)", "0", "0"],
     ["Wait_time_after_melt", "# 每条向量出光后等待 (s)", "0", "0"],
-    ["Wait_time_after_round", "# 点熔每子轮次末点额外冷却等待 (s)", "0", "0.05"],
+    ["Wait_time_after_round", "# 多轮点熔或跳线线扫每轮末额外冷却等待 (s)", "0", "0.05"],
     ["Rotate_angle", "# 首层基准旋转角 (deg)", "0", "0"],
     ["Switch_interlayer_rotate", "# 是否开启层间旋转 (1=是, 0=否)", "1", "1"],
     ["Interlayer_rotate_step", "# cli 模式层间旋转步长 (deg; 默认 67)", "67", "60"],
@@ -83,11 +83,11 @@ TEMPLATE_ROWS: List[List[str]] = [
     ["Zone_overlap", "# 相邻特征区间搭接宽度 (mm)", "0.02", "0.02"],
     ["Downskin_power", "# 下表面激光功率 (W)", "80", ""],
     ["Downskin_speed", "# 下表面扫描速度 (mm/s)", "700", ""],
-    ["Downskin_strategy", "# 下表面策略: 0=继承 | 1=线扫 | 2=矩形点 | 3=蜂窝点", "0", ""],
+    ["Downskin_strategy", "# 下表面策略: 0=继承 | 1=线扫 | 2=矩形点 | 3=蜂窝点 | 4=向心回形 | 5=离心回形", "0", ""],
     ["Downskin_dwell_time", "# 下表面点熔驻留时间 (s)", "0.0015", ""],
     ["Upskin_power", "# 上表面激光功率 (W)", "90", ""],
     ["Upskin_speed", "# 上表面扫描速度 (mm/s)", "600", ""],
-    ["Upskin_strategy", "# 上表面策略: 0=继承 | 1=线扫 | 2=矩形点 | 3=蜂窝点", "0", ""],
+    ["Upskin_strategy", "# 上表面策略: 0=继承 | 1=线扫 | 2=矩形点 | 3=蜂窝点 | 4=向心回形 | 5=离心回形", "0", ""],
     ["Upskin_dwell_time", "# 上表面点熔驻留时间 (s)", "0.0018", ""],
     ["Thinwall_power", "# 薄壁激光功率 (W)", "85", ""],
     ["Thinwall_speed", "# 薄壁中轴扫描速度 (mm/s)", "650", ""],
@@ -125,13 +125,7 @@ TEMPLATE_ROWS: List[List[str]] = [
 
 def write_template_csv(out_path: str) -> str:
     """将标准 SolidifyX v2.0 参数配置模板写入指定路径（UTF-8-BOM 编码）。"""
-    abs_path = os.path.abspath(out_path)
-    parent = os.path.dirname(abs_path)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    with open(abs_path, "w", encoding="utf-8-sig", newline="") as f:
-        csv.writer(f).writerows(TEMPLATE_ROWS)
-    return abs_path
+    return atomic_write_csv_rows(os.path.abspath(out_path), TEMPLATE_ROWS)
 
 
 _PRESET_RESET_FIELDS = (
@@ -148,6 +142,7 @@ _PRESET_RESET_FIELDS = (
     "spot_order_x",
     "spot_order_y",
     "wait_after_round_s",
+    "switch_interlayer_rotate",
     "interlayer_rotate_step_deg",
     "interlayer_offset_x_mm",
     "interlayer_offset_y_mm",
@@ -159,6 +154,7 @@ _PRESET_RESET_FIELDS = (
     "thinwall_strategy",
     "downskin_strategy",
     "upskin_strategy",
+    "core_combine_layers",
     "switch_island_partition",
     "switch_monotone_decomp",
     "switch_tsp_sort",
@@ -169,8 +165,14 @@ _PRESET_RESET_FIELDS = (
 )
 
 
-def apply_preset_to_part(part: PartConfig, preset_key: str) -> PartConfig:
+def apply_preset_to_part(
+    part: PartConfig,
+    preset_key: str,
+    time_decimal_places: Optional[int] = None,
+) -> PartConfig:
     """将标准科研工艺预设模板应用到单个 `PartConfig`（全量重置互斥工艺字段，杜绝切换残留）。"""
+    if preset_key not in PROCESS_PRESETS:
+        raise ValueError(f"未知工艺预设 '{preset_key}'，可选值: {sorted(PROCESS_PRESETS)}")
     fresh = PartConfig(part_id=part.part_id, geometry_source=part.geometry_source)
     for fname in _PRESET_RESET_FIELDS:
         val = getattr(fresh, fname)
@@ -233,6 +235,12 @@ def apply_preset_to_part(part: PartConfig, preset_key: str) -> PartConfig:
         part.switch_tsp_sort = 0
         part.switch_upwind_sort = 0
         part.switch_short_vec_control = 0
+    if time_decimal_places is not None:
+        td = max(0, int(time_decimal_places))
+        min_d = max(part.min_spot_dwell_s, 10.0 ** (-td))
+        part.spot_dwell_time_s = [
+            ceil_to_decimals(max(float(d), min_d), td) for d in part.spot_dwell_time_s
+        ]
     return part
 
 

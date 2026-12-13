@@ -18,10 +18,18 @@ import copy
 import math
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from shapely.geometry import LinearRing, MultiPolygon, Polygon
+from shapely.geometry import LinearRing, MultiPolygon
 
-from ..models import EPSILON, PartConfig, ScanVector, ZoneType, quantize_coord_mm
-from .contour import _ensure_multipolygon
+from ..cli_topology import _ensure_multipolygon
+from ..io_utils import ceil_to_decimals
+from ..models import (
+    DEFAULT_TIME_DECIMALS,
+    EPSILON,
+    PartConfig,
+    ScanVector,
+    ZoneType,
+    quantize_coord_mm,
+)
 
 _GOLDEN_RATIO = 0.6180339887498949
 
@@ -63,17 +71,9 @@ def discretize_vectors_to_spots(
     vectors: Sequence[ScanVector],
     part_cfg: PartConfig,
     layer_num: int,
+    time_decimals: int = DEFAULT_TIME_DECIMALS,
 ) -> List[ScanVector]:
-    """将轮廓或支撑线段按 `Spot_offset_x` 等弧长去重离散为纯点熔指令序列。
-
-    参数：
-        vectors: 待转换的 `ScanVector` 序列（已有 `is_spot=True` 指令原样保留）。
-        part_cfg: 单零件工艺配置（读取 `spot_offset_x_mm`, `spot_order_x`, `spot_dwell_time_s` 等）。
-        layer_num: 当前全局整数层号。
-
-    返回：
-        100% 由 `is_spot=True` 组成的点熔 `ScanVector` 列表（保持原通道 `zone` 与 `power_w`）。
-    """
+    """将轮廓或支撑线段按 `Spot_offset_x` 等弧长去重离散为纯点熔指令序列。"""
     if not vectors:
         return []
 
@@ -82,7 +82,10 @@ def discretize_vectors_to_spots(
     dedup_r2 = dedup_r * dedup_r
     d_layer = layer_num - part_cfg.layer_start
     d_list = part_cfg.spot_dwell_time_s
-    dwell_val = max(d_list[min(max(d_layer, 0), len(d_list) - 1)], part_cfg.min_spot_dwell_s)
+    dwell_val = ceil_to_decimals(
+        max(d_list[min(max(d_layer, 0), len(d_list) - 1)], part_cfg.min_spot_dwell_s, 10.0 ** (-time_decimals)),
+        time_decimals,
+    )
     o_x = max(int(part_cfg.spot_order_x), 1)
 
     zone_order: List[ZoneType] = []
@@ -105,33 +108,43 @@ def discretize_vectors_to_spots(
         grid: Dict[Tuple[int, int], List[Tuple[float, float]]] = {}
         sampled: List[Tuple[float, float, float, float, float]] = []
 
+        def _try_push(px: float, py: float, pwr: float, bw: float, aw: float) -> None:
+            qx = quantize_coord_mm(px)
+            qy = quantize_coord_mm(py)
+            gx = int(math.floor(qx / dedup_r))
+            gy = int(math.floor(qy / dedup_r))
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for ex, ey in grid.get((gx + dx, gy + dy), ()):
+                        if (qx - ex) * (qx - ex) + (qy - ey) * (qy - ey) < dedup_r2:
+                            return
+            grid.setdefault((gx, gy), []).append((qx, qy))
+            sampled.append((px, py, pwr, bw, aw))
+
+        prev_end: Optional[Tuple[float, float]] = None
+        next_sample_dist = 0.0
         for v in by_zone[zone]:
             x1, y1, x2, y2 = v.effective_endpoints()
             seg_len = math.hypot(x2 - x1, y2 - y1)
-            n_steps = max(1, int(round(seg_len / pitch))) if seg_len > EPSILON else 1
-            for s_idx in range(n_steps + 1):
-                t = float(s_idx) / float(n_steps)
-                px = x1 + (x2 - x1) * t
-                py = y1 + (y2 - y1) * t
-                qx = quantize_coord_mm(px)
-                qy = quantize_coord_mm(py)
-                gx = int(math.floor(qx / dedup_r))
-                gy = int(math.floor(qy / dedup_r))
-                dup = False
-                for dx in (-1, 0, 1):
-                    for dy in (-1, 0, 1):
-                        for ex, ey in grid.get((gx + dx, gy + dy), ()):
-                            if (qx - ex) * (qx - ex) + (qy - ey) * (qy - ey) < dedup_r2:
-                                dup = True
-                                break
-                        if dup:
-                            break
-                    if dup:
-                        break
-                if dup:
-                    continue
-                grid.setdefault((gx, gy), []).append((qx, qy))
-                sampled.append((px, py, v.power_w, v.before_wait_s, v.after_wait_s))
+            if prev_end is None or math.hypot(x1 - prev_end[0], y1 - prev_end[1]) > 1e-4:
+                next_sample_dist = 0.0
+            if seg_len <= EPSILON:
+                _try_push(x1, y1, v.power_w, v.before_wait_s, v.after_wait_s)
+                prev_end = (x2, y2)
+                continue
+            s_dist = next_sample_dist
+            while s_dist <= seg_len + 1e-9:
+                t = min(1.0, max(0.0, s_dist / seg_len))
+                _try_push(
+                    x1 + (x2 - x1) * t,
+                    y1 + (y2 - y1) * t,
+                    v.power_w,
+                    v.before_wait_s,
+                    v.after_wait_s,
+                )
+                s_dist += pitch
+            next_sample_dist = s_dist - seg_len
+            prev_end = (x2, y2)
 
         for r_idx in range(o_x):
             chunk = sampled[r_idx::o_x]
@@ -260,10 +273,22 @@ def plan_rect_spiral_hatch(
         right -= h
         bottom += h
 
+    if right - left > 1.2 * h and top - bottom > -h:
+        mid_y = 0.5 * (top + bottom)
+        if abs(pts[-1][1] - mid_y) > 0.25 * h:
+            pts.append((pts[-1][0], mid_y))
+        pts.append((right if abs(pts[-1][0] - left) < abs(pts[-1][0] - right) else left, mid_y))
+
     d_layer = layer_num - part_cfg.layer_start
-    rot_deg = part_cfg.rotate_angle_deg + (
-        (d_layer % 4) * 90.0 if part_cfg.switch_interlayer_rotate == 1 else 0.0
-    )
+    mode = (d_layer % 4) if part_cfg.switch_interlayer_rotate == 1 else 0
+    if mode == 1:
+        pts = [(-x, y) for x, y in pts]
+    elif mode == 2:
+        pts = [(-x, -y) for x, y in pts]
+    elif mode == 3:
+        pts = [(x, -y) for x, y in pts]
+
+    rot_deg = part_cfg.rotate_angle_deg
     if abs(rot_deg) > EPSILON:
         theta = -math.radians(rot_deg)
         c, s = math.cos(theta), math.sin(theta)
@@ -343,7 +368,9 @@ def plan_polygon_spiral_hatch(
 
         dom_vecs: List[ScanVector] = []
         anchor_xy: Optional[Tuple[float, float]] = None
-        for step in range(2000):
+        bxmin, bymin, bxmax, bymax = dom.bounds
+        max_steps = max(2000, int(math.ceil(math.hypot(bxmax - bxmin, bymax - bymin) / h)) + 10)
+        for step in range(max_steps):
             for poly in cur.geoms:
                 for ring in [poly.exterior, *list(poly.interiors)]:
                     pts = _rotate_ring_coords(ring, simp_tol, anchor_xy, layer_num, step)
@@ -364,18 +391,22 @@ def plan_polygon_spiral_hatch(
             nxt = _ensure_multipolygon(cur.buffer(-h, join_style="mitre", mitre_limit=2.5))
             if nxt.is_empty:
                 spine_area = _ensure_multipolygon(cur.buffer(-0.45 * h))
-                if not spine_area.is_empty:
-                    thin_cfg = copy.copy(part_cfg)
-                    thin_cfg.melt_strategy = 1
-                    thin_cfg.thinwall_strategy = "medial"
-                    thin_cfg.thinwall_power_w = p_val
-                    thin_cfg.thinwall_speed_mm_s = v_val
-                    thin_cfg.pure_scan_mode = "full_line"
-                    for sv in plan_thin_wall_zone(spine_area, thin_cfg, layer_num=layer_num):
-                        sv.zone = zone
-                        sv.island_id = isl_id
-                        sv.round_id = 1
-                        dom_vecs.append(sv)
+            else:
+                spine_area = _ensure_multipolygon(cur.buffer(-0.45 * h).difference(nxt.buffer(h)))
+            if not spine_area.is_empty:
+                thin_cfg = copy.copy(part_cfg)
+                thin_cfg.melt_strategy = 1
+                thin_cfg.thinwall_strategy = "medial"
+                thin_cfg.thinwall_threshold_mm = max(h, 0.05)
+                thin_cfg.thinwall_power_w = p_val
+                thin_cfg.thinwall_speed_mm_s = v_val
+                thin_cfg.pure_scan_mode = "full_line"
+                for sv in plan_thin_wall_zone(spine_area, thin_cfg, layer_num=layer_num):
+                    sv.zone = zone
+                    sv.island_id = isl_id
+                    sv.round_id = 1
+                    dom_vecs.append(sv)
+            if nxt.is_empty:
                 break
             cur = nxt
 

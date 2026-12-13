@@ -16,8 +16,8 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
-import re
 import sys
 from typing import List, Optional
 
@@ -34,8 +34,6 @@ from .pipeline import (
 from .project_init import create_project_from_cli_specs, inspect_cli_batch
 from .vector_io import import_machine_txt_to_vectors
 from .version_info import get_app_title
-
-_LAYER_TXT_RE = re.compile(r"^laser_1_part_(\d+)_layer_(\d+)\.txt$")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -101,7 +99,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_audit = sub.add_parser("audit", help="对既有机器文件工程目录执行协议合规审计")
     p_audit.add_argument("project_dir", help="工程根目录路径")
-    p_audit.add_argument("--min-dwell", type=float, default=0.000050, help="最小点熔驻留下限 (s)")
+    p_audit.add_argument("--min-dwell", type=float, default=None, help="覆盖最小点熔驻留下限 (s)")
 
     p_tpl = sub.add_parser("template", help="导出标准 SolidifyX v2.0 配置 CSV 模板")
     p_tpl.add_argument("out_path", help="模板 CSV 输出路径")
@@ -111,8 +109,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("-o", "--output", default="output/new_project_config.csv", help="输出配置 CSV 路径")
     p_init.add_argument("--name", default=None, help="工程名称（默认取输出 CSV 名称）")
     p_init.add_argument("--preset", default="scheme_b", help="工艺预设名（默认 scheme_b）")
-    p_init.add_argument("--layout", choices=["keep_magics", "auto_grid", "doe_grid"], default="auto_grid", help="排布方式")
-    p_init.add_argument("--plate", default="100,100", help="基板尺寸 W,H（mm，如 100,100）")
+    p_init.add_argument("--layout", choices=["keep_magics", "auto_grid", "doe_grid"], default=None, help="排布方式（传入 --doe 时默认 doe_grid）")
+    p_init.add_argument("--plate", default=None, help="基板尺寸 W,H（mm，默认自动按包围盒推荐）")
     p_init.add_argument("--thickness", type=float, default=None, help="名义层厚（um，默认由 CLI 推导）")
     p_init.add_argument("--gap", type=float, default=5.0, help="自动排布/DoE 零件间距（mm）")
     p_init.add_argument("--doe", default=None, help="DoE 参数 rows,cols,deltaP,deltaV（如 2,2,15,100）")
@@ -129,9 +127,14 @@ def _handle_init(args: argparse.Namespace) -> int:
     if len(dirs) > 1 or (dirs and cli_files):
         raise ValueError("init 输入支持多个 .cli 文件或单个扫描目录，不可混传多个目录。")
     batch = inspect_cli_batch(cli_paths=cli_files, directory=dirs[0] if dirs else None)
-    plate_toks = [float(s.strip()) for s in str(args.plate).split(",") if s.strip()]
-    px = plate_toks[0] if len(plate_toks) >= 1 else 100.0
-    py = plate_toks[1] if len(plate_toks) >= 2 else px
+    eff_layout = args.layout if args.layout is not None else ("doe_grid" if args.doe else "auto_grid")
+    if args.plate is None:
+        rec_plate = batch["recommended_plate_xy_mm"]
+        px, py = float(rec_plate[0]), float(rec_plate[1])
+    else:
+        plate_toks = [float(s.strip()) for s in str(args.plate).split(",") if s.strip()]
+        px = plate_toks[0] if len(plate_toks) >= 1 else 100.0
+        py = plate_toks[1] if len(plate_toks) >= 2 else px
 
     doe_params = None
     if args.doe:
@@ -151,7 +154,7 @@ def _handle_init(args: argparse.Namespace) -> int:
         project_name=proj_name,
         save_dir=os.path.dirname(out_csv),
         parts_specs=batch["parts"],
-        layout_mode=args.layout,
+        layout_mode=eff_layout,
         doe_params=doe_params,
         preset_key=args.preset,
         plate_xy_mm=(px, py),
@@ -177,28 +180,40 @@ def _handle_visualize(args: argparse.Namespace) -> int:
 
     proj = os.path.abspath(args.project_dir)
     vis_dir = os.path.join(proj, "laser1", "VisualOutput")
+    dpi = 220
+    manifest_path = os.path.join(proj, "manifest.json")
+    if os.path.isfile(manifest_path):
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                dpi = int(json.load(f).get("visualize_max_dpi") or 220)
+        except Exception:
+            pass
+
     txt_path = os.path.join(proj, "laser1", f"laser_1_part_{args.part}_layer_{args.layer}.txt")
-    if not os.path.exists(txt_path):
+    if os.path.exists(txt_path):
+        vecs = import_machine_txt_to_vectors(txt_path)
+        hm = render_layer_heatmap(
+            vecs, args.part, args.layer,
+            os.path.join(vis_dir, f"Power_Speed_Heatmap_Part_{args.part}_Layer_{args.layer}.png"),
+            dpi=dpi,
+        )
+        vm = render_vector_id_map(
+            vecs, args.part, args.layer,
+            os.path.join(vis_dir, f"Vector_ID_Map_Part_{args.part}_Layer_{args.layer}.png"),
+            dpi=dpi,
+        )
+        print(f"Visual plots written: {hm}, {vm}")
+        if args.gif:
+            gif = render_scan_animation(
+                vecs, args.part, args.layer,
+                os.path.join(vis_dir, f"Scan_Animation_Part_{args.part}_Layer_{args.layer}.gif"),
+                dpi=min(dpi, 150),
+            )
+            print(f"Animation written: {gif}")
+    elif not args.html3d or args.gif:
         print(f"[ERROR] 找不到目标层机器文件: {txt_path}")
         return 1
 
-    vecs = import_machine_txt_to_vectors(txt_path)
-    hm = render_layer_heatmap(
-        vecs, args.part, args.layer,
-        os.path.join(vis_dir, f"Power_Speed_Heatmap_Part_{args.part}_Layer_{args.layer}.png"),
-    )
-    vm = render_vector_id_map(
-        vecs, args.part, args.layer,
-        os.path.join(vis_dir, f"Vector_ID_Map_Part_{args.part}_Layer_{args.layer}.png"),
-    )
-    print(f"Visual plots written: {hm}, {vm}")
-
-    if args.gif:
-        gif = render_scan_animation(
-            vecs, args.part, args.layer,
-            os.path.join(vis_dir, f"Scan_Animation_Part_{args.part}_Layer_{args.layer}.gif"),
-        )
-        print(f"Animation written: {gif}")
     if args.html3d:
         h3d = render_3d_interactive_html(proj)
         print(f"Interactive 3D HTML written: {h3d}")
@@ -207,8 +222,19 @@ def _handle_visualize(args: argparse.Namespace) -> int:
     return 0
 
 
+def _configure_stdio_utf8() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if reconf is not None:
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """CLI 与本地 Web 工作台统一主入口函数，返回进程退出码（0 表示成功）。"""
+    _configure_stdio_utf8()
     eff_argv = sys.argv[1:] if argv is None else list(argv)
     if not eff_argv:
         from .web import run_web_server
@@ -218,6 +244,16 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     parser = _build_parser()
     args = parser.parse_args(eff_argv)
+    try:
+        return _dispatch_command(args)
+    except (ValueError, FileNotFoundError, OSError) as exc:
+        err_stream = sys.stderr if getattr(sys.stderr, "write", None) is not None else sys.stdout
+        if err_stream is not None:
+            print(f"[ERROR] {exc}", file=err_stream)
+        return 1
+
+
+def _dispatch_command(args: argparse.Namespace) -> int:
 
     if args.command == "web":
         from .web import run_web_server
@@ -305,7 +341,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         res = apply_ruleset_to_project(args.project_dir, ruleset)
         rep = res["audit_report"]
         print(f"Applied rules: {res['total_hits']} hits across {len(res['updated_files'])} file(s).")
-        return 0 if rep.passed else 1
+        for warn in res.get("warnings", []):
+            print(f"  [WARN] {warn}")
+        if not rep.passed:
+            for err in rep.errors:
+                print(f"  [AUDIT ERROR] {err}")
+            return 1
+        return 0
 
     if args.command == "visualize":
         return _handle_visualize(args)
@@ -314,12 +356,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         res = run_ablation_benchmark(output_dir=args.output, csv_path=args.csv)
         print(f"Benchmark complete ({len(res['records'])} runs). Summary: {res['summary_csv']}")
         print(f"Comparison chart: {res['chart_path']}")
+        failed = [r for r in res["records"] if not r.get("audit_passed")]
+        if failed:
+            for rec in failed:
+                print(f"  [BENCHMARK AUDIT FAIL] {rec.get('archetype')}/{rec.get('scheme')}: errors={rec.get('audit_error_count')}")
+            return 1
         return 0
 
     if args.command == "audit":
         rep = audit_project_directory(
             project_dir=args.project_dir,
-            min_spot_dwell_s=args.min_dwell,
+            override_min_spot_dwell_s=args.min_dwell,
         )
         print(
             f"Audit Result: {'PASS' if rep.passed else 'FAIL'} | "

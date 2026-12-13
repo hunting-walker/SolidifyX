@@ -9,6 +9,7 @@ from typing import List, Sequence
 import numpy as np
 from scipy.spatial import cKDTree
 
+from ..io_utils import ceil_to_decimals
 from ..models import DEFAULT_TIME_DECIMALS, PartConfig, ScanVector
 
 
@@ -34,7 +35,11 @@ def apply_short_vector_and_thermal_control(
     l_min = max(part_cfg.short_vec_min_len_mm, 0.0)
     l_crit = max(part_cfg.short_vec_crit_len_mm, l_min)
     alpha_min = min(max(part_cfg.short_vec_min_power_ratio, 0.05), 1.0)
-    min_dwell = max(part_cfg.min_spot_dwell_s, 10.0 ** (-int(time_decimals)), 1e-6)
+    td = max(0, int(time_decimals))
+    min_dwell = ceil_to_decimals(
+        max(part_cfg.min_spot_dwell_s, 10.0 ** (-td), 1e-6),
+        td,
+    )
 
     # 关闭调控时，仅执行最底线的 0.001 mm 量化坍缩保护
     if part_cfg.switch_short_vec_control != 1:
@@ -67,6 +72,12 @@ def apply_short_vector_and_thermal_control(
         # 规则 A：低于 L_min 或量化重合的极短线段 -> 严格全线扫直接滤除；否则孤立尖角等能量转为定点点熔
         if seg_len < l_min or collapsed:
             if part_cfg.pure_scan_mode == "full_line":
+                excess_wait = v.after_wait_s - part_cfg.wait_after_melt_s
+                if excess_wait > 1e-9:
+                    for prev_v in reversed(regulated):
+                        if prev_v.zone == v.zone and prev_v.round_id == v.round_id:
+                            prev_v.after_wait_s += excess_wait
+                            break
                 continue
             if tree is not None:
                 dists, _ = tree.query(mids[idx], k=2)
@@ -76,7 +87,7 @@ def apply_short_vector_and_thermal_control(
 
             if nbr_dist > iso_thresh:
                 t_raw = max(seg_len, 0.001) / max(v.speed_or_dwell, 1e-6)
-                t_dwell = max(t_raw, min_dwell)
+                t_dwell = ceil_to_decimals(max(t_raw, min_dwell), td)
                 p_spot = v.power_w * (t_raw / t_dwell)
                 if p_spot >= 5.0:
                     mx, my = float(mids[idx, 0]), float(mids[idx, 1])
@@ -85,6 +96,13 @@ def apply_short_vector_and_thermal_control(
                     v.speed_or_dwell = t_dwell
                     v.is_spot = True
                     regulated.append(v)
+                    continue
+            excess_wait = v.after_wait_s - part_cfg.wait_after_melt_s
+            if excess_wait > 1e-9:
+                for prev_v in reversed(regulated):
+                    if prev_v.zone == v.zone and prev_v.round_id == v.round_id:
+                        prev_v.after_wait_s += excess_wait
+                        break
             continue
 
         # 规则 B：L_min <= L < L_crit 的短扫描线按线性映射平滑降功，防止频繁折返过烧
@@ -103,15 +121,15 @@ def apply_short_vector_and_thermal_control(
         for i in range(len(regulated) - 1):
             curr_v = regulated[i]
             next_v = regulated[i + 1]
-            _, _, ex, ey = curr_v.effective_endpoints()
-            sx, sy, _, _ = next_v.effective_endpoints()
+            if curr_v.is_spot or next_v.is_spot:
+                continue
+            cx1, cy1, ex, ey = curr_v.effective_endpoints()
+            sx, sy, nx2, ny2 = next_v.effective_endpoints()
+            if (ex - cx1) * (nx2 - sx) + (ey - cy1) * (ny2 - sy) >= 0.0:
+                continue
             d_jump = math.hypot(sx - ex, sy - ey)
             if d_jump <= jump_thresh:
-                t_exec = (
-                    curr_v.speed_or_dwell
-                    if curr_v.is_spot
-                    else (curr_v.length_mm / max(curr_v.speed_or_dwell, 1e-6))
-                )
+                t_exec = curr_v.length_mm / max(curr_v.speed_or_dwell, 1e-6)
                 dt = (
                     t_exec
                     + d_jump / v_jump

@@ -1,15 +1,16 @@
 """SolidifyX v2.0 Windows 单文件可执行程序（PyInstaller）一键构建脚本。
 
 功能职责：
-    使用当前虚拟环境内的 `pyinstaller` 将 `solidifyx` 主入口及内置模板/样例 CLI 打包为
-    独立的 Windows `.exe`（默认带 `--windowed` 或控制台兼容启动：双模式 `cli.py` 无参数自动拉起
-    三页签 GUI 工作台，带命令行参数则进入自动化编译/审计/Benchmark）。
+    使用当前虚拟环境内的 `pyinstaller` 将 `solidifyx` 主入口、标准 CSV 模板及
+    构建完成的 React + Three.js Web 工作台 (`frontend/dist`) 打包为独立可执行程序
+    （无参数或 `web`/`gui`/`edit` 自动启动本地 FastAPI + Web 工作台，带命令行参数则进入自动化编译/审计/Benchmark）。
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from typing import List
@@ -39,6 +40,8 @@ def build_pyinstaller_cmd(
         "--distpath",
         dist_dir,
         "--workpath",
+        build_dir,
+        "--specpath",
         build_dir,
         "--paths",
         os.path.join(repo_root, "src"),
@@ -83,7 +86,11 @@ def main(argv: List[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    tpl_csv = os.path.join(repo_root, "templates", "SolidifyX_v2.0_Template.csv")
+    frontend_dist_index = os.path.join(repo_root, "frontend", "dist", "index.html")
     if not args.dry_run:
+        if not os.path.isfile(tpl_csv):
+            raise FileNotFoundError(f"缺少标准模板 CSV: {tpl_csv}")
         frontend_dir = os.path.join(repo_root, "frontend")
         if not args.skip_frontend and os.path.isdir(frontend_dir):
             tsc_js = os.path.join(frontend_dir, "node_modules", "typescript", "bin", "tsc")
@@ -93,8 +100,12 @@ def main(argv: List[str] | None = None) -> int:
                     subprocess.run(["node", tsc_js, "--noEmit", "-p", os.path.join(frontend_dir, "tsconfig.json")], check=True)
                 subprocess.run(["node", vite_js, "build", frontend_dir], check=True)
             else:
-                pnpm_cmd = "pnpm.exe" if os.name == "nt" else "pnpm"
+                pnpm_cmd = shutil.which("pnpm") or shutil.which("pnpm.cmd")
+                if not pnpm_cmd:
+                    raise FileNotFoundError("未找到 vite.js 或 pnpm，无法构建 frontend/dist。")
                 subprocess.run([pnpm_cmd, "--dir", frontend_dir, "build"], check=True)
+        if not os.path.isfile(frontend_dist_index):
+            raise FileNotFoundError(f"缺少前端构建产物: {frontend_dist_index}（请先构建 frontend/dist 或移除 --skip-frontend）")
 
         sys.path.insert(0, os.path.join(repo_root, "src"))
         from solidifyx.version_info import resolve_display_version

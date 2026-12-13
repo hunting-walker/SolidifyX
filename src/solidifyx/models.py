@@ -123,7 +123,9 @@ class ScanVector:
 
     def effective_endpoints(self) -> Tuple[float, float, float, float]:
         """根据 `reverse_dir` 标志返回实际执行时的起终点局部坐标（单位：mm）。"""
-        if self.reverse_dir and not self.is_spot:
+        if self.is_spot:
+            return (self.x1, self.y1, self.x1, self.y1)
+        if self.reverse_dir:
             return (self.x2, self.y2, self.x1, self.y1)
         return (self.x1, self.y1, self.x2, self.y2)
 
@@ -184,6 +186,13 @@ class ScanVector:
         """
         if not (3 <= time_decimals <= 6):
             raise ValueError(f"time_decimals 必须在 [3, 6] 范围内，当前为 {time_decimals}")
+
+        ex1, ey1, ex2, ey2 = self.effective_endpoints()
+        if not all(math.isfinite(v) for v in (ex1, ey1, ex2, ey2, self.before_wait_s, self.after_wait_s)):
+            raise ValueError(
+                f"向量 vec_id={self.vec_id} 存在非有限坐标或等待时间: "
+                f"({ex1}, {ey1})->({ex2}, {ey2}), before={self.before_wait_s}, after={self.after_wait_s}"
+            )
 
         rx1, ry1, rx2, ry2 = self.quantized_endpoints()
 

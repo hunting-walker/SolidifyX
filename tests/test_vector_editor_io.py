@@ -23,16 +23,35 @@ from solidifyx.pipeline import (
 from solidifyx.vector_io import import_machine_txt_to_vectors
 
 
-def test_v1_csv_backward_compatibility() -> None:
-    """验证能够直接无报错解析往届 SolidifyX_v1.0.csv 配置表。"""
-    v1_csv = os.path.abspath(
-        os.path.join(_REPO_ROOT, "..", "Ref", "SolidifyX_v1.0", "SolidifyX_v1.0.csv")
-    )
-    if os.path.exists(v1_csv):
-        global_cfg, parts = parse_csv_config(v1_csv)
-        assert global_cfg.base_plate_x_mm == 50.0
-        assert len(parts) == 6
-        assert all(p.geometry_source == "rect" for p in parts)
+def test_v1_csv_backward_compatibility(tmp_path) -> None:
+    """验证能够直接无报错解析往届 SolidifyX_v1.0 格式配置表（缺省 Geometry_source 回落为 rect）。"""
+    v1_csv = tmp_path / "SolidifyX_v1.0_legacy.csv"
+    rows = [
+        ["Base_plate_size_x", "# v1 plate x", "50"],
+        ["Base_plate_size_y", "# v1 plate y", "50"],
+        ["Layer_thickness", "# um", "30"],
+        ["Wait_time_before_layer", "# s", "0"],
+        ["Wait_time_after_layer", "# s", "2"],
+        ["Parts_No", "# part ids", "1", "2"],
+        ["Laser_No", "# laser", "1", "1"],
+        ["Part_coordinate_x", "# cx", "-10", "10"],
+        ["Part_coordinate_y", "# cy", "0", "0"],
+        ["Sample_size_x", "# sx", "4", "4"],
+        ["Sample_size_y", "# sy", "4", "4"],
+        ["Part_layer_start", "# start", "1", "1"],
+        ["Part_layer_end", "# end", "2", "2"],
+        ["Melt_strategy", "# 1/2/3", "1", "2"],
+        ["Power_hatch", "# W", "100", "90"],
+        ["Scan_speed_hatch", "# mm/s", "500", "500"],
+        ["Spot_dwell_time", "# s", "0.002", "0.002"],
+    ]
+    with open(v1_csv, "w", encoding="utf-8-sig", newline="") as f:
+        csv.writer(f).writerows(rows)
+
+    global_cfg, parts = parse_csv_config(str(v1_csv))
+    assert global_cfg.base_plate_x_mm == 50.0
+    assert len(parts) == 2
+    assert all(p.geometry_source == "rect" for p in parts)
 
 
 def test_end_to_end_cli_and_rect_build_plus_two_stage_vector_edit(tmp_path) -> None:

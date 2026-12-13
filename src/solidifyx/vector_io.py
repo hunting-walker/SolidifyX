@@ -18,11 +18,14 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import re
-from typing import Dict, List, Optional, Sequence, Tuple
+import tempfile
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .compiler import audit_project_directory, audit_single_layer_file, write_layer_txt
+from .io_utils import atomic_write_csv_rows, atomic_write_json
 from .models import (
     AuditReport,
     COORD_DECIMALS,
@@ -32,6 +35,7 @@ from .models import (
     SPEED_DECIMALS,
     ScanVector,
     ZoneType,
+    quantize_coord_mm,
 )
 
 _TXT_LAYER_RE = re.compile(r"^laser_1_part_(\d+)_layer_(\d+)\.txt$")
@@ -71,60 +75,129 @@ def _parse_bool_flag(raw: str, default: bool = True) -> bool:
     raise ValueError(f"非法布尔开关值 '{raw}'，请使用 1 或 0。")
 
 
+def _clean_coord(val: float, field_name: str = "coord") -> float:
+    """校验有限性、按 0.001 mm 量化并消除 `-0.0` 符号噪声。"""
+    fval = float(val)
+    if not math.isfinite(fval):
+        raise ValueError(f"非法非有限浮点值 {field_name}={val!r}")
+    q = quantize_coord_mm(fval)
+    return 0.0 if abs(q) < 5e-4 else q
+
+
+def _check_finite(val: float, field_name: str) -> float:
+    fval = float(val)
+    if not math.isfinite(fval):
+        raise ValueError(f"非法非有限浮点值 {field_name}={val!r}")
+    return fval
+
+
+def summarize_layer_vectors(
+    part_id: int,
+    layer_num: int,
+    layer_vectors: Sequence[ScanVector],
+    active_txt_vectors: Sequence[ScanVector],
+) -> Dict[str, Any]:
+    """统计单层向量条数、分区分布与局部坐标包围盒，供写入或增量刷新 `manifest.json`。"""
+    zone_counts: Dict[str, int] = {}
+    spot_count = 0
+    for v in active_txt_vectors:
+        zone_counts[v.zone] = zone_counts.get(v.zone, 0) + 1
+        if v.is_spot:
+            spot_count += 1
+    if active_txt_vectors:
+        xs = [c for v in active_txt_vectors for c in (v.x1, v.x2)]
+        ys = [c for v in active_txt_vectors for c in (v.y1, v.y2)]
+        bbox = [round(min(xs), 3), round(min(ys), 3), round(max(xs), 3), round(max(ys), 3)]
+    else:
+        bbox = [0.0, 0.0, 0.0, 0.0]
+    return {
+        "part_id": part_id,
+        "layer_num": layer_num,
+        "total_vectors": len(layer_vectors),
+        "active_vectors": len(active_txt_vectors),
+        "line_vectors": len(active_txt_vectors) - spot_count,
+        "spot_vectors": spot_count,
+        "zone_counts": zone_counts,
+        "local_bounds_mm": bbox,
+    }
+
+
+def load_project_meta_dict(project_dir: str) -> Dict[str, Any]:
+    """读取工程 `manifest.json`（缺失时回退 sidecar JSON）。"""
+    abs_proj = os.path.abspath(project_dir)
+    manifest_path = os.path.join(abs_proj, "manifest.json")
+    sidecar = os.path.join(abs_proj, "laser1", "VisualOutput", "laser_1_visualization_params.json")
+    meta_file = manifest_path if os.path.exists(manifest_path) else sidecar
+    if not os.path.exists(meta_file):
+        return {}
+    with open(meta_file, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return data if isinstance(data, dict) else {}
+
+
+def refresh_manifest_layer_summaries(
+    project_dir: str,
+    updates: Sequence[Dict[str, Any]],
+) -> None:
+    """原子更新 `manifest.json` 中受 Stage 2 修改影响的单层汇总条目。"""
+    if not updates:
+        return
+    manifest_path = os.path.join(os.path.abspath(project_dir), "manifest.json")
+    if not os.path.exists(manifest_path):
+        return
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        manifest = json.load(f)
+    if not isinstance(manifest, dict):
+        return
+    by_key: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    for item in manifest.get("layers", []):
+        if isinstance(item, dict) and "part_id" in item and "layer_num" in item:
+            by_key[(int(item["part_id"]), int(item["layer_num"]))] = item
+    for upd in updates:
+        by_key[(int(upd["part_id"]), int(upd["layer_num"]))] = upd
+    manifest["layers"] = [by_key[k] for k in sorted(by_key.keys())]
+    atomic_write_json(manifest_path, manifest)
+
+
 def export_layer_vectors_csv(
     csv_path: str,
     vectors: Sequence[ScanVector],
     time_decimals: int = DEFAULT_TIME_DECIMALS,
 ) -> str:
-    """将单层 `ScanVector` 序列导出为可编辑轨迹 CSV（Stage 1）。
-
-    参数：
-        csv_path: 目标输出 CSV 文件路径（自动创建父目录）。
-        vectors: 单层语义扫描向量序列。
-        time_decimals: 时间参数列格式化精度（默认 6 位）。
-
-    返回：
-        规范化后的导出文件绝对路径。
-    """
+    """将单层 `ScanVector` 序列原子导出为可编辑轨迹 CSV（Stage 1）。"""
     abs_path = os.path.abspath(csv_path)
-    parent = os.path.dirname(abs_path)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-
-    with open(abs_path, "w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(VECTOR_CSV_COLUMNS)
-        for idx, vec in enumerate(vectors, start=1):
-            vid = vec.vec_id if vec.vec_id > 0 else idx
-            order = vec.exec_order if vec.exec_order > 0 else idx
-            col6 = (
-                f"{vec.speed_or_dwell:.{time_decimals}f}"
-                if vec.is_spot
-                else f"{vec.speed_or_dwell:.{SPEED_DECIMALS}f}"
-            )
-            writer.writerow(
-                [
-                    vid,
-                    order,
-                    1 if vec.enabled else 0,
-                    1 if vec.reverse_dir else 0,
-                    vec.zone,
-                    1 if vec.is_spot else 0,
-                    f"{vec.x1:.{COORD_DECIMALS}f}",
-                    f"{vec.y1:.{COORD_DECIMALS}f}",
-                    f"{vec.x2:.{COORD_DECIMALS}f}",
-                    f"{vec.y2:.{COORD_DECIMALS}f}",
-                    f"{vec.length_mm:.4f}",
-                    f"{vec.angle_deg:.2f}",
-                    f"{vec.power_w:.{POWER_DECIMALS}f}",
-                    col6,
-                    f"{vec.before_wait_s:.{time_decimals}f}",
-                    f"{vec.after_wait_s:.{time_decimals}f}",
-                    vec.island_id,
-                    vec.round_id,
-                ]
-            )
-    return abs_path
+    rows: List[List[Any]] = [VECTOR_CSV_COLUMNS]
+    for idx, vec in enumerate(vectors, start=1):
+        vid = vec.vec_id if vec.vec_id > 0 else idx
+        order = vec.exec_order if vec.exec_order > 0 else idx
+        col6 = (
+            f"{_check_finite(vec.speed_or_dwell, 'speed_or_dwell'):.{time_decimals}f}"
+            if vec.is_spot
+            else f"{_check_finite(vec.speed_or_dwell, 'speed_or_dwell'):.{SPEED_DECIMALS}f}"
+        )
+        rows.append(
+            [
+                vid,
+                order,
+                1 if vec.enabled else 0,
+                1 if vec.reverse_dir else 0,
+                vec.zone,
+                1 if vec.is_spot else 0,
+                f"{_clean_coord(vec.x1, 'x1'):.{COORD_DECIMALS}f}",
+                f"{_clean_coord(vec.y1, 'y1'):.{COORD_DECIMALS}f}",
+                f"{_clean_coord(vec.x2, 'x2'):.{COORD_DECIMALS}f}",
+                f"{_clean_coord(vec.y2, 'y2'):.{COORD_DECIMALS}f}",
+                f"{_check_finite(vec.length_mm, 'length_mm'):.4f}",
+                f"{_check_finite(vec.angle_deg, 'angle_deg'):.2f}",
+                f"{_check_finite(vec.power_w, 'power_w'):.{POWER_DECIMALS}f}",
+                col6,
+                f"{_check_finite(vec.before_wait_s, 'before_wait_s'):.{time_decimals}f}",
+                f"{_check_finite(vec.after_wait_s, 'after_wait_s'):.{time_decimals}f}",
+                vec.island_id,
+                vec.round_id,
+            ]
+        )
+    return atomic_write_csv_rows(abs_path, rows)
 
 
 def load_edited_vectors_csv(
@@ -178,14 +251,14 @@ def load_edited_vectors_csv(
             zone: ZoneType = raw_zone if raw_zone in _VALID_ZONES else "core"  # type: ignore[assignment]
 
             vec = ScanVector(
-                x1=float(row["x1_mm"]),
-                y1=float(row["y1_mm"]),
-                x2=float(row["x2_mm"]),
-                y2=float(row["y2_mm"]),
-                power_w=float(row["power_w"]),
-                speed_or_dwell=float(row["speed_or_dwell"]),
-                before_wait_s=float(row["before_wait_s"]),
-                after_wait_s=float(row["after_wait_s"]),
+                x1=_clean_coord(float(row["x1_mm"]), "x1_mm"),
+                y1=_clean_coord(float(row["y1_mm"]), "y1_mm"),
+                x2=_clean_coord(float(row["x2_mm"]), "x2_mm"),
+                y2=_clean_coord(float(row["y2_mm"]), "y2_mm"),
+                power_w=_check_finite(float(row["power_w"]), "power_w"),
+                speed_or_dwell=_check_finite(float(row["speed_or_dwell"]), "speed_or_dwell"),
+                before_wait_s=_check_finite(float(row["before_wait_s"]), "before_wait_s"),
+                after_wait_s=_check_finite(float(row["after_wait_s"]), "after_wait_s"),
                 is_spot=is_spot,
                 zone=zone,
                 vec_id=int(float(row.get("vec_id") or row_idx)),
@@ -223,7 +296,10 @@ def import_machine_txt_to_vectors(txt_path: str) -> List[ScanVector]:
                 raise ValueError(
                     f"机器文件 '{txt_path}' 第 {line_no} 行仅有 {len(parts)} 列，协议要求严格 8 列。"
                 )
-            x1, y1, x2, y2 = float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3])
+            x1 = _clean_coord(float(parts[0]), "x1")
+            y1 = _clean_coord(float(parts[1]), "y1")
+            x2 = _clean_coord(float(parts[2]), "x2")
+            y2 = _clean_coord(float(parts[3]), "y2")
             is_spot = (round(x1, 3) == round(x2, 3)) and (round(y1, 3) == round(y2, 3))
             vectors.append(
                 ScanVector(
@@ -231,10 +307,10 @@ def import_machine_txt_to_vectors(txt_path: str) -> List[ScanVector]:
                     y1=y1,
                     x2=x2,
                     y2=y2,
-                    power_w=float(parts[4]),
-                    speed_or_dwell=float(parts[5]),
-                    before_wait_s=float(parts[6]),
-                    after_wait_s=float(parts[7]),
+                    power_w=_check_finite(float(parts[4]), "power_w"),
+                    speed_or_dwell=_check_finite(float(parts[5]), "speed_or_dwell"),
+                    before_wait_s=_check_finite(float(parts[6]), "before_wait_s"),
+                    after_wait_s=_check_finite(float(parts[7]), "after_wait_s"),
                     is_spot=is_spot,
                     zone="core",
                     vec_id=line_no,
@@ -253,18 +329,14 @@ def scan_project_metadata(project_dir: str) -> Tuple[GlobalConfig, Dict[int, flo
 
     gcfg = GlobalConfig()
     min_dwell_by_part: Dict[int, float] = {}
-    manifest_path = os.path.join(abs_proj, "manifest.json")
-    sidecar = os.path.join(laser1_dir, "VisualOutput", "laser_1_visualization_params.json")
-    meta_file = manifest_path if os.path.exists(manifest_path) else sidecar
-    if os.path.exists(meta_file):
-        with open(meta_file, "r", encoding="utf-8") as f:
-            sc = json.load(f)
+    sc = load_project_meta_dict(abs_proj)
+    if sc:
         gcfg = GlobalConfig(
-            base_plate_x_mm=float(sc.get("base_plate_x_mm", 100.0)),
-            base_plate_y_mm=float(sc.get("base_plate_y_mm", 100.0)),
-            time_decimal_places=int(sc.get("time_decimal_places", DEFAULT_TIME_DECIMALS)),
-            empty_layer_policy=sc.get("empty_layer_policy", "placeholder"),
-            visualize_max_dpi=int(sc.get("visualize_max_dpi", 300)),
+            base_plate_x_mm=float(sc.get("base_plate_x_mm") or 100.0),
+            base_plate_y_mm=float(sc.get("base_plate_y_mm") or 100.0),
+            time_decimal_places=int(sc.get("time_decimal_places") or DEFAULT_TIME_DECIMALS),
+            empty_layer_policy=sc.get("empty_layer_policy") or "placeholder",
+            visualize_max_dpi=int(sc.get("visualize_max_dpi") or 300),
         )
         min_dwell_by_part = {
             int(k): float(v.get("min_spot_dwell_s", 0.000050))
@@ -309,10 +381,16 @@ def save_and_audit_editor_layer(
     part_id: int,
     layer_num: int,
 ) -> AuditReport:
-    """智能双模式回写机器 `.txt`、同步 `_vectors.csv` 并执行协议审计。"""
+    """智能双模式回写机器 `.txt`、同步 `_vectors.csv` 并执行暂存预审计保护（未过审绝不覆盖原文件）。"""
     ordered = sorted([v for v in vectors if v.enabled], key=lambda item: item.exec_order)
     active = [v.with_applied_direction() for v in ordered]
     if standalone_mode:
+        with tempfile.TemporaryDirectory(prefix="sfx_stage_") as tmp_dir:
+            tmp_txt = os.path.join(tmp_dir, os.path.basename(standalone_txt_path) or "layer.txt")
+            write_layer_txt(tmp_txt, active, global_cfg=global_cfg, min_spot_dwell_s=0.000050)
+            pre_rep = audit_single_layer_file(tmp_txt, min_spot_dwell_s=0.000050)
+            if not pre_rep.passed:
+                return pre_rep
         write_layer_txt(standalone_txt_path, active, global_cfg=global_cfg, min_spot_dwell_s=0.000050)
         export_layer_vectors_csv(standalone_csv_path, vectors, time_decimals=global_cfg.time_decimal_places)
         return audit_single_layer_file(standalone_txt_path, min_spot_dwell_s=0.000050)
@@ -322,11 +400,53 @@ def save_and_audit_editor_layer(
     txt_path = os.path.join(project_dir, "laser1", f"laser_1_part_{part_id}_layer_{layer_num}.txt")
     csv_path = os.path.join(project_dir, "laser1", "EditableVectors", f"part_{part_id}_layer_{layer_num}_vectors.csv")
     min_dwell = min_dwell_by_part.get(part_id, 0.000050)
-    write_layer_txt(txt_path, active, global_cfg=global_cfg, min_spot_dwell_s=min_dwell)
+
+    meta = load_project_meta_dict(project_dir)
+    p_meta = meta.get("parts", {}).get(str(part_id), {}) if isinstance(meta.get("parts"), dict) else {}
+    cx_mm = float(p_meta.get("cx_mm", 0.0))
+    cy_mm = float(p_meta.get("cy_mm", 0.0))
+    pure_mode = str(p_meta.get("pure_scan_mode", "adaptive"))
+    bp_hx = (float(global_cfg.base_plate_x_mm) / 2.0) if global_cfg.base_plate_x_mm > 0 else None
+    bp_hy = (float(global_cfg.base_plate_y_mm) / 2.0) if global_cfg.base_plate_y_mm > 0 else None
+
+    with tempfile.TemporaryDirectory(prefix="sfx_stage_") as tmp_dir:
+        tmp_txt = os.path.join(tmp_dir, os.path.basename(txt_path))
+        write_layer_txt(
+            tmp_txt,
+            active,
+            global_cfg=global_cfg,
+            min_spot_dwell_s=min_dwell,
+            pure_scan_mode=pure_mode,
+        )
+        pre_rep = audit_single_layer_file(
+            tmp_txt,
+            min_spot_dwell_s=min_dwell,
+            cx_mm=cx_mm,
+            cy_mm=cy_mm,
+            bp_hx_mm=bp_hx,
+            bp_hy_mm=bp_hy,
+            pure_scan_mode=pure_mode,
+        )
+        if not pre_rep.passed:
+            return pre_rep
+
+    write_layer_txt(
+        txt_path,
+        active,
+        global_cfg=global_cfg,
+        min_spot_dwell_s=min_dwell,
+        pure_scan_mode=pure_mode,
+    )
     if os.path.exists(csv_path):
         export_layer_vectors_csv(csv_path, vectors, time_decimals=global_cfg.time_decimal_places)
+    refresh_manifest_layer_summaries(
+        project_dir,
+        [summarize_layer_vectors(part_id, layer_num, vectors, active)],
+    )
     return audit_project_directory(
-        project_dir, global_cfg.base_plate_x_mm, global_cfg.base_plate_y_mm,
+        project_dir,
+        global_cfg.base_plate_x_mm,
+        global_cfg.base_plate_y_mm,
         min_spot_dwell_s=min_dwell,
         min_spot_dwell_by_part=min_dwell_by_part,
     )

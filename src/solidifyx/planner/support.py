@@ -25,6 +25,40 @@ from ..geometry_ops import SlidingSliceWindow
 from ..models import PartConfig, ScanVector, quantize_coord_mm
 
 
+def _merge_polyline_points(
+    pl: Sequence[Tuple[float, float]],
+    min_len: float,
+) -> List[Tuple[float, float]]:
+    """合并连续开放支撑折线中短于 `min_len` 的离散微弦，保留弧段端点与宏观几何。"""
+    if len(pl) < 2:
+        return []
+    merged: List[Tuple[float, float]] = [pl[0]]
+    for pt in pl[1:]:
+        lx, ly = merged[-1]
+        if math.hypot(pt[0] - lx, pt[1] - ly) >= min_len:
+            rx1, ry1 = quantize_coord_mm(lx), quantize_coord_mm(ly)
+            rx2, ry2 = quantize_coord_mm(pt[0]), quantize_coord_mm(pt[1])
+            if rx1 != rx2 or ry1 != ry2:
+                merged.append(pt)
+    if len(merged) == 1:
+        sx, sy = merged[0]
+        ex, ey = pl[-1]
+        if math.hypot(ex - sx, ey - sy) >= min_len and (
+            quantize_coord_mm(sx) != quantize_coord_mm(ex)
+            or quantize_coord_mm(sy) != quantize_coord_mm(ey)
+        ):
+            merged.append((ex, ey))
+    elif len(merged) >= 2 and merged[-1] != pl[-1]:
+        lx, ly = merged[-1]
+        ex, ey = pl[-1]
+        if math.hypot(ex - lx, ey - ly) >= min_len and (
+            quantize_coord_mm(lx) != quantize_coord_mm(ex)
+            or quantize_coord_mm(ly) != quantize_coord_mm(ey)
+        ):
+            merged.append((ex, ey))
+    return merged
+
+
 def open_polylines_to_support_vectors(
     polylines: Sequence[Sequence[Tuple[float, float]]],
     hatches: Sequence[Tuple[float, float, float, float]],
@@ -44,13 +78,10 @@ def open_polylines_to_support_vectors(
     min_len = max(part_cfg.short_vec_min_len_mm, 0.0015)
 
     for pl in polylines:
-        for i in range(len(pl) - 1):
-            x1, y1 = pl[i]
-            x2, y2 = pl[i + 1]
-            if math.hypot(x2 - x1, y2 - y1) < min_len:
-                continue
-            if quantize_coord_mm(x1) == quantize_coord_mm(x2) and quantize_coord_mm(y1) == quantize_coord_mm(y2):
-                continue
+        merged_pl = _merge_polyline_points(pl, min_len)
+        for i in range(len(merged_pl) - 1):
+            x1, y1 = merged_pl[i]
+            x2, y2 = merged_pl[i + 1]
             out.append(
                 ScanVector(
                     x1=x1,
@@ -96,6 +127,7 @@ def plan_cli_support_layer(
     local_shift_xy_mm: Tuple[float, float],
     support_index: Optional[CliFileIndex] = None,
     support_spans: Optional[Dict[int, CliLayerSpan]] = None,
+    support_window: Optional[SlidingSliceWindow] = None,
 ) -> List[ScanVector]:
     """规划 `cli` 模式单层的全部支撑通道轨迹（双文件独立支撑 + 单文件混含支撑）。
 
@@ -106,38 +138,47 @@ def plan_cli_support_layer(
     """
     support_vecs: List[ScanVector] = []
 
-    if support_index is not None and support_spans is not None and layer_num in support_spans:
-        sup_slice = read_cli_slice(
-            support_index,
-            support_spans[layer_num],
-            global_layer=layer_num,
-            shift_xy_mm=local_shift_xy_mm,
+    if support_spans is not None and layer_num in support_spans:
+        sup_slice = (
+            support_window.get_raw_slice(layer_num)
+            if support_window is not None
+            else None
         )
-        support_vecs.extend(
-            open_polylines_to_support_vectors(
-                sup_slice.open_polylines, sup_slice.hatch_segments, part_cfg
+        if sup_slice is None and support_index is not None:
+            sup_slice = read_cli_slice(
+                support_index,
+                support_spans[layer_num],
+                global_layer=layer_num,
+                shift_xy_mm=local_shift_xy_mm,
             )
-        )
-        if not sup_slice.solid_poly.is_empty:
+        if sup_slice is not None:
             support_vecs.extend(
-                plan_partitioned_line_hatch(
-                    sup_slice.solid_poly,
-                    part_cfg,
-                    layer_num=layer_num,
-                    zone="support",
-                    power_w=part_cfg.power_support_w,
-                    speed_mm_s=part_cfg.scan_speed_support_mm_s,
+                open_polylines_to_support_vectors(
+                    sup_slice.open_polylines, sup_slice.hatch_segments, part_cfg
                 )
             )
+            if not sup_slice.solid_poly.is_empty:
+                support_vecs.extend(
+                    plan_partitioned_line_hatch(
+                        sup_slice.solid_poly,
+                        part_cfg,
+                        layer_num=layer_num,
+                        zone="support",
+                        power_w=part_cfg.power_support_w,
+                        speed_mm_s=part_cfg.scan_speed_support_mm_s,
+                    )
+                )
 
     if layer_num in entity_spans:
-        ent_raw = read_cli_slice(
-            entity_window.cli_index,
-            entity_spans[layer_num],
-            global_layer=layer_num,
-            shift_xy_mm=local_shift_xy_mm,
-            support_entity_ids=part_cfg.support_entity_ids or None,
-        )
+        ent_raw = entity_window.get_raw_slice(layer_num)
+        if ent_raw is None:
+            ent_raw = read_cli_slice(
+                entity_window.cli_index,
+                entity_spans[layer_num],
+                global_layer=layer_num,
+                shift_xy_mm=local_shift_xy_mm,
+                support_entity_ids=part_cfg.support_entity_ids or None,
+            )
         if ent_raw.open_polylines or ent_raw.hatch_segments:
             support_vecs.extend(
                 open_polylines_to_support_vectors(

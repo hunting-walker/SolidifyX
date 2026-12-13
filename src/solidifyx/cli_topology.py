@@ -17,7 +17,7 @@ import math
 import struct
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from shapely.geometry import MultiPolygon, Point, Polygon
+from shapely.geometry import LineString, MultiPolygon, Polygon
 from shapely.ops import unary_union
 from shapely.validation import make_valid
 
@@ -124,7 +124,11 @@ def parse_ascii_layer_payload(
             poly_id = int(float(nums[0]))
             direction = int(float(nums[1]))
             n_pts = int(float(nums[2]))
+            if n_pts < 0:
+                raise ValueError(f"ASCII CLI $$POLYLINE 顶点数非法: n_pts={n_pts}")
             coord_vals = [float(v) * units_mm for v in nums[3 : 3 + 2 * n_pts]]
+            if not all(math.isfinite(v) for v in coord_vals):
+                raise ValueError("ASCII CLI $$POLYLINE 包含 NaN 或 Inf 坐标。")
             pts = [
                 (coord_vals[k] - sx, coord_vals[k + 1] - sy)
                 for k in range(0, len(coord_vals) - 1, 2)
@@ -138,7 +142,11 @@ def parse_ascii_layer_payload(
             if len(nums) < 6:
                 continue
             n_hatches = int(float(nums[1]))
+            if n_hatches < 0:
+                raise ValueError(f"ASCII CLI $$HATCHES 线段数非法: n_hatches={n_hatches}")
             coord_vals = [float(v) * units_mm for v in nums[2 : 2 + 4 * n_hatches]]
+            if not all(math.isfinite(v) for v in coord_vals):
+                raise ValueError("ASCII CLI $$HATCHES 包含 NaN 或 Inf 坐标。")
             for k in range(0, len(coord_vals) - 3, 4):
                 hatch_segments.append(
                     (
@@ -171,18 +179,28 @@ def parse_binary_layer_payload(
         (ci,) = struct.unpack_from("<H", payload, pos)
         pos += 2
         if ci == BIN_CMD_LAYER_LONG:
+            if pos + 4 > total:
+                raise ValueError("Binary CLI LAYER_LONG 记录截断。")
             pos += 4
         elif ci == BIN_CMD_LAYER_SHORT:
+            if pos + 2 > total:
+                raise ValueError("Binary CLI LAYER_SHORT 记录截断。")
             pos += 2
         elif ci in (BIN_CMD_POLY_SHORT, BIN_CMD_POLY_LONG):
             fmt_hdr = "<HHH" if ci == BIN_CMD_POLY_SHORT else "<iii"
             hdr_size = 6 if ci == BIN_CMD_POLY_SHORT else 12
             val_fmt = "H" if ci == BIN_CMD_POLY_SHORT else "f"
             val_size = 2 if ci == BIN_CMD_POLY_SHORT else 4
+            if pos + hdr_size > total:
+                raise ValueError("Binary CLI POLYLINE 头截断。")
             poly_id, direction, n_pts = struct.unpack_from(fmt_hdr, payload, pos)
             pos += hdr_size
+            if n_pts < 0 or pos + 2 * n_pts * val_size > total:
+                raise ValueError(f"Binary CLI POLYLINE 顶点数/长度非法: n_pts={n_pts}。")
             coords = struct.unpack_from(f"<{2 * n_pts}{val_fmt}", payload, pos)
             pos += 2 * n_pts * val_size
+            if not all(math.isfinite(float(c)) for c in coords):
+                raise ValueError("Binary CLI POLYLINE 包含 NaN 或 Inf 坐标。")
             pts = [
                 (coords[k] * units_mm - sx, coords[k + 1] * units_mm - sy)
                 for k in range(0, 2 * n_pts, 2)
@@ -196,10 +214,16 @@ def parse_binary_layer_payload(
             hdr_size = 4 if ci == BIN_CMD_HATCH_SHORT else 8
             val_fmt = "H" if ci == BIN_CMD_HATCH_SHORT else "f"
             val_size = 2 if ci == BIN_CMD_HATCH_SHORT else 4
+            if pos + hdr_size > total:
+                raise ValueError("Binary CLI HATCHES 头截断。")
             _, n_hatches = struct.unpack_from(fmt_hdr, payload, pos)
             pos += hdr_size
+            if n_hatches < 0 or pos + 4 * n_hatches * val_size > total:
+                raise ValueError(f"Binary CLI HATCHES 线段数/长度非法: n_hatches={n_hatches}。")
             coords = struct.unpack_from(f"<{4 * n_hatches}{val_fmt}", payload, pos)
             pos += 4 * n_hatches * val_size
+            if not all(math.isfinite(float(c)) for c in coords):
+                raise ValueError("Binary CLI HATCHES 包含 NaN 或 Inf 坐标。")
             for k in range(0, 4 * n_hatches, 4):
                 hatch_segments.append(
                     (
@@ -236,22 +260,11 @@ def clean_polyline_points(
     if len(dedup) < 3:
         return dedup
 
-    cleaned: List[Tuple[float, float]] = []
-    n = len(dedup)
-    for i in range(n):
-        p_prev = dedup[(i - 1) % n]
-        p_curr = dedup[i]
-        p_next = dedup[(i + 1) % n]
-        v1x, v1y = p_curr[0] - p_prev[0], p_curr[1] - p_prev[1]
-        v2x, v2y = p_next[0] - p_curr[0], p_next[1] - p_curr[1]
-        len1 = math.hypot(v1x, v1y)
-        len2 = math.hypot(v2x, v2y)
-        if len1 <= eps_mm or len2 <= eps_mm:
-            continue
-        cross = abs(v1x * v2y - v1y * v2x)
-        if cross / max(len1, len2) > eps_mm or (v1x * v2x + v1y * v2y) < 0.0:
-            cleaned.append(p_curr)
-    return cleaned if len(cleaned) >= 3 else dedup
+    simp = LineString(dedup + [dedup[0]]).simplify(eps_mm, preserve_topology=True)
+    coords = list(simp.coords)
+    if len(coords) >= 4:
+        return [(float(x), float(y)) for x, y in coords[:-1]]
+    return dedup
 
 
 def _signed_area(pts: Sequence[Tuple[float, float]]) -> float:
@@ -265,8 +278,19 @@ def _signed_area(pts: Sequence[Tuple[float, float]]) -> float:
     return 0.5 * area
 
 
-def _ensure_multipolygon(geom) -> MultiPolygon:
-    """将任意 Shapely 几何体规整为仅包含有效面域的 MultiPolygon。"""
+def _collect_valid_polygons(geom, min_area: float, out: List[Polygon]) -> None:
+    if geom is None or geom.is_empty:
+        return
+    if isinstance(geom, Polygon):
+        if geom.area > min_area:
+            out.append(geom)
+    elif hasattr(geom, "geoms"):
+        for sub in geom.geoms:
+            _collect_valid_polygons(sub, min_area, out)
+
+
+def _ensure_multipolygon(geom, min_area: float = 1e-9) -> MultiPolygon:
+    """将任意 Shapely 几何体规整为仅包含有效、无重叠/共边冲突面域的 MultiPolygon。"""
     if geom is None or geom.is_empty:
         return MultiPolygon()
     if not geom.is_valid:
@@ -274,17 +298,22 @@ def _ensure_multipolygon(geom) -> MultiPolygon:
     if geom.is_empty:
         return MultiPolygon()
     if isinstance(geom, Polygon):
-        return MultiPolygon([geom]) if geom.area > 1e-9 else MultiPolygon()
+        return MultiPolygon([geom]) if geom.area > min_area else MultiPolygon()
     if isinstance(geom, MultiPolygon):
-        polys = [p for p in geom.geoms if p.area > 1e-9]
+        polys = [p for p in geom.geoms if p.area > min_area]
         return MultiPolygon(polys) if polys else MultiPolygon()
     polys: List[Polygon] = []
-    for sub in getattr(geom, "geoms", []):
-        if isinstance(sub, Polygon) and sub.area > 1e-9:
-            polys.append(sub)
-        elif isinstance(sub, MultiPolygon):
-            polys.extend(p for p in sub.geoms if p.area > 1e-9)
-    return MultiPolygon(polys) if polys else MultiPolygon()
+    _collect_valid_polygons(geom, min_area, polys)
+    if not polys:
+        return MultiPolygon()
+    if len(polys) == 1:
+        return MultiPolygon(polys)
+    merged = unary_union(polys)
+    if not merged.is_valid:
+        merged = make_valid(merged)
+    final_polys: List[Polygon] = []
+    _collect_valid_polygons(merged, min_area, final_polys)
+    return MultiPolygon(final_polys) if final_polys else MultiPolygon()
 
 
 def reconstruct_multipolygon(rings: Sequence[Sequence[Tuple[float, float]]]) -> MultiPolygon:
@@ -294,13 +323,10 @@ def reconstruct_multipolygon(rings: Sequence[Sequence[Tuple[float, float]]]) -> 
         cleaned = clean_polyline_points(raw_ring)
         if len(cleaned) < 3:
             continue
-        area_abs = abs(_signed_area(cleaned))
-        if area_abs <= 1e-8:
-            continue
         poly = Polygon(cleaned)
         if not poly.is_valid:
             repaired = make_valid(poly)
-            for sub in _ensure_multipolygon(repaired).geoms:
+            for sub in _ensure_multipolygon(repaired, min_area=1e-8).geoms:
                 ext_coords = list(sub.exterior.coords)[:-1]
                 if len(ext_coords) >= 3 and sub.area > 1e-8:
                     ext_poly = Polygon(ext_coords)
@@ -311,8 +337,8 @@ def reconstruct_multipolygon(rings: Sequence[Sequence[Tuple[float, float]]]) -> 
                         int_poly = Polygon(int_coords)
                         if int_poly.area > 1e-8:
                             valid_rings.append((int_poly.area, int_coords, int_poly))
-        else:
-            valid_rings.append((area_abs, cleaned, poly))
+        elif poly.area > 1e-8:
+            valid_rings.append((float(poly.area), cleaned, poly))
 
     if not valid_rings:
         return MultiPolygon()
@@ -324,8 +350,19 @@ def reconstruct_multipolygon(rings: Sequence[Sequence[Tuple[float, float]]]) -> 
 
     for i in range(n):
         poly_i = valid_rings[i][2]
-        probe_pt: Point = poly_i.representative_point()
-        ancestors = [j for j in range(i) if valid_rings[j][2].covers(probe_pt)]
+        bi = poly_i.bounds
+        ancestors: List[int] = []
+        for j in range(i):
+            pj = valid_rings[j][2]
+            bj = pj.bounds
+            if bi[0] < bj[0] - 1e-6 or bi[1] < bj[1] - 1e-6 or bi[2] > bj[2] + 1e-6 or bi[3] > bj[3] + 1e-6:
+                continue
+            if pj.covers(poly_i):
+                ancestors.append(j)
+            else:
+                inter = pj.intersection(poly_i)
+                if not inter.is_empty and inter.area >= 0.999 * poly_i.area:
+                    ancestors.append(j)
         depths[i] = len(ancestors)
         if ancestors:
             parents[i] = ancestors[-1]

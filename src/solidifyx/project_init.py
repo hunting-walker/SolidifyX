@@ -95,6 +95,9 @@ def inspect_cli_batch(
             orphan_supports.append(sp)
 
     draft_paths = solid_paths + ([p for p in orphan_supports] if not solid_paths else [])
+    claimed_supports: Set[str] = {
+        os.path.normcase(os.path.abspath(sp)) for sp in paired_supports.values()
+    }
     parts: List[Dict[str, Any]] = []
     bounds_all: List[Tuple[float, float, float, float]] = []
     thickness_vals: List[float] = []
@@ -105,8 +108,9 @@ def inspect_cli_batch(
         sup_path = paired_supports.get(p, "")
         if not sup_path and info["suggested_support_cli"]:
             sup_norm = os.path.normcase(os.path.abspath(info["suggested_support_cli"]))
-            if sup_norm in seen_norm or not directory:
+            if sup_norm not in claimed_supports and (sup_norm in seen_norm or not directory):
                 sup_path = info["suggested_support_cli"]
+                claimed_supports.add(sup_norm)
 
         sup_summary = _inspect_single_cli_dict(sup_path) if sup_path and os.path.isfile(sup_path) else None
         bounds_all.append(tuple(info["xy_bounds_mm"]))
@@ -311,11 +315,12 @@ def build_project_draft_from_cli_specs(
             _apply_quick_overrides(p, quick_overrides)
         built_parts.append(p)
 
-    eff_thick = (
-        float(layer_thickness_um)
-        if (layer_thickness_um is not None and float(layer_thickness_um) > 0)
-        else select_mode_thickness_um(inferred_thicks)
-    )
+    if layer_thickness_um is not None:
+        eff_thick = float(layer_thickness_um)
+        if not math.isfinite(eff_thick) or eff_thick <= 0.0:
+            raise ValueError(f"Layer_thickness={layer_thickness_um!r} 必须为正数 (> 0 um)。")
+    else:
+        eff_thick = select_mode_thickness_um(inferred_thicks)
     gcfg = GlobalConfig(
         base_plate_x_mm=float(plate_xy_mm[0]),
         base_plate_y_mm=float(plate_xy_mm[1]),
@@ -421,6 +426,8 @@ def create_project_from_cli_specs(
     copied_map: Dict[str, str] = {}
     created_files: List[str] = []
     disk_parts: List[PartConfig] = []
+    existed_csv = os.path.exists(target_csv)
+    layout_preview = preview_layout_from_configs(gcfg, final_parts)
     try:
         for p in final_parts:
             if copy_cli_into_project:
@@ -440,8 +447,12 @@ def create_project_from_cli_specs(
             disk_parts.append(dp_copy)
 
         saved_csv = serialize_project_csv(gcfg, disk_parts, target_csv)
-        layout_preview = preview_layout_from_configs(gcfg, final_parts, csv_path=saved_csv)
     except Exception:
+        if not existed_csv and os.path.isfile(target_csv):
+            try:
+                os.remove(target_csv)
+            except OSError:
+                pass
         for fp in created_files:
             try:
                 if os.path.isfile(fp):

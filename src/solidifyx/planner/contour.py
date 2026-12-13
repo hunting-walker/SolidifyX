@@ -18,35 +18,12 @@ import math
 from typing import List, Sequence, Tuple
 
 import numpy as np
-from shapely.geometry import LinearRing, MultiPolygon, Polygon
-from shapely.ops import unary_union
-from shapely.validation import make_valid
+from shapely.geometry import LinearRing, MultiPolygon
 
+from ..cli_topology import _ensure_multipolygon
 from ..models import EPSILON, LINE_MELT_STRATEGIES, PartConfig, ScanVector, quantize_coord_mm
 
 _GOLDEN_RATIO = 0.6180339887498949
-
-
-def _ensure_multipolygon(geom) -> MultiPolygon:
-    """将任意 Shapely 几何体规整化为有效 Polygon 构成的 MultiPolygon。"""
-    if geom is None or geom.is_empty:
-        return MultiPolygon()
-    if not geom.is_valid:
-        geom = make_valid(geom)
-    if geom.is_empty:
-        return MultiPolygon()
-    if isinstance(geom, Polygon):
-        return MultiPolygon([geom]) if geom.area > 1e-9 else MultiPolygon()
-    if isinstance(geom, MultiPolygon):
-        polys = [p for p in geom.geoms if p.area > 1e-9]
-        return MultiPolygon(polys) if polys else MultiPolygon()
-    polys: List[Polygon] = []
-    for sub in getattr(geom, "geoms", []):
-        if isinstance(sub, Polygon) and sub.area > 1e-9:
-            polys.append(sub)
-        elif isinstance(sub, MultiPolygon):
-            polys.extend(p for p in sub.geoms if p.area > 1e-9)
-    return MultiPolygon(polys) if polys else MultiPolygon()
 
 
 def _ring_to_dispersed_points(
@@ -80,7 +57,7 @@ def _ring_to_dispersed_points(
 
         # 查找目标弧长落入的边并插入新起点，保持几何形状完全不变
         cum_dist = 0.0
-        insert_idx = 0
+        insert_idx = len(verts) - 1
         for i in range(len(verts)):
             p1 = verts[i]
             p2 = verts[(i + 1) % len(verts)]
@@ -214,17 +191,16 @@ def extract_contours_and_infill_domain(
                     )
                     contour_vectors.extend(_ring_points_to_vectors(pts, part_cfg, loop_idx))
 
-        # 从最内圈轮廓向内推算净填充域，避免填充线覆盖轮廓或溢出表面
+        # 从最内圈轮廓向内推算净填充域（以轮廓带宽 + contour_spacing 为内界），绝不允许正偏置溢出 CAD 外框
         contour_band_mm = (
             part_cfg.beam_compensation_mm
-            + max(part_cfg.contour_loops - 1, 0) * part_cfg.contour_spacing_mm
+            + part_cfg.contour_loops * part_cfg.contour_spacing_mm
         )
-        net_offset_mm = -contour_band_mm + part_cfg.contour_hatch_overlap_mm
+        net_offset_mm = min(
+            -contour_band_mm + part_cfg.contour_hatch_overlap_mm,
+            -part_cfg.beam_compensation_mm,
+        )
         if net_offset_mm < -EPSILON:
-            infill_poly = _ensure_multipolygon(
-                slice_poly.buffer(net_offset_mm, join_style="mitre", mitre_limit=2.5)
-            )
-        elif net_offset_mm > EPSILON:
             infill_poly = _ensure_multipolygon(
                 slice_poly.buffer(net_offset_mm, join_style="mitre", mitre_limit=2.5)
             )
@@ -280,6 +256,8 @@ def plan_rect_contour_layer(part_cfg: PartConfig, layer_num: int) -> List[ScanVe
     for i in range(4):
         p1 = _rotate_xy_cw(ordered[i][0], ordered[i][1], rot_deg)
         p2 = _rotate_xy_cw(ordered[(i + 1) % 4][0], ordered[(i + 1) % 4][1], rot_deg)
+        if quantize_coord_mm(p1[0]) == quantize_coord_mm(p2[0]) and quantize_coord_mm(p1[1]) == quantize_coord_mm(p2[1]):
+            continue
         vectors.append(
             ScanVector(
                 x1=p1[0],
@@ -320,6 +298,8 @@ def plan_rect_bottom_support_layer(part_cfg: PartConfig, layer_num: int) -> List
         for i in range(4):
             p1 = _rotate_xy_cw(ordered[i][0], ordered[i][1], rot_deg)
             p2 = _rotate_xy_cw(ordered[(i + 1) % 4][0], ordered[(i + 1) % 4][1], rot_deg)
+            if quantize_coord_mm(p1[0]) == quantize_coord_mm(p2[0]) and quantize_coord_mm(p1[1]) == quantize_coord_mm(p2[1]):
+                continue
             vectors.append(
                 ScanVector(
                     x1=p1[0],
@@ -345,6 +325,8 @@ def plan_rect_bottom_support_layer(part_cfg: PartConfig, layer_num: int) -> List
             y_a, y_b = (-y_bound, y_bound) if i % 2 == 0 else (y_bound, -y_bound)
             p1 = _rotate_xy_cw(x, y_a, rot_deg)
             p2 = _rotate_xy_cw(x, y_b, rot_deg)
+            if quantize_coord_mm(p1[0]) == quantize_coord_mm(p2[0]) and quantize_coord_mm(p1[1]) == quantize_coord_mm(p2[1]):
+                continue
             vectors.append(
                 ScanVector(
                     x1=p1[0],
@@ -366,6 +348,8 @@ def plan_rect_bottom_support_layer(part_cfg: PartConfig, layer_num: int) -> List
             x_a, x_b = (-x_bound, x_bound) if j % 2 == 0 else (x_bound, -x_bound)
             p1 = _rotate_xy_cw(x_a, y, rot_deg)
             p2 = _rotate_xy_cw(x_b, y, rot_deg)
+            if quantize_coord_mm(p1[0]) == quantize_coord_mm(p2[0]) and quantize_coord_mm(p1[1]) == quantize_coord_mm(p2[1]):
+                continue
             vectors.append(
                 ScanVector(
                     x1=p1[0],

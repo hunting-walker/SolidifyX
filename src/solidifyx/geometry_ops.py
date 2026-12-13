@@ -23,33 +23,16 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from shapely.geometry import LineString, MultiPolygon, Polygon
 from shapely.ops import unary_union
-from shapely.validation import make_valid
 
-from .cli_loader import CliFileIndex, CliLayerSpan, read_cli_slice
+from .cli_loader import CliFileIndex, CliLayerSpan, SliceGeometry, read_cli_slice
+from .cli_topology import _ensure_multipolygon as _canon_ensure_multipolygon
 from .models import EPSILON, PartConfig, ScanVector
 from .planner.contour import extract_contours_and_infill_domain
 
 
 def _ensure_multipolygon(geom) -> MultiPolygon:
     """将任意 Shapely 几何体规范化为仅包含有效面域的 MultiPolygon。"""
-    if geom is None or geom.is_empty:
-        return MultiPolygon()
-    if not geom.is_valid:
-        geom = make_valid(geom)
-    if geom.is_empty:
-        return MultiPolygon()
-    if isinstance(geom, Polygon):
-        return MultiPolygon([geom]) if geom.area > 1e-8 else MultiPolygon()
-    if isinstance(geom, MultiPolygon):
-        polys = [p for p in geom.geoms if p.area > 1e-8]
-        return MultiPolygon(polys) if polys else MultiPolygon()
-    polys: List[Polygon] = []
-    for sub in getattr(geom, "geoms", []):
-        if isinstance(sub, Polygon) and sub.area > 1e-8:
-            polys.append(sub)
-        elif isinstance(sub, MultiPolygon):
-            polys.extend(p for p in sub.geoms if p.area > 1e-8)
-    return MultiPolygon(polys) if polys else MultiPolygon()
+    return _canon_ensure_multipolygon(geom, min_area=1e-8)
 
 
 @dataclass
@@ -81,48 +64,40 @@ class SlidingSliceWindow:
     _cache: Dict[int, MultiPolygon] = field(default_factory=dict)
     _support_cache: Dict[int, MultiPolygon] = field(default_factory=dict)
     _open_support_cache: Dict[int, MultiPolygon] = field(default_factory=dict)
+    _raw_slice_cache: Dict[int, SliceGeometry] = field(default_factory=dict)
 
     @property
     def cache_size(self) -> int:
         """返回当前常驻缓存的层切片数量（用于内存上限监控与单测验证）。"""
         return len(self._cache)
 
+    def get_raw_slice(self, global_layer: int) -> Optional[SliceGeometry]:
+        """按需读取并缓存单层完整 `SliceGeometry`（供特征分类与支撑规划复用）。"""
+        if global_layer in self._raw_slice_cache:
+            return self._raw_slice_cache[global_layer]
+        span = self.layer_spans.get(global_layer)
+        if span is None:
+            self._cache.setdefault(global_layer, MultiPolygon())
+            self._support_cache.setdefault(global_layer, MultiPolygon())
+            return None
+        sl = read_cli_slice(
+            self.cli_index,
+            span,
+            global_layer=global_layer,
+            shift_xy_mm=self.local_shift_xy_mm,
+            support_entity_ids=self.support_entity_ids or None,
+        )
+        self._raw_slice_cache[global_layer] = sl
+        self._cache[global_layer] = sl.solid_poly
+        self._support_cache[global_layer] = sl.support_poly
+        return sl
+
     def get_slice(self, global_layer: int) -> MultiPolygon:
         """按需读取（或从窗口缓存命中）指定全局层号的实体截面多边形。"""
         if global_layer in self._cache:
             return self._cache[global_layer]
-        span = self.layer_spans.get(global_layer)
-        if span is None:
-            poly = MultiPolygon()
-            sup_poly = MultiPolygon()
-            open_sup_poly = MultiPolygon()
-        else:
-            sl = read_cli_slice(
-                self.cli_index,
-                span,
-                global_layer=global_layer,
-                shift_xy_mm=self.local_shift_xy_mm,
-                support_entity_ids=self.support_entity_ids or None,
-            )
-            poly = sl.solid_poly
-            sup_poly = sl.support_poly
-            open_geoms = [
-                LineString(pl).buffer(0.04)
-                for pl in sl.open_polylines
-                if len(pl) >= 2
-            ] + [
-                LineString([(x1, y1), (x2, y2)]).buffer(0.04)
-                for x1, y1, x2, y2 in sl.hatch_segments
-            ]
-            open_sup_poly = (
-                _ensure_multipolygon(unary_union(open_geoms))
-                if open_geoms
-                else MultiPolygon()
-            )
-        self._cache[global_layer] = poly
-        self._support_cache[global_layer] = sup_poly
-        self._open_support_cache[global_layer] = open_sup_poly
-        return poly
+        sl = self.get_raw_slice(global_layer)
+        return sl.solid_poly if sl is not None else MultiPolygon()
 
     def get_support_slice(self, global_layer: int) -> MultiPolygon:
         """获取单文件 CLI 通过 `Support_entity_ids` 分流出的支撑闭合截面多边形。"""
@@ -131,10 +106,24 @@ class SlidingSliceWindow:
         return self._support_cache.get(global_layer, MultiPolygon())
 
     def get_open_support_buffer(self, global_layer: int) -> MultiPolygon:
-        """获取当前层开放折线/支撑 hatch 缓冲后的包络面域（用于精确碰撞检测）。"""
-        if global_layer not in self._open_support_cache:
-            self.get_slice(global_layer)
-        return self._open_support_cache.get(global_layer, MultiPolygon())
+        """懒加载计算当前层开放折线/支撑 hatch 缓冲后的包络面域（用于精确碰撞与悬垂判定）。"""
+        if global_layer in self._open_support_cache:
+            return self._open_support_cache[global_layer]
+        sl = self.get_raw_slice(global_layer)
+        if sl is None:
+            open_sup_poly = MultiPolygon()
+        else:
+            open_geoms = [
+                LineString(pl).buffer(0.04) for pl in sl.open_polylines if len(pl) >= 2
+            ] + [
+                LineString([(x1, y1), (x2, y2)]).buffer(0.04)
+                for x1, y1, x2, y2 in sl.hatch_segments
+            ]
+            open_sup_poly = (
+                _ensure_multipolygon(unary_union(open_geoms)) if open_geoms else MultiPolygon()
+            )
+        self._open_support_cache[global_layer] = open_sup_poly
+        return open_sup_poly
 
     def advance_to(self, current_layer: int, m_down: int, m_up: int) -> None:
         """推进滑动窗口至第 `current_layer` 层，预加载参考层并立即释放窗口外旧对象。"""
@@ -145,6 +134,7 @@ class SlidingSliceWindow:
             del self._cache[lyr]
             self._support_cache.pop(lyr, None)
             self._open_support_cache.pop(lyr, None)
+            self._raw_slice_cache.pop(lyr, None)
         for lyr in range(lo, hi + 1):
             if lyr in self.layer_spans and lyr not in self._cache:
                 self.get_slice(lyr)
@@ -182,14 +172,14 @@ def _extract_thin_wall_region(
         return slice_poly, MultiPolygon()
 
     raw_thin = _ensure_multipolygon(slice_poly.difference(reopened))
-    min_seg = max(part_cfg.short_vec_min_len_mm, 0.02)
-    min_area = max(1e-4, 0.2 * (min_seg ** 2))
+    sliver_tol = 0.005
+    min_area = 1e-4
     valid_thin: List[Polygon] = []
     for comp in raw_thin.geoms:
         if comp.area < min_area:
             continue
-        # 过滤沿厚壁边界因浮点微偏产生的一维细丝伪影
-        if comp.buffer(-0.25 * min_seg).is_empty:
+        # 过滤沿厚壁边界因浮点微偏产生的一维细丝伪影（独立于 short_vec_min_len_mm）
+        if comp.buffer(-sliver_tol).is_empty:
             continue
         valid_thin.append(comp)
 
@@ -297,23 +287,32 @@ def classify_layer_zones(
     alpha_deg = min(max(part_cfg.overhang_angle_threshold_deg, 5.0), 85.0)
     cot_alpha = 1.0 / math.tan(math.radians(alpha_deg))
 
+    present_layers = sorted(window.layer_spans.keys())
+    cur_pos = present_layers.index(layer_num) if layer_num in window.layer_spans else -1
+
     # 3) 悬垂下表面（Down-skin）：首层直接着陆于金属基板（k=1），不判为粉床悬垂
     downskin = MultiPolygon()
-    if not infill_domain.is_empty and m_down >= 1 and layer_num > 1:
-        n_check = min(m_down, layer_num - 1)
+    if not infill_domain.is_empty and m_down >= 1 and layer_num > 1 and cur_pos != 0:
+        n_check = min(m_down, cur_pos if cur_pos > 0 else layer_num - 1)
         supported_intersection: Optional[MultiPolygon] = None
         cum_thick_mm = 0.0
+        upper_lyr = layer_num
         for step in range(1, n_check + 1):
-            cum_thick_mm += _layer_thickness_mm(effective_thickness_um, layer_num - step + 1)
+            ref_lyr = present_layers[cur_pos - step] if cur_pos > 0 else (layer_num - step)
+            for k in range(ref_lyr + 1, upper_lyr + 1):
+                cum_thick_mm += _layer_thickness_mm(effective_thickness_um, k)
+            upper_lyr = ref_lyr
             delta_i = cum_thick_mm * cot_alpha
-            prev_poly = window.get_slice(layer_num - step)
-            single_sup_prev = window.get_support_slice(layer_num - step)
-            if not single_sup_prev.is_empty:
-                prev_poly = _ensure_multipolygon(prev_poly.union(single_sup_prev))
+            pieces = [
+                window.get_slice(ref_lyr),
+                window.get_support_slice(ref_lyr),
+                window.get_open_support_buffer(ref_lyr),
+            ]
             if support_window is not None:
-                sup_prev = support_window.get_slice(layer_num - step)
-                if not sup_prev.is_empty:
-                    prev_poly = _ensure_multipolygon(prev_poly.union(sup_prev))
+                pieces.append(support_window.get_slice(ref_lyr))
+                pieces.append(support_window.get_open_support_buffer(ref_lyr))
+            non_empty = [g for g in pieces if not g.is_empty]
+            prev_poly = _ensure_multipolygon(unary_union(non_empty)) if non_empty else MultiPolygon()
             env_i = (
                 _ensure_multipolygon(prev_poly.buffer(delta_i, join_style="round"))
                 if not prev_poly.is_empty
@@ -336,22 +335,32 @@ def classify_layer_zones(
 
     # 4) 上表面（Up-skin）：当总层数 > m_down + m_up 时，超出 layer_end 视为空腔从而识别顶面层
     upskin = MultiPolygon()
-    total_part_layers = max(part_cfg.layer_end - part_cfg.layer_start + 1, 1)
+    total_part_layers = max(len(present_layers) if cur_pos >= 0 else (part_cfg.layer_end - part_cfg.layer_start + 1), 1)
     treat_beyond_end_as_air = total_part_layers > (m_down + m_up)
     if not infill_domain.is_empty and m_up >= 1:
         covered_intersection: Optional[MultiPolygon] = None
         cum_thick_mm = 0.0
         checked_any = False
+        lower_lyr = layer_num
         for step in range(1, m_up + 1):
-            target_lyr = layer_num + step
-            if target_lyr > part_cfg.layer_end and not treat_beyond_end_as_air:
+            if cur_pos >= 0:
+                if cur_pos + step < len(present_layers):
+                    target_lyr = present_layers[cur_pos + step]
+                    is_beyond = False
+                else:
+                    target_lyr = layer_num + step
+                    is_beyond = True
+            else:
+                target_lyr = layer_num + step
+                is_beyond = target_lyr > part_cfg.layer_end
+            if is_beyond and not treat_beyond_end_as_air:
                 continue
             checked_any = True
-            cum_thick_mm += _layer_thickness_mm(effective_thickness_um, target_lyr)
+            for k in range(lower_lyr + 1, target_lyr + 1):
+                cum_thick_mm += _layer_thickness_mm(effective_thickness_um, k)
+            lower_lyr = target_lyr
             delta_j = cum_thick_mm * cot_alpha
-            next_poly = (
-                MultiPolygon() if target_lyr > part_cfg.layer_end else window.get_slice(target_lyr)
-            )
+            next_poly = MultiPolygon() if is_beyond else window.get_slice(target_lyr)
             env_j = (
                 _ensure_multipolygon(next_poly.buffer(delta_j, join_style="round"))
                 if not next_poly.is_empty

@@ -17,11 +17,13 @@ def resolve_path_against_csv(raw_path: str, csv_path: str = "") -> str:
     cleaned = raw_path.replace('"', "").strip()
     if not cleaned:
         return ""
-    if os.path.isabs(cleaned):
-        return os.path.normpath(cleaned)
+    if os.path.isabs(cleaned) or cleaned.startswith(("\\\\", "//")):
+        return os.path.abspath(cleaned)
+    if len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha():
+        return os.path.abspath(cleaned)
     if csv_path.strip():
         csv_dir = os.path.dirname(os.path.abspath(csv_path))
-        cand = os.path.normpath(os.path.join(csv_dir, cleaned))
+        cand = os.path.abspath(os.path.join(csv_dir, cleaned))
         if os.path.exists(cand) or not os.path.exists(cleaned):
             return cand
     return os.path.abspath(cleaned)
@@ -48,7 +50,8 @@ def normalize_path_for_csv(
 
 def find_suggested_support(abs_cli: str) -> str:
     """按常见 Magics 命名约定自动探测同目录下配套支撑 `*_support.cli`。"""
-    folder = os.path.dirname(abs_cli)
+    abs_norm = os.path.normcase(os.path.abspath(abs_cli))
+    folder = os.path.dirname(os.path.abspath(abs_cli))
     stem = os.path.splitext(os.path.basename(abs_cli))[0]
     if stem.lower().endswith("_support"):
         return ""
@@ -58,8 +61,9 @@ def find_suggested_support(abs_cli: str) -> str:
     if "_" in stem:
         candidates.append(os.path.join(folder, f"{stem.split('_')[0]}_support.cli"))
     for cand in candidates:
-        if os.path.isfile(cand) and os.path.abspath(cand) != abs_cli:
-            return os.path.abspath(cand)
+        cand_abs = os.path.abspath(cand)
+        if os.path.isfile(cand_abs) and os.path.normcase(cand_abs) != abs_norm:
+            return cand_abs
     return ""
 
 
@@ -70,15 +74,24 @@ def compute_combined_cli_footprint(
     """合并实体与可选配套支撑 `.cli` 的 XY 投影包围盒宽高（单位：mm，下限 0.5 mm）。"""
     ent_info = inspect_cli_summary(cli_path)
     xmin, ymin, xmax, ymax = ent_info.xy_bounds_mm
+    ent_valid = all(math.isfinite(c) for c in (xmin, ymin, xmax, ymax)) and (
+        (xmax - xmin) > 1e-6 or (ymax - ymin) > 1e-6
+    )
     sup_clean = (support_cli_path or "").strip()
     if sup_clean and os.path.isfile(sup_clean):
         sup_info = inspect_cli_summary(sup_clean)
         sxmin, symin, sxmax, symax = sup_info.xy_bounds_mm
-        if (xmax - xmin) <= 1e-6 and (ymax - ymin) <= 1e-6:
-            xmin, ymin, xmax, ymax = sxmin, symin, sxmax, symax
-        else:
-            xmin, ymin = min(xmin, sxmin), min(ymin, symin)
-            xmax, ymax = max(xmax, sxmax), max(ymax, symax)
+        sup_valid = (
+            sup_info.layer_count > 0
+            and all(math.isfinite(c) for c in (sxmin, symin, sxmax, symax))
+            and ((sxmax - sxmin) > 1e-6 or (symax - symin) > 1e-6)
+        )
+        if sup_valid:
+            if not ent_valid:
+                xmin, ymin, xmax, ymax = sxmin, symin, sxmax, symax
+            else:
+                xmin, ymin = min(xmin, sxmin), min(ymin, symin)
+                xmax, ymax = max(xmax, sxmax), max(ymax, symax)
     return (max(xmax - xmin, 0.5), max(ymax - ymin, 0.5))
 
 
@@ -100,12 +113,15 @@ def select_mode_thickness_um(
 
 def match_support_target(support_abs: str, solid_paths: Sequence[str]) -> Optional[str]:
     """根据文件名约定将 `*_support.cli` 匹配至同目录对应的实体 `.cli`。"""
-    sup_dir = os.path.dirname(support_abs)
+    sup_dir = os.path.normcase(os.path.abspath(os.path.dirname(support_abs)))
     sup_stem = os.path.splitext(os.path.basename(support_abs))[0]
     base = sup_stem[:-8] if sup_stem.lower().endswith("_support") else sup_stem
     base_low = base.lower()
 
-    same_dir = [p for p in solid_paths if os.path.dirname(p).lower() == sup_dir.lower()]
+    same_dir = [
+        p for p in solid_paths
+        if os.path.normcase(os.path.abspath(os.path.dirname(p))) == sup_dir
+    ]
     for p in same_dir:
         if os.path.splitext(os.path.basename(p))[0].lower() == base_low:
             return p
@@ -121,10 +137,14 @@ def match_support_target(support_abs: str, solid_paths: Sequence[str]) -> Option
 
 def recommend_plate_xy_mm(bounds_list: Sequence[Tuple[float, float, float, float]]) -> list[float]:
     """根据全部零件（含支撑）包围盒自动推荐满足余量的标准成形基板尺寸（mm）。"""
-    if not bounds_list:
+    finite_bounds = [
+        b for b in bounds_list
+        if len(b) == 4 and all(math.isfinite(float(c)) for c in b)
+    ]
+    if not finite_bounds:
         return [100.0, 100.0]
-    max_abs_x = max(max(abs(b[0]), abs(b[2])) for b in bounds_list)
-    max_abs_y = max(max(abs(b[1]), abs(b[3])) for b in bounds_list)
+    max_abs_x = max(max(abs(b[0]), abs(b[2])) for b in finite_bounds)
+    max_abs_y = max(max(abs(b[1]), abs(b[3])) for b in finite_bounds)
     req_x, req_y = max_abs_x * 2.0, max_abs_y * 2.0
     if req_x <= 100.0 + 1e-6 and req_y <= 100.0 + 1e-6:
         return [100.0, 100.0]

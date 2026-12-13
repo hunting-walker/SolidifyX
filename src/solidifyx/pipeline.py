@@ -26,6 +26,7 @@ from .compiler import (
 )
 from .csv_parser import parse_csv_config, parse_layer_selection, write_template_csv
 from .geometry_ops import SlidingSliceWindow
+from .io_utils import validate_project_name
 from .layout import (
     LayoutConflictReport,
     PartPlacement,
@@ -38,41 +39,12 @@ from .vector_io import (
     export_layer_vectors_csv,
     import_machine_txt_to_vectors,
     load_edited_vectors_csv,
+    refresh_manifest_layer_summaries,
+    summarize_layer_vectors,
 )
 
 _VECTOR_CSV_RE = re.compile(r"^part_(\d+)_layer_(\d+)_vectors\.csv$")
 _LAYER_TXT_RE = re.compile(r"^laser_1_part_(\d+)_layer_(\d+)\.txt$")
-
-
-def _summarize_layer_vectors(
-    part_id: int,
-    layer_num: int,
-    layer_vectors: Sequence[ScanVector],
-    active_txt_vectors: Sequence[ScanVector],
-) -> Dict[str, Any]:
-    """统计单层向量条数、分区分布与局部坐标包围盒，供写入 `manifest.json`。"""
-    zone_counts: Dict[str, int] = {}
-    spot_count = 0
-    for v in active_txt_vectors:
-        zone_counts[v.zone] = zone_counts.get(v.zone, 0) + 1
-        if v.is_spot:
-            spot_count += 1
-    if active_txt_vectors:
-        xs = [c for v in active_txt_vectors for c in (v.x1, v.x2)]
-        ys = [c for v in active_txt_vectors for c in (v.y1, v.y2)]
-        bbox = [round(min(xs), 3), round(min(ys), 3), round(max(xs), 3), round(max(ys), 3)]
-    else:
-        bbox = [0.0, 0.0, 0.0, 0.0]
-    return {
-        "part_id": part_id,
-        "layer_num": layer_num,
-        "total_vectors": len(layer_vectors),
-        "active_vectors": len(active_txt_vectors),
-        "line_vectors": len(active_txt_vectors) - spot_count,
-        "spot_vectors": spot_count,
-        "zone_counts": zone_counts,
-        "local_bounds_mm": bbox,
-    }
 
 
 def compile_project_from_csv(
@@ -118,7 +90,11 @@ def build_project_from_csv(
         `placements`, `exported_vector_csvs` 的结果字典。
     """
     global_cfg, part_configs = parse_csv_config(csv_path)
-    proj_name = project_name or os.path.splitext(os.path.basename(csv_path))[0]
+    proj_name = (
+        validate_project_name(project_name)
+        if project_name is not None
+        else os.path.splitext(os.path.basename(csv_path))[0]
+    )
     project_dir = os.path.abspath(os.path.join(output_root, proj_name))
     laser1_dir = os.path.join(project_dir, "laser1")
     vis_dir = os.path.join(laser1_dir, "VisualOutput")
@@ -175,6 +151,11 @@ def build_project_from_csv(
         placements=placements,
         effective_thickness_um=eff_thick,
     )
+    # 清理同名输出目录下可能残留的旧层轨迹与旧导出 CSV，防止层数缩短时触发审计串层
+    for stale_txt in glob.glob(os.path.join(laser1_dir, "laser_1_part_*_layer_*.txt")):
+        os.remove(stale_txt)
+    for stale_csv in glob.glob(os.path.join(edit_dir, "part_*_layer_*_vectors.csv")):
+        os.remove(stale_csv)
 
     # --------------------------------------------------------------------------
     # Pass 2: 滑动/单层流式编译、写盘、按需导出可编辑 CSV 与（可选）渲染工程图
@@ -225,6 +206,7 @@ def build_project_from_csv(
         )
 
         for layer_num in range(placement.layer_start, placement.layer_end + 1):
+            need_raw = generate_visuals and layer_num in plot_layers and part.switch_create_jump_view == 1
             if part.geometry_source == "cli":
                 assert entity_window is not None
                 plan_res = plan_single_cli_layer(
@@ -238,9 +220,15 @@ def build_project_from_csv(
                     support_spans=support_layer_maps.get(pid),
                     support_window=support_window,
                     time_decimals=global_cfg.time_decimal_places,
+                    collect_raw_snapshot=need_raw,
                 )
             else:
-                plan_res = plan_single_rect_layer(part, layer_num)
+                plan_res = plan_single_rect_layer(
+                    part,
+                    layer_num,
+                    time_decimals=global_cfg.time_decimal_places,
+                    collect_raw_snapshot=need_raw,
+                )
 
             layer_vectors = plan_res.vectors
             if override_ruleset is not None:
@@ -250,6 +238,7 @@ def build_project_from_csv(
                     layer_num=layer_num,
                     ruleset=override_ruleset,
                     min_spot_dwell_s=part.min_spot_dwell_s,
+                    time_decimals=global_cfg.time_decimal_places,
                 )
 
             active_txt_vectors = [v.with_applied_direction() for v in layer_vectors if v.enabled]
@@ -259,8 +248,9 @@ def build_project_from_csv(
                 active_txt_vectors,
                 global_cfg=global_cfg,
                 min_spot_dwell_s=part.min_spot_dwell_s,
+                pure_scan_mode=part.pure_scan_mode,
             )
-            summary_item = _summarize_layer_vectors(pid, layer_num, layer_vectors, active_txt_vectors)
+            summary_item = summarize_layer_vectors(pid, layer_num, layer_vectors, active_txt_vectors)
             layer_summaries.append(summary_item)
             done_layer_tasks += 1
             if on_progress is not None:
@@ -404,6 +394,7 @@ def export_vectors_from_project(
     laser1_dir = os.path.join(project_dir, "laser1")
     edit_dir, vis_dir = os.path.join(laser1_dir, "EditableVectors"), os.path.join(laser1_dir, "VisualOutput")
     global_cfg, _ = _load_global_cfg_from_project(project_dir)
+    selected_layers = None if layer_spec == "all" else parse_layer_selection(layer_spec, 1, 999999)
     render_vec_map = None
     if generate_visuals:
         from .visualizer import render_vector_id_map as render_vec_map
@@ -413,7 +404,7 @@ def export_vectors_from_project(
         if not m:
             continue
         pid, lyr = int(m.group(1)), int(m.group(2))
-        if (part_id is not None and pid != part_id) or (layer_spec != "all" and lyr not in parse_layer_selection(layer_spec, 1, 999999)):
+        if (part_id is not None and pid != part_id) or (selected_layers is not None and lyr not in selected_layers):
             continue
         vecs = import_machine_txt_to_vectors(fpath)
         out_csv = os.path.join(edit_dir, f"part_{pid}_layer_{lyr}_vectors.csv")
@@ -439,20 +430,42 @@ def recompile_edited_vectors(
     if refresh_visuals:
         from .visualizer import render_layer_heatmap as render_hm, render_vector_id_map as render_vm
     recompiled_files: List[str] = []
+    layer_updates: List[Dict[str, Any]] = []
+    min_dwell_map: Dict[int, float] = {
+        int(k): float(v.get("min_spot_dwell_s", 0.000050))
+        for k, v in parts_meta.items()
+        if isinstance(v, dict)
+    }
     for csv_file in targets:
         m = _VECTOR_CSV_RE.match(os.path.basename(csv_file))
         if not m:
             raise ValueError(f"文件名 '{csv_file}' 不符合 'part_{{i}}_layer_{{j}}_vectors.csv' 规范。")
         pid, lyr = int(m.group(1)), int(m.group(2))
-        min_dwell = float(parts_meta.get(str(pid), {}).get("min_spot_dwell_s", 0.000050))
-        edited_vecs = load_edited_vectors_csv(csv_file)
+        p_meta = parts_meta.get(str(pid), {}) if isinstance(parts_meta.get(str(pid)), dict) else {}
+        min_dwell = float(p_meta.get("min_spot_dwell_s", 0.000050))
+        pure_mode = str(p_meta.get("pure_scan_mode", "adaptive"))
+        raw_vectors = load_edited_vectors_csv(csv_file, keep_disabled=True)
+        edited_vecs = [v.with_applied_direction() for v in raw_vectors if v.enabled]
         out_txt = os.path.join(laser1_dir, f"laser_1_part_{pid}_layer_{lyr}.txt")
-        write_layer_txt(out_txt, edited_vecs, global_cfg=global_cfg, min_spot_dwell_s=min_dwell)
+        write_layer_txt(
+            out_txt,
+            edited_vecs,
+            global_cfg=global_cfg,
+            min_spot_dwell_s=min_dwell,
+            pure_scan_mode=pure_mode,
+        )
         recompiled_files.append(out_txt)
+        layer_updates.append(summarize_layer_vectors(pid, lyr, raw_vectors, edited_vecs))
         if render_hm is not None and render_vm is not None:
             render_hm(edited_vecs, pid, lyr, os.path.join(vis_dir, f"Power_Speed_Heatmap_Part_{pid}_Layer_{lyr}.png"), dpi=global_cfg.visualize_max_dpi)
             render_vm(edited_vecs, pid, lyr, os.path.join(vis_dir, f"Vector_ID_Map_Part_{pid}_Layer_{lyr}.png"), dpi=global_cfg.visualize_max_dpi)
-    audit_report = audit_project_directory(project_dir, global_cfg.base_plate_x_mm, global_cfg.base_plate_y_mm)
+    refresh_manifest_layer_summaries(project_dir, layer_updates)
+    audit_report = audit_project_directory(
+        project_dir,
+        global_cfg.base_plate_x_mm,
+        global_cfg.base_plate_y_mm,
+        min_spot_dwell_by_part=min_dwell_map or None,
+    )
     return {"project_dir": project_dir, "recompiled_files": recompiled_files, "audit_report": audit_report}
 
 

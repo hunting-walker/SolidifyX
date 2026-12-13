@@ -148,6 +148,7 @@ def _extract_line_pieces(geom) -> List[Tuple[float, float]]:
 def _decompose_rows_to_monotone_patches(
     rows_intervals: List[Tuple[float, List[Tuple[float, float]]]],
     jump_mm: float,
+    offset_mm: float | None = None,
 ) -> List[List[Tuple[float, float, float]]]:
     """根据相邻扫描线 X 投影的 1 对 1 连通性，将多行区间切分为单调子区域。
 
@@ -159,7 +160,8 @@ def _decompose_rows_to_monotone_patches(
     finished: List[List[Tuple[float, float, float]]] = []
     # active: [(x_lo, x_hi, [(y, x_lo, x_hi), ...])]
     active: List[Tuple[float, float, List[Tuple[float, float, float]]]] = []
-    tol = max(jump_mm * 0.5, 0.05)
+    base_step = offset_mm if (offset_mm is not None and offset_mm > 0.0) else jump_mm
+    tol = min(max(base_step * 0.5, 0.005), 0.05)
 
     for y_curr, intervals in rows_intervals:
         if not intervals:
@@ -216,6 +218,7 @@ def plan_polygon_line_hatch(
     extra_angle_deg: float = 0.0,
     base_island_id: int = 0,
     allow_sub_min_segments: bool = False,
+    emit_round_wait: bool = True,
 ) -> List[ScanVector]:
     """对任意复杂多边形 `infill_poly` 生成带跳线子轮次的平行线扫（可选单调分解）。"""
     if infill_poly.is_empty:
@@ -224,6 +227,8 @@ def plan_polygon_line_hatch(
     p_val = part_cfg.power_hatch_w if power_w is None else power_w
     v_val = part_cfg.scan_speed_hatch_mm_s if speed_mm_s is None else speed_mm_s
     offset = part_cfg.line_offset_hatch_mm
+    if offset <= 0.0:
+        raise ValueError(f"Line_offset_hatch must be > 0, got {offset}")
     order = max(int(part_cfg.line_order_hatch), 1)
     jump = order * offset
 
@@ -270,28 +275,17 @@ def plan_polygon_line_hatch(
             step_idx += 1
 
         if part_cfg.switch_monotone_decomp == 1:
-            patches = _decompose_rows_to_monotone_patches(rows_intervals, jump_mm=jump)
+            patches = _decompose_rows_to_monotone_patches(rows_intervals, jump_mm=jump, offset_mm=offset)
             for patch_segs in patches:
                 monotone_seq += 1
-                isl_id = base_island_id * 1000 + monotone_seq if base_island_id > 0 else monotone_seq
+                isl_id = base_island_id * 1_000_000 + monotone_seq if base_island_id > 0 else monotone_seq
                 for r_i, (y_curr, sx0, sx1) in enumerate(patch_segs):
                     p_a, p_b = ((sx1, y_curr), (sx0, y_curr)) if (r_i % 2 == 1) else ((sx0, y_curr), (sx1, y_curr))
                     gx1, gy1 = _rot_back(*p_a)
                     gx2, gy2 = _rot_back(*p_b)
-                    if math.hypot(gx2 - gx1, gy2 - gy1) < min_len:
+                    if math.hypot(gx2 - gx1, gy2 - gy1) < min_len or (quantize_coord_mm(gx1) == quantize_coord_mm(gx2) and quantize_coord_mm(gy1) == quantize_coord_mm(gy2)):
                         continue
-                    if quantize_coord_mm(gx1) == quantize_coord_mm(gx2) and quantize_coord_mm(gy1) == quantize_coord_mm(gy2):
-                        continue
-                    vectors.append(
-                        ScanVector(
-                            x1=gx1, y1=gy1, x2=gx2, y2=gy2,
-                            power_w=p_val, speed_or_dwell=v_val,
-                            before_wait_s=part_cfg.wait_before_melt_s,
-                            after_wait_s=part_cfg.wait_after_melt_s,
-                            is_spot=False, zone=zone,
-                            island_id=isl_id, round_id=round_num,
-                        )
-                    )
+                    vectors.append(ScanVector(x1=gx1, y1=gy1, x2=gx2, y2=gy2, power_w=p_val, speed_or_dwell=v_val, before_wait_s=part_cfg.wait_before_melt_s, after_wait_s=part_cfg.wait_after_melt_s, is_spot=False, zone=zone, island_id=isl_id, round_id=round_num))
         else:
             for r_i, (y_curr, pieces) in enumerate(rows_intervals):
                 if not pieces:
@@ -317,7 +311,7 @@ def plan_polygon_line_hatch(
                             island_id=base_island_id, round_id=round_num,
                         )
                     )
-        if order > 1 and part_cfg.wait_after_round_s > 0.0 and len(vectors) > round_start_idx:
+        if emit_round_wait and order > 1 and part_cfg.wait_after_round_s > 0.0 and len(vectors) > round_start_idx:
             vectors[-1].after_wait_s += part_cfg.wait_after_round_s
 
     return vectors
@@ -348,6 +342,7 @@ def plan_partitioned_line_hatch(
 
     d_layer = layer_num - part_cfg.layer_start
     islands = partition_into_merged_islands(infill_poly, part_cfg, d_layer=d_layer)
+    emit_per_island_wait = len(islands) <= 1
     vectors: List[ScanVector] = []
     for isl_id, parity, isl_poly in islands:
         vectors.extend(
@@ -361,8 +356,15 @@ def plan_partitioned_line_hatch(
                 extra_angle_deg=90.0 * parity,
                 base_island_id=isl_id,
                 allow_sub_min_segments=allow_sub_min_segments,
+                emit_round_wait=emit_per_island_wait,
             )
         )
+    if len(islands) > 1 and part_cfg.line_order_hatch > 1 and part_cfg.wait_after_round_s > 0.0 and vectors:
+        last_idx_by_round: Dict[int, int] = {}
+        for idx, vec in enumerate(vectors):
+            last_idx_by_round[vec.round_id] = idx
+        for idx in last_idx_by_round.values():
+            vectors[idx].after_wait_s += part_cfg.wait_after_round_s
     return vectors
 
 
@@ -371,6 +373,8 @@ def plan_rect_line_hatch(part_cfg: PartConfig, layer_num: int) -> List[ScanVecto
     x_half = part_cfg.sample_size_x_mm / 2.0
     y_half = part_cfg.sample_size_y_mm / 2.0
     offset = part_cfg.line_offset_hatch_mm
+    if offset <= 0.0:
+        raise ValueError(f"Line_offset_hatch must be > 0, got {offset}")
     order = max(int(part_cfg.line_order_hatch), 1)
     jump = order * offset
     use_flip = (order % 2) != 0
@@ -422,19 +426,16 @@ def plan_rect_line_hatch(part_cfg: PartConfig, layer_num: int) -> List[ScanVecto
 
     arr = np.asarray(raw_segs, dtype=np.float64)
     sx, sy = part_cfg.interlayer_offset_x_mm, part_cfg.interlayer_offset_y_mm
-    if part_cfg.switch_interlayer_rotate == 1:
-        if block_idx == 2 and abs(sx) > EPSILON:
-            arr[:, [0, 2]] -= sx
-            arr = arr[(arr[:, 0] >= -x_half - EPSILON) & (arr[:, 0] <= x_half + EPSILON) &
-                      (arr[:, 2] >= -x_half - EPSILON) & (arr[:, 2] <= x_half + EPSILON)]
-        elif block_idx == 3 and abs(sy) > EPSILON:
-            arr[:, [1, 3]] += sy
-            arr = arr[(arr[:, 1] >= -y_half - EPSILON) & (arr[:, 1] <= y_half + EPSILON) &
-                      (arr[:, 3] >= -y_half - EPSILON) & (arr[:, 3] <= y_half + EPSILON)]
-    elif d_layer % 2 == 1 and abs(sx) > EPSILON:
+    if part_cfg.switch_interlayer_rotate == 1 and block_idx == 2 and abs(sx) > EPSILON:
+        arr[:, [0, 2]] -= sx
+    elif part_cfg.switch_interlayer_rotate == 1 and block_idx == 3 and abs(sy) > EPSILON:
+        arr[:, [1, 3]] += sy
+    elif part_cfg.switch_interlayer_rotate != 1 and d_layer % 2 == 1 and abs(sx) > EPSILON:
         arr[:, [0, 2]] += sx
-        arr = arr[(arr[:, 0] >= -x_half - EPSILON) & (arr[:, 0] <= x_half + EPSILON) &
-                  (arr[:, 2] >= -x_half - EPSILON) & (arr[:, 2] <= x_half + EPSILON)]
+    if arr.size:
+        m = (arr[:, 0] >= -x_half - EPSILON) & (arr[:, 0] <= x_half + EPSILON) & (arr[:, 2] >= -x_half - EPSILON) & (arr[:, 2] <= x_half + EPSILON)
+        m &= (arr[:, 1] >= -y_half - EPSILON) & (arr[:, 1] <= y_half + EPSILON) & (arr[:, 3] >= -y_half - EPSILON) & (arr[:, 3] <= y_half + EPSILON)
+        arr = arr[m]
 
     if arr.size and abs(part_cfg.rotate_angle_deg) > EPSILON:
         theta = -math.radians(part_cfg.rotate_angle_deg)

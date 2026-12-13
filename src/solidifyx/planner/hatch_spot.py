@@ -20,7 +20,8 @@ import numpy as np
 from shapely import contains_xy
 from shapely.geometry import MultiPolygon
 
-from ..models import EPSILON, PartConfig, ScanVector, ZoneType
+from ..io_utils import ceil_to_decimals
+from ..models import DEFAULT_TIME_DECIMALS, EPSILON, PartConfig, ScanVector, ZoneType
 
 
 def _snake_grid_rows(x_sorted: np.ndarray, y_sorted: np.ndarray) -> np.ndarray:
@@ -210,6 +211,7 @@ def plan_polygon_spot_hatch(
     power_w: float | None = None,
     dwell_s: float | None = None,
     strategy_override: int | None = None,
+    time_decimals: int = DEFAULT_TIME_DECIMALS,
 ) -> List[ScanVector]:
     """将 Rect / Hex 跳点子轮次阵列表批量向量化裁剪至任意多边形内部。
 
@@ -235,6 +237,8 @@ def plan_polygon_spot_hatch(
         dwell_val = d_list[min(max(d_layer, 0), len(d_list) - 1)]
     else:
         dwell_val = dwell_s
+    min_allowed = max(part_cfg.min_spot_dwell_s, 10.0 ** (-max(0, time_decimals)))
+    dwell_val = ceil_to_decimals(max(dwell_val, min_allowed), time_decimals)
 
     eff_strategy = (
         part_cfg.melt_strategy

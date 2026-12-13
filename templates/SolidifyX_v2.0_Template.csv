@@ -23,17 +23,17 @@ Melt_strategy,# 熔融策略: 1=线扫 | 2=矩形点熔 | 3=蜂窝点熔 | 4=回
 Line_interlace_mode,# 隔行线扫轮次序: sequential | halving (对半最大间距),sequential,
 Pure_scan_mode,# 纯度约束: adaptive | full_spot | full_line,adaptive,adaptive
 Power_hatch,# 填充激光功率 (W),120,100
-Scan_speed_hatch,# 填充线扫速度 (mm/s; Melt_strategy=1),600,
+Scan_speed_hatch,# 填充线扫速度 (mm/s; Melt_strategy in {1,4,5}),600,
 Line_offset_hatch,# 扫描线间距 (mm),0.25,
 Line_order_hatch,# 跳线子轮次 (>=1),2,
-Spot_dwell_time,# 单点驻留出光时间 (s; Melt_strategy>1),,0.002
+Spot_dwell_time,# 单点驻留出光时间 (s; Melt_strategy in {2,3}),,0.002
 Spot_offset_x,# 相邻点 X 间距 (mm),,0.25
 Spot_offset_y,# 相邻点 Y 间距 (mm; Hex 模式忽略),,0.25
 Spot_order_x,# X 向跳点步数 (>=1),,2
 Spot_order_y,# Y 向跳点步数 (Hex 模式忽略),,2
 Wait_time_before_melt,# 每条向量出光前等待 (s),0,0
 Wait_time_after_melt,# 每条向量出光后等待 (s),0,0
-Wait_time_after_round,# 点熔每子轮次末点额外冷却等待 (s),0,0.05
+Wait_time_after_round,# 多轮点熔或跳线线扫每轮末额外冷却等待 (s),0,0.05
 Rotate_angle,# 首层基准旋转角 (deg),0,0
 Switch_interlayer_rotate,"# 是否开启层间旋转 (1=是, 0=否)",1,1
 Interlayer_rotate_step,# cli 模式层间旋转步长 (deg; 默认 67),67,60
@@ -63,11 +63,11 @@ Thinwall_threshold,# 薄壁判定半宽阈值 w_thin (mm),0.25,0.25
 Zone_overlap,# 相邻特征区间搭接宽度 (mm),0.02,0.02
 Downskin_power,# 下表面激光功率 (W),80,
 Downskin_speed,# 下表面扫描速度 (mm/s),700,
-Downskin_strategy,# 下表面策略: 0=继承 | 1=线扫 | 2=矩形点 | 3=蜂窝点,0,
+Downskin_strategy,# 下表面策略: 0=继承 | 1=线扫 | 2=矩形点 | 3=蜂窝点 | 4=向心回形 | 5=离心回形,0,
 Downskin_dwell_time,# 下表面点熔驻留时间 (s),0.0015,
 Upskin_power,# 上表面激光功率 (W),90,
 Upskin_speed,# 上表面扫描速度 (mm/s),600,
-Upskin_strategy,# 上表面策略: 0=继承 | 1=线扫 | 2=矩形点 | 3=蜂窝点,0,
+Upskin_strategy,# 上表面策略: 0=继承 | 1=线扫 | 2=矩形点 | 3=蜂窝点 | 4=向心回形 | 5=离心回形,0,
 Upskin_dwell_time,# 上表面点熔驻留时间 (s),0.0018,
 Thinwall_power,# 薄壁激光功率 (W),85,
 Thinwall_speed,# 薄壁中轴扫描速度 (mm/s),650,

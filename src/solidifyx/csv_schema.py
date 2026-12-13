@@ -111,7 +111,7 @@ PART_SCHEMA: List[Dict[str, Any]] = [
     _f("power_contour_w", "Power_contour", "轮廓激光功率", "contour_support", "W", "float", 0.0, None, None, "轮廓扫描激光功率 (W)", _V_CONT),
     _f("scan_speed_contour_mm_s", "Scan_speed_contour", "轮廓扫描速度", "contour_support", "mm/s", "float", 0.001, None, None, "轮廓线扫速度 (mm/s)", _V_CONT),
     _f("contour_offset_mm", "Contour_offset", "rect 轮廓偏置", "contour_support", "mm", "float", None, None, None, "rect 模式外轮廓尺寸偏置 (mm)", {"geometry_source": ["rect"], "switch_contour": [1]}),
-    _f("beam_compensation_mm", "Beam_compensation", "光斑半宽内缩补偿", "contour_support", "mm", "float", 0.0, None, None, "cli 首圈光斑半宽内缩量 (mm)", _V_CONT_CLI),
+    _f("beam_compensation_mm", "Beam_compensation", "光斑半宽内缩补偿", "contour_support", "mm", "float", 0.0, None, None, "cli 首圈光斑半宽内缩量 (mm)", _V_CLI),
     _f("contour_loops", "Contour_loops", "轮廓扫描圈数", "contour_support", "", "int", 0, None, None, "cli 剥壳轮廓总圈数", _V_CONT_CLI),
     _f("contour_spacing_mm", "Contour_spacing", "多圈轮廓间距", "contour_support", "mm", "float", 0.001, None, None, "多圈轮廓之间的向内间距 (mm)", _V_CONT_CLI),
     _f("contour_hatch_overlap_mm", "Contour_hatch_overlap", "轮廓填充搭接量", "contour_support", "mm", "float", None, None, None, "轮廓边界与净填充域的重叠搭接量 (mm)", _V_CONT_CLI),

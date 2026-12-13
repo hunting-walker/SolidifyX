@@ -17,7 +17,6 @@
 
 from __future__ import annotations
 
-import csv
 import json
 import math
 import os
@@ -26,6 +25,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Tuple
 
 from .compiler import audit_project_directory
+from .io_utils import atomic_write_csv_rows, atomic_write_json
 from .models import AuditReport, ScanVector
 from .planner.optimizer import compute_total_jump_distance_mm
 from .vector_io import import_machine_txt_to_vectors, load_edited_vectors_csv
@@ -210,11 +210,18 @@ def evaluate_compiled_project(
 
                 if idx > 0 and not vecs[idx - 1].is_spot:
                     prev = vecs[idx - 1]
-                    turn_gap = math.hypot(v.x1 - prev.x2, v.y1 - prev.y2)
+                    _, _, px2, py2 = prev.effective_endpoints()
+                    sx, sy, _, _ = v.effective_endpoints()
+                    turn_gap = math.hypot(sx - px2, sy - py2)
                     dot = (v.x2 - v.x1) * (prev.x2 - prev.x1) + (v.y2 - v.y1) * (prev.y2 - prev.y1)
                     if turn_gap < 0.25 and dot < 0.0:
-                        t_prev = _estimate_vector_exec_time_s(prev)
-                        if t_prev < thermal_relax_time_s and prev.after_wait_s < 1e-6 and v.before_wait_s < 1e-6:
+                        dt_eff = (
+                            _estimate_vector_exec_time_s(prev)
+                            + turn_gap / max(jump_speed_estimate_mm_s, 1.0)
+                            + max(prev.after_wait_s, 0.0)
+                            + max(v.before_wait_s, 0.0)
+                        )
+                        if dt_eff < thermal_relax_time_s - 1e-7:
                             risk_cnt += 1
 
     denom_path = total_scan_mm + total_jump_mm
@@ -264,12 +271,13 @@ def evaluate_compiled_project(
 
     if save_outputs:
         os.makedirs(vis_dir, exist_ok=True)
-        with open(os.path.join(vis_dir, "metrics_report.json"), "w", encoding="utf-8") as f:
-            json.dump(asdict(metrics), f, ensure_ascii=False, indent=2)
-        with open(os.path.join(vis_dir, "metrics_report.csv"), "w", encoding="utf-8-sig", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=list(asdict(metrics).keys()))
-            writer.writeheader()
-            writer.writerow(asdict(metrics))
+        m_dict = asdict(metrics)
+        atomic_write_json(os.path.join(vis_dir, "metrics_report.json"), m_dict)
+        cols = list(m_dict.keys())
+        atomic_write_csv_rows(
+            os.path.join(vis_dir, "metrics_report.csv"),
+            [cols, [m_dict[c] for c in cols]],
+        )
 
     return metrics
 

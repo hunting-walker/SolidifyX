@@ -401,14 +401,32 @@ def prepare_project_layout(
         support_slice_windows=support_windows,
     )
 
-    floating_warning = ""
-    if z_grid is not None and z_grid.layer_z_mm:
-        z_min = min(z_grid.layer_z_mm.values())
-        first_dz_mm = (z_grid.layer_thickness_um[0] / 1000.0) if z_grid.layer_thickness_um else 0.03
-        if z_min > 0.1 and z_min > 1.6 * first_dz_mm:
-            floating_warning = (
-                f"\n[悬空提醒 Floating-Z] Z_min={z_min:.3f} mm > Z=0，请确认是否已贴底或导入支撑。"
+    floating_lines: List[str] = []
+    first_dz_mm = (
+        (z_grid.layer_thickness_um[0] / 1000.0)
+        if (z_grid is not None and z_grid.layer_thickness_um)
+        else (global_cfg.layer_thickness_um[0] / 1000.0 if global_cfg.layer_thickness_um else 0.03)
+    )
+    for part in part_configs:
+        if part.geometry_source != "cli":
+            continue
+        z_cands: List[float] = []
+        if part.part_id in entity_indices and entity_indices[part.part_id].layers:
+            z_cands.extend(sp.z_mm for sp in entity_indices[part.part_id].layers)
+        if part.part_id in support_indices and support_indices[part.part_id].layers:
+            z_cands.extend(sp.z_mm for sp in support_indices[part.part_id].layers)
+        if not z_cands:
+            continue
+        part_z_min = min(z_cands)
+        if part_z_min > 0.1 and part_z_min > 1.6 * first_dz_mm:
+            floating_lines.append(
+                f"Part {part.part_id} Z_min={part_z_min:.3f} mm > Z=0，请确认是否已贴底或导入支撑。"
             )
+    floating_warning = (
+        ("\n[悬空提醒 Floating-Z] " + "；".join(floating_lines))
+        if floating_lines
+        else ""
+    )
 
     return PreparedLayout(
         entity_indices=entity_indices,
