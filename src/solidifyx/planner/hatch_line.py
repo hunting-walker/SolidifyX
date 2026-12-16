@@ -21,13 +21,18 @@ from typing import Dict, List, Set, Tuple
 
 import numpy as np
 from shapely.affinity import rotate as shapely_rotate
-from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon, box
+from shapely.geometry import MultiPolygon, Polygon, box
 from shapely.ops import unary_union
-from shapely.validation import make_valid
 
 from ..models import EPSILON, PartConfig, ScanVector, ZoneType, quantize_coord_mm
 from .contour import _ensure_multipolygon
 from .hatch_spiral import build_interlace_pass_order
+from .monotone_decomp import (
+    _decompose_rows_to_monotone_patches,
+    decompose_connected_monotone_patches,
+    orient_elongated_subdomains,
+    slice_rotated_polygon_rows,
+)
 
 
 def partition_into_merged_islands(
@@ -123,89 +128,38 @@ def partition_into_merged_islands(
     return [(idx + 1, frag[1], frag[2]) for idx, frag in enumerate(fragments)]
 
 
-def _extract_line_pieces(geom) -> List[Tuple[float, float]]:
-    """从 Shapely 相交结果中抽取按左端点升序排列的水平区间 `[(x_lo, x_hi), ...]`。"""
-    if geom is None or geom.is_empty:
-        return []
-    pieces: List[Tuple[float, float]] = []
-
-    def _collect(g) -> None:
-        if isinstance(g, LineString):
-            coords = list(g.coords)
-            if len(coords) >= 2:
-                x_a, x_b = float(coords[0][0]), float(coords[-1][0])
-                if abs(x_b - x_a) > 1e-7:
-                    pieces.append((min(x_a, x_b), max(x_a, x_b)))
-        elif isinstance(g, MultiLineString) or hasattr(g, "geoms"):
-            for sub in g.geoms:
-                _collect(sub)
-
-    _collect(geom)
-    pieces.sort(key=lambda seg: seg[0])
-    return pieces
-
-
-def _decompose_rows_to_monotone_patches(
-    rows_intervals: List[Tuple[float, List[Tuple[float, float]]]],
-    jump_mm: float,
-    offset_mm: float | None = None,
-) -> List[List[Tuple[float, float, float]]]:
-    """根据相邻扫描线 X 投影的 1 对 1 连通性，将多行区间切分为单调子区域。
-
-    原理说明：
-        在被 U 形凹槽或内部孔洞打断的位置，单臂会分叉为两个平行翼或两翼重新汇合。
-        只有当前行某个区间与上一行某个活跃单调块满足唯一（1 对 1）重叠接续时才延长该单调块，
-        一旦出现分叉或汇合立即收口并发起新单调块，确保每个单调块可无跨孔连续蛇形扫完。
-    """
-    finished: List[List[Tuple[float, float, float]]] = []
-    # active: [(x_lo, x_hi, [(y, x_lo, x_hi), ...])]
-    active: List[Tuple[float, float, List[Tuple[float, float, float]]]] = []
-    base_step = offset_mm if (offset_mm is not None and offset_mm > 0.0) else jump_mm
-    tol = min(max(base_step * 0.5, 0.005), 0.05)
-
-    for y_curr, intervals in rows_intervals:
-        if not intervals:
-            for _, _, segs in active:
-                finished.append(segs)
-            active = []
-            continue
-
-        if not active:
-            active = [(x0, x1, [(y_curr, x0, x1)]) for x0, x1 in intervals]
-            continue
-
-        # 计算上一行活跃块与当前行区间的重叠二分图边
-        adj_prev: Dict[int, List[int]] = {i: [] for i in range(len(active))}
-        adj_curr: Dict[int, List[int]] = {j: [] for j in range(len(intervals))}
-        for i, (px0, px1, _) in enumerate(active):
-            for j, (cx0, cx1) in enumerate(intervals):
-                if min(px1, cx1) - max(px0, cx0) > -tol:
-                    adj_prev[i].append(j)
-                    adj_curr[j].append(i)
-
-        next_active: List[Tuple[float, float, List[Tuple[float, float, float]]]] = []
-        matched_curr: Set[int] = set()
-
-        for i, (_, _, segs) in enumerate(active):
-            nbrs = adj_prev[i]
-            if len(nbrs) == 1 and len(adj_curr[nbrs[0]]) == 1:
-                j = nbrs[0]
-                cx0, cx1 = intervals[j]
-                segs.append((y_curr, cx0, cx1))
-                next_active.append((cx0, cx1, segs))
-                matched_curr.add(j)
-            else:
-                finished.append(segs)
-
-        for j, (cx0, cx1) in enumerate(intervals):
-            if j not in matched_curr:
-                next_active.append((cx0, cx1, [(y_curr, cx0, cx1)]))
-
-        active = next_active
-
-    for _, _, segs in active:
-        finished.append(segs)
-    return finished
+def _append_hatch_segment(
+    vectors: List[ScanVector],
+    p_a: Tuple[float, float],
+    p_b: Tuple[float, float],
+    cos_a: float,
+    sin_a: float,
+    has_rot: bool,
+    min_len: float,
+    p_val: float,
+    v_val: float,
+    part_cfg: PartConfig,
+    zone: ZoneType,
+    island_id: int,
+    round_num: int,
+) -> None:
+    """将旋转坐标系线段转回零件局部坐标并在满足安全长度时追加向量。"""
+    gx1, gy1 = (p_a[0] * cos_a - p_a[1] * sin_a, p_a[0] * sin_a + p_a[1] * cos_a) if has_rot else p_a
+    gx2, gy2 = (p_b[0] * cos_a - p_b[1] * sin_a, p_b[0] * sin_a + p_b[1] * cos_a) if has_rot else p_b
+    if math.hypot(gx2 - gx1, gy2 - gy1) < min_len:
+        return
+    if quantize_coord_mm(gx1) == quantize_coord_mm(gx2) and quantize_coord_mm(gy1) == quantize_coord_mm(gy2):
+        return
+    vectors.append(
+        ScanVector(
+            x1=gx1, y1=gy1, x2=gx2, y2=gy2,
+            power_w=p_val, speed_or_dwell=v_val,
+            before_wait_s=part_cfg.wait_before_melt_s,
+            after_wait_s=part_cfg.wait_after_melt_s,
+            is_spot=False, zone=zone,
+            island_id=island_id, round_id=round_num,
+        )
+    )
 
 
 def plan_polygon_line_hatch(
@@ -220,7 +174,7 @@ def plan_polygon_line_hatch(
     allow_sub_min_segments: bool = False,
     emit_round_wait: bool = True,
 ) -> List[ScanVector]:
-    """对任意复杂多边形 `infill_poly` 生成带跳线子轮次的平行线扫（可选单调分解）。"""
+    """对任意复杂多边形 `infill_poly` 生成带跳线子轮次的平行线扫（可选 2D 单调分解与 OBB 定向）。"""
     if infill_poly.is_empty:
         return []
 
@@ -238,79 +192,73 @@ def plan_polygon_line_hatch(
         + extra_angle_deg
         + (d_layer * part_cfg.interlayer_rotate_step_deg if part_cfg.switch_interlayer_rotate == 1 else 0.0)
     )
-
-    rot_poly = (
-        shapely_rotate(infill_poly, -angle_deg, origin=(0.0, 0.0))
-        if abs(angle_deg) > EPSILON
-        else infill_poly
-    )
-    xmin, ymin, xmax, ymax = rot_poly.bounds
-    pad = offset * 2.0 + 1.0
-    x_lo, x_hi = xmin - pad, xmax + pad
-
-    rad_back = math.radians(angle_deg)
-    cos_a, sin_a = math.cos(rad_back), math.sin(rad_back)
-
-    def _rot_back(x: float, y: float) -> Tuple[float, float]:
-        if abs(angle_deg) <= EPSILON:
-            return x, y
-        return (x * cos_a - y * sin_a, x * sin_a + y * cos_a)
-
     # 开启短向量调控时允许短至 0.003 mm 的尖角残线留给 optimizer 决定转点熔还是滤除
     min_len = 0.003 if allow_sub_min_segments else max(part_cfg.short_vec_min_len_mm, 0.0015)
     vectors: List[ScanVector] = []
     use_flip = (order % 2) != 0
-    monotone_seq = 0
-
     pass_seq = build_interlace_pass_order(order, part_cfg.line_interlace_mode)
-    for round_num, pass_idx in enumerate(pass_seq, start=1):
-        round_start_idx = len(vectors)
-        y_start = ymin + pass_idx * offset
-        step_idx = 0
-        rows_intervals: List[Tuple[float, List[Tuple[float, float]]]] = []
-        while y_start + step_idx * jump <= ymax + EPSILON:
-            y_curr = y_start + step_idx * jump
-            clipped = rot_poly.intersection(LineString([(x_lo, y_curr), (x_hi, y_curr)]))
-            rows_intervals.append((y_curr, _extract_line_pieces(clipped)))
-            step_idx += 1
 
-        if part_cfg.switch_monotone_decomp == 1:
-            patches = _decompose_rows_to_monotone_patches(rows_intervals, jump_mm=jump, offset_mm=offset)
-            for patch_segs in patches:
+    if part_cfg.switch_monotone_decomp == 1:
+        subdomains = orient_elongated_subdomains(infill_poly, part_cfg, angle_deg)
+        monotone_seq = 0
+        # (isl_id, patch_segs, cos_a, sin_a, has_rot)
+        all_patches: List[Tuple[int, List[Tuple[int, float, float, float]], float, float, bool]] = []
+        for sub_poly, eff_ang in subdomains:
+            if sub_poly.is_empty:
+                continue
+            has_rot = abs(eff_ang) > EPSILON
+            rot_poly = shapely_rotate(sub_poly, -eff_ang, origin=(0.0, 0.0)) if has_rot else sub_poly
+            xmin, ymin, xmax, ymax = rot_poly.bounds
+            pad = offset * 2.0 + 1.0
+            rad_back = math.radians(eff_ang)
+            cos_a, sin_a = math.cos(rad_back), math.sin(rad_back)
+            rows_data = slice_rotated_polygon_rows(
+                rot_poly, ymin, ymax, xmin - pad, xmax + pad, step_mm=offset
+            )
+            for patch_segs in decompose_connected_monotone_patches(rows_data, step_mm=offset, rot_poly=rot_poly):
                 monotone_seq += 1
                 isl_id = base_island_id * 1_000_000 + monotone_seq if base_island_id > 0 else monotone_seq
-                for r_i, (y_curr, sx0, sx1) in enumerate(patch_segs):
+                all_patches.append((isl_id, patch_segs, cos_a, sin_a, has_rot))
+
+        for round_num, pass_idx in enumerate(pass_seq, start=1):
+            round_start_idx = len(vectors)
+            for isl_id, patch_segs, cos_a, sin_a, has_rot in all_patches:
+                round_segs = [seg for seg in patch_segs if seg[0] % order == pass_idx]
+                for r_i, (_, y_curr, sx0, sx1) in enumerate(round_segs):
                     p_a, p_b = ((sx1, y_curr), (sx0, y_curr)) if (r_i % 2 == 1) else ((sx0, y_curr), (sx1, y_curr))
-                    gx1, gy1 = _rot_back(*p_a)
-                    gx2, gy2 = _rot_back(*p_b)
-                    if math.hypot(gx2 - gx1, gy2 - gy1) < min_len or (quantize_coord_mm(gx1) == quantize_coord_mm(gx2) and quantize_coord_mm(gy1) == quantize_coord_mm(gy2)):
-                        continue
-                    vectors.append(ScanVector(x1=gx1, y1=gy1, x2=gx2, y2=gy2, power_w=p_val, speed_or_dwell=v_val, before_wait_s=part_cfg.wait_before_melt_s, after_wait_s=part_cfg.wait_after_melt_s, is_spot=False, zone=zone, island_id=isl_id, round_id=round_num))
-        else:
-            for r_i, (y_curr, pieces) in enumerate(rows_intervals):
-                if not pieces:
-                    continue
-                flip = ((pass_idx + r_i) % 2 == 1) if use_flip else (pass_idx % 2 == 1)
-                ordered_segs = [((sx1, y_curr), (sx0, y_curr)) for sx0, sx1 in reversed(pieces)] if flip else [
-                    ((sx0, y_curr), (sx1, y_curr)) for sx0, sx1 in pieces
-                ]
-                for p_a, p_b in ordered_segs:
-                    gx1, gy1 = _rot_back(*p_a)
-                    gx2, gy2 = _rot_back(*p_b)
-                    if math.hypot(gx2 - gx1, gy2 - gy1) < min_len:
-                        continue
-                    if quantize_coord_mm(gx1) == quantize_coord_mm(gx2) and quantize_coord_mm(gy1) == quantize_coord_mm(gy2):
-                        continue
-                    vectors.append(
-                        ScanVector(
-                            x1=gx1, y1=gy1, x2=gx2, y2=gy2,
-                            power_w=p_val, speed_or_dwell=v_val,
-                            before_wait_s=part_cfg.wait_before_melt_s,
-                            after_wait_s=part_cfg.wait_after_melt_s,
-                            is_spot=False, zone=zone,
-                            island_id=base_island_id, round_id=round_num,
-                        )
+                    _append_hatch_segment(
+                        vectors, p_a, p_b, cos_a, sin_a, has_rot,
+                        min_len, p_val, v_val, part_cfg, zone, isl_id, round_num,
                     )
+            if emit_round_wait and order > 1 and part_cfg.wait_after_round_s > 0.0 and len(vectors) > round_start_idx:
+                vectors[-1].after_wait_s += part_cfg.wait_after_round_s
+        return vectors
+
+    has_rot = abs(angle_deg) > EPSILON
+    rot_poly = shapely_rotate(infill_poly, -angle_deg, origin=(0.0, 0.0)) if has_rot else infill_poly
+    xmin, ymin, xmax, ymax = rot_poly.bounds
+    pad = offset * 2.0 + 1.0
+    rad_back = math.radians(angle_deg)
+    cos_a, sin_a = math.cos(rad_back), math.sin(rad_back)
+
+    for round_num, pass_idx in enumerate(pass_seq, start=1):
+        round_start_idx = len(vectors)
+        rows_data = slice_rotated_polygon_rows(
+            rot_poly, ymin, ymax, xmin - pad, xmax + pad,
+            step_mm=jump, y_offset_mm=pass_idx * offset,
+        )
+        for r_i, (_, y_curr, pieces) in enumerate(rows_data):
+            if not pieces:
+                continue
+            flip = ((pass_idx + r_i) % 2 == 1) if use_flip else (pass_idx % 2 == 1)
+            ordered_segs = [((sx1, y_curr), (sx0, y_curr)) for sx0, sx1 in reversed(pieces)] if flip else [
+                ((sx0, y_curr), (sx1, y_curr)) for sx0, sx1 in pieces
+            ]
+            for p_a, p_b in ordered_segs:
+                _append_hatch_segment(
+                    vectors, p_a, p_b, cos_a, sin_a, has_rot,
+                    min_len, p_val, v_val, part_cfg, zone, base_island_id, round_num,
+                )
         if emit_round_wait and order > 1 and part_cfg.wait_after_round_s > 0.0 and len(vectors) > round_start_idx:
             vectors[-1].after_wait_s += part_cfg.wait_after_round_s
 

@@ -18,7 +18,7 @@ import copy
 import math
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from shapely.geometry import LinearRing, MultiPolygon
+from shapely.geometry import LinearRing, MultiPolygon, Point, Polygon
 
 from ..cli_topology import _ensure_multipolygon
 from ..io_utils import ceil_to_decimals
@@ -356,6 +356,14 @@ def plan_polygon_spiral_hatch(
     else:
         domains = [(idx, MultiPolygon([poly])) for idx, poly in enumerate(infill_poly.geoms, start=1)]
 
+    thin_cfg = copy.copy(part_cfg)
+    thin_cfg.melt_strategy = 1
+    thin_cfg.thinwall_strategy = "medial"
+    thin_cfg.thinwall_threshold_mm = max(h, 0.05)
+    thin_cfg.thinwall_power_w = p_val
+    thin_cfg.thinwall_speed_mm_s = v_val
+    thin_cfg.pure_scan_mode = "full_line"
+
     all_vectors: List[ScanVector] = []
     for isl_id, dom in domains:
         if part_cfg.switch_contour == 1 and part_cfg.contour_loops > 0 and zone == "core":
@@ -370,45 +378,57 @@ def plan_polygon_spiral_hatch(
         anchor_xy: Optional[Tuple[float, float]] = None
         bxmin, bymin, bxmax, bymax = dom.bounds
         max_steps = max(2000, int(math.ceil(math.hypot(bxmax - bxmin, bymax - bymin) / h)) + 10)
-        for step in range(max_steps):
-            for poly in cur.geoms:
-                for ring in [poly.exterior, *list(poly.interiors)]:
-                    pts = _rotate_ring_coords(ring, simp_tol, anchor_xy, layer_num, step)
-                    ring_vecs = _polyline_to_safe_vectors(
-                        pts,
-                        part_cfg,
-                        zone=zone,
-                        power_w=p_val,
-                        speed_mm_s=v_val,
-                        island_id=isl_id,
-                        round_id=1,
-                        closed_ring=True,
-                    )
-                    if ring_vecs:
-                        dom_vecs.extend(ring_vecs)
-                        anchor_xy = (ring_vecs[-1].x2, ring_vecs[-1].y2)
+        # 基于偏置口袋树（Offset Pocket Tree）执行深度优先清袋，消除缩颈分裂后的跨腔乒乓空跳
+        stack: List[Tuple[Polygon, int]] = [(p, 0) for p in reversed(list(cur.geoms))]
+        while stack:
+            poly, step = stack.pop()
+            rings: List[LinearRing] = [poly.exterior]
+            if poly.interiors:
+                holes = list(poly.interiors)
+                if anchor_xy is not None and len(holes) > 1:
+                    ap = Point(anchor_xy)
+                    holes.sort(key=lambda r: float(r.distance(ap)))
+                rings.extend(holes)
 
-            nxt = _ensure_multipolygon(cur.buffer(-h, join_style="mitre", mitre_limit=2.5))
+            for ring in rings:
+                pts = _rotate_ring_coords(ring, simp_tol, anchor_xy, layer_num, step)
+                ring_vecs = _polyline_to_safe_vectors(
+                    pts,
+                    part_cfg,
+                    zone=zone,
+                    power_w=p_val,
+                    speed_mm_s=v_val,
+                    island_id=isl_id,
+                    round_id=1,
+                    closed_ring=True,
+                )
+                if ring_vecs:
+                    dom_vecs.extend(ring_vecs)
+                    anchor_xy = (ring_vecs[-1].x2, ring_vecs[-1].y2)
+
+            poly_mp = MultiPolygon([poly])
+            nxt = _ensure_multipolygon(poly_mp.buffer(-h, join_style="mitre", mitre_limit=2.5))
             if nxt.is_empty:
-                spine_area = _ensure_multipolygon(cur.buffer(-0.45 * h))
+                spine_area = _ensure_multipolygon(poly_mp.buffer(-0.45 * h))
             else:
-                spine_area = _ensure_multipolygon(cur.buffer(-0.45 * h).difference(nxt.buffer(h)))
+                spine_area = _ensure_multipolygon(poly_mp.buffer(-0.45 * h).difference(nxt.buffer(h)))
             if not spine_area.is_empty:
-                thin_cfg = copy.copy(part_cfg)
-                thin_cfg.melt_strategy = 1
-                thin_cfg.thinwall_strategy = "medial"
-                thin_cfg.thinwall_threshold_mm = max(h, 0.05)
-                thin_cfg.thinwall_power_w = p_val
-                thin_cfg.thinwall_speed_mm_s = v_val
-                thin_cfg.pure_scan_mode = "full_line"
                 for sv in plan_thin_wall_zone(spine_area, thin_cfg, layer_num=layer_num):
                     sv.zone = zone
                     sv.island_id = isl_id
                     sv.round_id = 1
                     dom_vecs.append(sv)
-            if nxt.is_empty:
-                break
-            cur = nxt
+                    anchor_xy = (sv.x2, sv.y2)
+
+            if nxt.is_empty or step + 1 >= max_steps:
+                continue
+
+            children = list(nxt.geoms)
+            if len(children) > 1 and anchor_xy is not None:
+                ap = Point(anchor_xy)
+                children.sort(key=lambda c: float(c.distance(ap)))
+            for child in reversed(children):
+                stack.append((child, step + 1))
 
         if outward and dom_vecs:
             dom_vecs = [

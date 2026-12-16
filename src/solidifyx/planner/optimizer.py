@@ -25,6 +25,8 @@ import math
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
+import numpy as np
+
 from ..models import PartConfig, ScanVector
 from .thermal_control import apply_short_vector_and_thermal_control
 
@@ -126,22 +128,25 @@ class _ScanBlock:
         )
 
 
-def _min_corner_dist(b1: _ScanBlock, b2: _ScanBlock) -> float:
-    """返回两块之间在任意入口/出口状态下的最小起止空跳距离（mm）。"""
-    best = float("inf")
-    for e_pt in b1.state_ends:
-        for s_pt in b2.state_starts:
-            d = math.hypot(s_pt[0] - e_pt[0], s_pt[1] - e_pt[1])
-            if d < best:
-                best = d
-    return best
+def _build_block_dist_matrix(blocks: List[_ScanBlock]) -> List[List[float]]:
+    """分块向量化预计算所有扫描块之间的最小起止空跳矩阵 `dist_mat[a][b]`。"""
+    m = len(blocks)
+    ends = np.asarray([b.state_ends for b in blocks], dtype=np.float64)
+    starts = np.asarray([b.state_starts for b in blocks], dtype=np.float64)
+    dist_mat = np.empty((m, m), dtype=np.float64)
+    chunk = 128
+    for r0 in range(0, m, chunk):
+        r1 = min(r0 + chunk, m)
+        diff = ends[r0:r1, None, :, None, :] - starts[None, :, None, :, :]
+        dist_mat[r0:r1, :] = np.hypot(diff[..., 0], diff[..., 1]).min(axis=(2, 3))
+    return dist_mat.tolist()
 
 
 def _tsp_order_band(
     blocks: List[_ScanBlock],
     prev_anchor_xy: Optional[Tuple[float, float]],
 ) -> List[_ScanBlock]:
-    """对单个气流带内的扫描块执行最近邻贪心构造 + 有界 2-opt 局部交换。"""
+    """对单个气流带内的扫描块执行最近邻贪心构造 + O(m²) 前缀和加速有界 2-opt 局部交换。"""
     m = len(blocks)
     if m <= 1:
         return blocks
@@ -159,9 +164,10 @@ def _tsp_order_band(
             best_idx = remaining[0]
             best_state = 0
             best_d = float("inf")
+            cx, cy = curr_xy
             for idx in remaining:
                 for s_idx, pt in enumerate(blocks[idx].state_starts):
-                    d = math.hypot(pt[0] - curr_xy[0], pt[1] - curr_xy[1])
+                    d = math.hypot(pt[0] - cx, pt[1] - cy)
                     if d < best_d:
                         best_d = d
                         best_idx = idx
@@ -174,29 +180,38 @@ def _tsp_order_band(
     if m <= 3:
         return [blocks[i] for i in order]
 
-    # 2) 有界 2-opt 交换（评估整段反转后的完整有向边代价，避免非对称反转误差）
+    # 2) O(m²) 非对称前缀和加速 2-opt（数学上与整段有向边重算 100% 等价）
+    dist_mat = _build_block_dist_matrix(blocks)
+    fwd_pref = [0.0] * m
+    rev_pref = [0.0] * m
+
+    def _refresh_prefixes() -> None:
+        acc_f = 0.0
+        acc_r = 0.0
+        for k in range(m - 1):
+            u, v = order[k], order[k + 1]
+            acc_f += dist_mat[u][v]
+            acc_r += dist_mat[v][u]
+            fwd_pref[k + 1] = acc_f
+            rev_pref[k + 1] = acc_r
+
+    _refresh_prefixes()
     max_iters = 50
+    max_span = 120 if m > 280 else m
     for _ in range(max_iters):
         improved = False
         for i in range(1, m - 1):
-            for j in range(i + 1, m):
-                span_lo = i - 1
-                span_hi = min(j + 1, m - 1)
-                curr_cost = sum(
-                    _min_corner_dist(blocks[order[k]], blocks[order[k + 1]])
-                    for k in range(span_lo, span_hi)
-                )
-                rev_seq = (
-                    [order[i - 1]]
-                    + list(reversed(order[i : j + 1]))
-                    + ([order[j + 1]] if j + 1 < m else [])
-                )
-                new_cost = sum(
-                    _min_corner_dist(blocks[rev_seq[k]], blocks[rev_seq[k + 1]])
-                    for k in range(len(rev_seq) - 1)
-                )
+            j_limit = min(m, i + max_span + 1)
+            prev_node = order[i - 1]
+            for j in range(i + 1, j_limit):
+                oi, oj = order[i], order[j]
+                tail_curr = dist_mat[oj][order[j + 1]] if j + 1 < m else 0.0
+                tail_new = dist_mat[oi][order[j + 1]] if j + 1 < m else 0.0
+                curr_cost = dist_mat[prev_node][oi] + (fwd_pref[j] - fwd_pref[i]) + tail_curr
+                new_cost = dist_mat[prev_node][oj] + (rev_pref[j] - rev_pref[i]) + tail_new
                 if new_cost + 1e-6 < curr_cost:
                     order[i : j + 1] = reversed(order[i : j + 1])
+                    _refresh_prefixes()
                     improved = True
         if not improved:
             break
@@ -348,52 +363,76 @@ def optimize_scan_path(
             return res_blocks
         return _tsp_order_band(sub_blocks, start_anchor) if part_cfg.switch_tsp_sort == 1 else sub_blocks
 
-    # 多轮隔行线扫 / 多轮点熔严格锁死各 zone 内的 round_id 轮次先后，不把回形线等非轮次块卷入跨岛分桶
+    # 多轮隔行线扫 / 多轮点熔严格锁死各 zone 内的 round_id 轮次先后；开启逆风时按全局轮次融合排序
     if multi_round_line or multi_round_spot:
         ordered_blocks: List[_ScanBlock] = []
         anchor: Optional[Tuple[float, float]] = None
-
-        non_round_blocks = [b for b in blocks if b.round_id <= 0]
-        if non_round_blocks:
-            sub_non = _order_band_group(non_round_blocks, anchor)
-            ordered_blocks.extend(sub_non)
-            anchor = sub_non[-1].state_ends[0]
-
-        round_blocks = [b for b in blocks if b.round_id > 0]
         zone_distinct_rounds: Dict[str, Set[int]] = {}
-        round_buckets: Dict[Tuple[str, int], List[_ScanBlock]] = {}
-        round_order: List[Tuple[str, int]] = []
-        for blk in round_blocks:
-            zone_distinct_rounds.setdefault(blk.zone, set()).add(blk.round_id)
-            rkey = (blk.zone, blk.round_id)
-            if rkey not in round_buckets:
-                round_buckets[rkey] = []
-                round_order.append(rkey)
-            round_buckets[rkey].append(blk)
+        for blk in blocks:
+            if blk.round_id > 0:
+                zone_distinct_rounds.setdefault(blk.zone, set()).add(blk.round_id)
 
-        for rkey in round_order:
-            orig_bucket = round_buckets[rkey]
-            sub_ordered = _order_band_group(orig_bucket, anchor)
+        def _transfer_zone_round_waits(orig_bucket: List[_ScanBlock], sub_ordered: List[_ScanBlock]) -> None:
             w = part_cfg.wait_after_round_s
-            is_zone_multi_round = len(zone_distinct_rounds.get(rkey[0], ())) > 1
-            if (
-                w > 0.0
-                and is_zone_multi_round
-                and len(sub_ordered) > 1
-                and sub_ordered[-1] is not orig_bucket[-1]
-                and orig_bucket[-1].states
-                and orig_bucket[-1].states[0]
-                and orig_bucket[-1].states[0][-1].after_wait_s >= w - 1e-9
-            ):
-                for st in orig_bucket[-1].states:
-                    if st and st[-1].after_wait_s >= w - 1e-9:
-                        st[-1].after_wait_s = max(0.0, st[-1].after_wait_s - w)
-                for st in sub_ordered[-1].states:
-                    if st:
-                        st[-1].after_wait_s += w
-            ordered_blocks.extend(sub_ordered)
-            if sub_ordered:
-                anchor = sub_ordered[-1].state_ends[0]
+            if w <= 0.0 or len(sub_ordered) <= 1:
+                return
+            zones_in_bucket = {b.zone for b in orig_bucket if b.round_id > 0}
+            for z in zones_in_bucket:
+                if len(zone_distinct_rounds.get(z, ())) <= 1:
+                    continue
+                orig_z = [b for b in orig_bucket if b.zone == z and b.round_id > 0]
+                new_z = [b for b in sub_ordered if b.zone == z and b.round_id > 0]
+                if (
+                    len(new_z) > 1
+                    and new_z[-1] is not orig_z[-1]
+                    and orig_z[-1].states
+                    and orig_z[-1].states[0]
+                    and orig_z[-1].states[0][-1].after_wait_s >= w - 1e-9
+                ):
+                    for st in orig_z[-1].states:
+                        if st and st[-1].after_wait_s >= w - 1e-9:
+                            st[-1].after_wait_s = max(0.0, st[-1].after_wait_s - w)
+                    for st in new_z[-1].states:
+                        if st:
+                            st[-1].after_wait_s += w
+
+        if part_cfg.switch_upwind_sort == 1:
+            global_buckets: Dict[int, List[_ScanBlock]] = {}
+            for blk in blocks:
+                g_round = 1 if blk.round_id <= 0 else blk.round_id
+                global_buckets.setdefault(g_round, []).append(blk)
+            for g_round in sorted(global_buckets.keys()):
+                orig_bucket = global_buckets[g_round]
+                sub_ordered = _order_band_group(orig_bucket, anchor)
+                _transfer_zone_round_waits(orig_bucket, sub_ordered)
+                ordered_blocks.extend(sub_ordered)
+                if sub_ordered:
+                    anchor = sub_ordered[-1].state_ends[0]
+        else:
+            non_round_blocks = [b for b in blocks if b.round_id <= 0]
+            if non_round_blocks:
+                sub_non = _order_band_group(non_round_blocks, anchor)
+                ordered_blocks.extend(sub_non)
+                anchor = sub_non[-1].state_ends[0]
+
+            round_buckets: Dict[Tuple[str, int], List[_ScanBlock]] = {}
+            round_order: List[Tuple[str, int]] = []
+            for blk in blocks:
+                if blk.round_id <= 0:
+                    continue
+                rkey = (blk.zone, blk.round_id)
+                if rkey not in round_buckets:
+                    round_buckets[rkey] = []
+                    round_order.append(rkey)
+                round_buckets[rkey].append(blk)
+
+            for rkey in round_order:
+                orig_bucket = round_buckets[rkey]
+                sub_ordered = _order_band_group(orig_bucket, anchor)
+                _transfer_zone_round_waits(orig_bucket, sub_ordered)
+                ordered_blocks.extend(sub_ordered)
+                if sub_ordered:
+                    anchor = sub_ordered[-1].state_ends[0]
     else:
         ordered_blocks = _order_band_group(blocks, None)
 

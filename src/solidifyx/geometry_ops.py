@@ -21,6 +21,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from shapely import contains_xy
 from shapely.geometry import LineString, MultiPolygon, Polygon
 from shapely.ops import unary_union
 
@@ -206,6 +207,62 @@ def _morphological_skin_filter(skin_poly: MultiPolygon, min_skin_width_mm: float
     return _ensure_multipolygon(reopened.intersection(skin_poly))
 
 
+def _contour_net_offset_mm(part_cfg: PartConfig) -> float:
+    """计算轮廓剥壳向内净缩进距离（mm），供连续斜壁表皮深度穿透换算。"""
+    if part_cfg.switch_contour == 1 and part_cfg.contour_loops > 0:
+        band = part_cfg.beam_compensation_mm + part_cfg.contour_loops * part_cfg.contour_spacing_mm
+        net_off = min(-band + part_cfg.contour_hatch_overlap_mm, -part_cfg.beam_compensation_mm)
+        return max(-net_off, 0.0)
+    return max(part_cfg.beam_compensation_mm, 0.0)
+
+
+def _filter_skin_slivers(geom: MultiPolygon, min_tol_mm: float = 0.001) -> MultiPolygon:
+    """剔除几何作差产生的微米级浮点细丝伪影。"""
+    if geom.is_empty:
+        return MultiPolygon()
+    kept = [g for g in geom.geoms if g.area > 1e-6 and not g.buffer(-min_tol_mm).is_empty]
+    return _ensure_multipolygon(unary_union(kept)) if kept else MultiPolygon()
+
+
+def _down_ref_union(
+    window: SlidingSliceWindow,
+    support_window: Optional[SlidingSliceWindow],
+    ref_lyr: int,
+) -> MultiPolygon:
+    """合并参考层的实体截面、单文件支撑与独立支撑包络。"""
+    pieces = [
+        window.get_slice(ref_lyr),
+        window.get_support_slice(ref_lyr),
+        window.get_open_support_buffer(ref_lyr),
+    ]
+    if support_window is not None:
+        pieces.append(support_window.get_slice(ref_lyr))
+        pieces.append(support_window.get_open_support_buffer(ref_lyr))
+    non_empty = [g for g in pieces if not g.is_empty]
+    return _ensure_multipolygon(unary_union(non_empty)) if non_empty else MultiPolygon()
+
+
+def _cap_overhang_contour_power(
+    contour_vecs: List[ScanVector],
+    raw_active_down: MultiPolygon,
+    c_setback: float,
+    part_cfg: PartConfig,
+) -> None:
+    """对落入悬垂外边界的轮廓矢量按 Down-skin 线能量上限降载，抑制悬垂外缘过烧。"""
+    e_down = part_cfg.downskin_power_w / max(part_cfg.downskin_speed_mm_s, 1e-6)
+    e_cont = part_cfg.power_contour_w / max(part_cfg.scan_speed_contour_mm_s, 1e-6)
+    if e_cont <= e_down + 1e-9 or raw_active_down.is_empty:
+        return
+    scale_p = max(e_down / e_cont, 0.25)
+    overhang_rim = _ensure_multipolygon(raw_active_down.buffer(c_setback + 0.04, join_style="round"))
+    if overhang_rim.is_empty:
+        return
+    for cv in contour_vecs:
+        mx, my = 0.5 * (cv.x1 + cv.x2), 0.5 * (cv.y1 + cv.y2)
+        if contains_xy(overhang_rim, mx, my):
+            cv.power_w = min(cv.power_w, max(5.0, cv.power_w * scale_p))
+
+
 def classify_layer_zones(
     window: SlidingSliceWindow,
     part_cfg: PartConfig,
@@ -213,207 +270,169 @@ def classify_layer_zones(
     effective_thickness_um: Sequence[float],
     support_window: Optional[SlidingSliceWindow] = None,
 ) -> Tuple[List[ScanVector], LayerZones]:
-    """执行第 `layer_num` 层的串行剥壳与四维工艺特征分类。
-
-    参数：
-        window: 实体切片滑动窗口缓存。
-        part_cfg: 单零件工艺配置。
-        layer_num: 当前全局整数层号。
-        effective_thickness_um: 全局逐层层厚序列（um）。
-        support_window: 可选配套支撑切片滑动窗口（用于在 Down-skin 判定中视为已支撑区）。
-
-    返回：
-        `(contour_vectors, LayerZones)` 二元组。
-    """
+    """执行第 `layer_num` 层的串行剥壳与四维工艺特征分类。"""
     m_down = max(part_cfg.downskin_layers, 0)
     m_up = max(part_cfg.upskin_layers, 0)
-    window.advance_to(layer_num, m_down, m_up)
+    c_setback = _contour_net_offset_mm(part_cfg)
+    h_nom = _layer_thickness_mm(effective_thickness_um, layer_num)
+    target_z_mm = c_setback + 1.6 * max(part_cfg.min_skin_width_mm, 0.12)
+    slope_steps = min(12, max(1, int(math.ceil(target_z_mm / max(h_nom, 0.005)))))
+    win_down = max(m_down, slope_steps if m_down >= 1 else 0)
+    win_up = max(m_up, slope_steps if m_up >= 1 else 0)
+    window.advance_to(layer_num, win_down, win_up)
     if support_window is not None:
-        support_window.advance_to(layer_num, m_down, 0)
+        support_window.advance_to(layer_num, win_down, 0)
 
     slice_poly = window.get_slice(layer_num)
     if slice_poly.is_empty:
         empty_mp = MultiPolygon()
-        return [], LayerZones(
-            raw_solid=empty_mp,
-            contour_domain=empty_mp,
-            infill_domain=empty_mp,
-            thinwall=empty_mp,
-            downskin=empty_mp,
-            upskin=empty_mp,
-            core=empty_mp,
-        )
+        return [], LayerZones(empty_mp, empty_mp, empty_mp, empty_mp, empty_mp, empty_mp, empty_mp)
 
-    # 未启用自适应分区时退化为统一 Core 填充（保持与 Milestone 1 一致）
     if part_cfg.switch_adaptive_zoning != 1:
-        contour_vecs, infill_poly = extract_contours_and_infill_domain(
-            slice_poly, part_cfg, layer_num
-        )
+        contour_vecs, infill_poly = extract_contours_and_infill_domain(slice_poly, part_cfg, layer_num)
         empty_mp = MultiPolygon()
-        return contour_vecs, LayerZones(
-            raw_solid=slice_poly,
-            contour_domain=slice_poly,
-            infill_domain=infill_poly,
-            thinwall=empty_mp,
-            downskin=empty_mp,
-            upskin=empty_mp,
-            core=infill_poly,
-        )
+        return contour_vecs, LayerZones(slice_poly, slice_poly, infill_poly, empty_mp, empty_mp, empty_mp, infill_poly)
 
-    # 1) 薄壁与锐角预剥离：保证薄壁不再被轮廓 + 横向填充重复扫描
+    # 1) 薄壁与锐角预剥离；2) 完整轮廓外表面剥壳（不切内部接根）与净填充域
     thinwall, thick_body = _extract_thin_wall_region(slice_poly, part_cfg)
-
-    # 2) 对扣除薄壁后的主体生成多圈偏置轮廓，并得到净填充域 S_infill
     if not thick_body.is_empty:
-        contour_vecs, infill_raw = extract_contours_and_infill_domain(
-            thick_body, part_cfg, layer_num
-        )
-        infill_domain = (
-            _ensure_multipolygon(infill_raw.difference(thinwall))
-            if not thinwall.is_empty
-            else infill_raw
+        contour_vecs, infill_domain = extract_contours_and_infill_domain(
+            thick_body, part_cfg, layer_num, full_slice_poly=slice_poly
         )
     else:
-        contour_vecs = []
-        infill_domain = MultiPolygon()
+        contour_vecs, infill_domain = [], MultiPolygon()
 
-    # 若薄壁与主体邻接，微扩 zone_overlap 以确保薄壁扫描道可靠锚定入主体
     if not thinwall.is_empty and not infill_domain.is_empty and part_cfg.zone_overlap_mm > EPSILON:
         thinwall = _ensure_multipolygon(
-            thinwall.buffer(part_cfg.zone_overlap_mm, join_style="mitre", mitre_limit=2.2)
-            .intersection(slice_poly)
+            thinwall.buffer(part_cfg.zone_overlap_mm, join_style="mitre", mitre_limit=2.2).intersection(slice_poly)
         )
 
     alpha_deg = min(max(part_cfg.overhang_angle_threshold_deg, 5.0), 85.0)
     cot_alpha = 1.0 / math.tan(math.radians(alpha_deg))
-
     present_layers = sorted(window.layer_spans.keys())
     cur_pos = present_layers.index(layer_num) if layer_num in window.layer_spans else -1
 
-    # 3) 悬垂下表面（Down-skin）：首层直接着陆于金属基板（k=1），不判为粉床悬垂
+    # 3) 悬垂下表面（Down-skin）：同基准外轮廓判悬垂 + 连续斜壁物理深度穿透 + 悬垂轮廓降载
     downskin = MultiPolygon()
-    if not infill_domain.is_empty and m_down >= 1 and layer_num > 1 and cur_pos != 0:
-        n_check = min(m_down, cur_pos if cur_pos > 0 else layer_num - 1)
-        supported_intersection: Optional[MultiPolygon] = None
-        cum_thick_mm = 0.0
-        upper_lyr = layer_num
+    if m_down >= 1 and layer_num > 1 and cur_pos != 0:
+        max_avail = cur_pos if cur_pos > 0 else (layer_num - 1)
+        n_check = min(m_down, max_avail)
+        supported_m: Optional[MultiPolygon] = None
+        cum_thick_mm, upper_lyr, last_ref = 0.0, layer_num, layer_num
         for step in range(1, n_check + 1):
-            ref_lyr = present_layers[cur_pos - step] if cur_pos > 0 else (layer_num - step)
-            for k in range(ref_lyr + 1, upper_lyr + 1):
+            last_ref = present_layers[cur_pos - step] if cur_pos > 0 else (layer_num - step)
+            for k in range(last_ref + 1, upper_lyr + 1):
                 cum_thick_mm += _layer_thickness_mm(effective_thickness_um, k)
-            upper_lyr = ref_lyr
-            delta_i = cum_thick_mm * cot_alpha
-            pieces = [
-                window.get_slice(ref_lyr),
-                window.get_support_slice(ref_lyr),
-                window.get_open_support_buffer(ref_lyr),
-            ]
-            if support_window is not None:
-                pieces.append(support_window.get_slice(ref_lyr))
-                pieces.append(support_window.get_open_support_buffer(ref_lyr))
-            non_empty = [g for g in pieces if not g.is_empty]
-            prev_poly = _ensure_multipolygon(unary_union(non_empty)) if non_empty else MultiPolygon()
-            env_i = (
-                _ensure_multipolygon(prev_poly.buffer(delta_i, join_style="round"))
-                if not prev_poly.is_empty
-                else MultiPolygon()
-            )
-            if supported_intersection is None:
-                supported_intersection = env_i
-            else:
-                supported_intersection = _ensure_multipolygon(
-                    supported_intersection.intersection(env_i)
-                )
-            if supported_intersection.is_empty:
+            upper_lyr = last_ref
+            prev_poly = _down_ref_union(window, support_window, last_ref)
+            env_i = _ensure_multipolygon(prev_poly.buffer(cum_thick_mm * cot_alpha, join_style="round")) if not prev_poly.is_empty else MultiPolygon()
+            supported_m = env_i if supported_m is None else _ensure_multipolygon(supported_m.intersection(env_i))
+            if supported_m.is_empty:
                 break
 
-        if supported_intersection is None or supported_intersection.is_empty:
-            d_raw = infill_domain
-        else:
-            d_raw = _ensure_multipolygon(infill_domain.difference(supported_intersection))
-        downskin = _morphological_skin_filter(d_raw, part_cfg.min_skin_width_mm)
+        raw_active_down = _filter_skin_slivers(
+            slice_poly if (supported_m is None or supported_m.is_empty) else _ensure_multipolygon(slice_poly.difference(supported_m))
+        )
+        if not raw_active_down.is_empty:
+            if not infill_domain.is_empty:
+                d_direct = infill_domain if (supported_m is None or supported_m.is_empty) else _ensure_multipolygon(infill_domain.difference(supported_m))
+                d_comb = d_direct
+                n_deep = min(slope_steps, max_avail)
+                if n_deep > n_check:
+                    cum_z, up_l, ref_deep = cum_thick_mm, last_ref, last_ref
+                    for step in range(n_check + 1, n_deep + 1):
+                        ref_deep = present_layers[cur_pos - step] if cur_pos > 0 else (layer_num - step)
+                        for k in range(ref_deep + 1, up_l + 1):
+                            cum_z += _layer_thickness_mm(effective_thickness_um, k)
+                        up_l = ref_deep
+                        if cum_z >= target_z_mm - 1e-6:
+                            break
+                    prev_deep = _down_ref_union(window, support_window, ref_deep)
+                    env_deep = _ensure_multipolygon(prev_deep.buffer(cum_z * cot_alpha, join_style="round")) if not prev_deep.is_empty else MultiPolygon()
+                    deep_unsp = _filter_skin_slivers(slice_poly if env_deep.is_empty else _ensure_multipolygon(slice_poly.difference(env_deep)))
+                    if not deep_unsp.is_empty:
+                        gate = _ensure_multipolygon(raw_active_down.buffer(c_setback + cum_z * cot_alpha + 0.35, join_style="round"))
+                        d_slope = slice_poly if prev_deep.is_empty else _ensure_multipolygon(slice_poly.difference(prev_deep))
+                        d_slope_infill = _ensure_multipolygon(d_slope.intersection(gate).intersection(infill_domain))
+                        if not d_slope_infill.is_empty:
+                            d_comb = _ensure_multipolygon(unary_union([d_direct, d_slope_infill]))
+                downskin = _morphological_skin_filter(d_comb, part_cfg.min_skin_width_mm)
+            if contour_vecs and part_cfg.switch_contour == 1:
+                _cap_overhang_contour_power(contour_vecs, raw_active_down, c_setback, part_cfg)
 
-    # 4) 上表面（Up-skin）：当总层数 > m_down + m_up 时，超出 layer_end 视为空腔从而识别顶面层
+    # 4) 上表面（Up-skin）：同基准外轮廓判顶面/退台 + 连续浅斜顶面深度穿透
     upskin = MultiPolygon()
     total_part_layers = max(len(present_layers) if cur_pos >= 0 else (part_cfg.layer_end - part_cfg.layer_start + 1), 1)
     treat_beyond_end_as_air = total_part_layers > (m_down + m_up)
     if not infill_domain.is_empty and m_up >= 1:
-        covered_intersection: Optional[MultiPolygon] = None
-        cum_thick_mm = 0.0
-        checked_any = False
-        lower_lyr = layer_num
+        covered_m: Optional[MultiPolygon] = None
+        cum_up_mm, lower_lyr, checked_any = 0.0, layer_num, False
+        last_up_lyr, last_beyond = layer_num, False
         for step in range(1, m_up + 1):
-            if cur_pos >= 0:
-                if cur_pos + step < len(present_layers):
-                    target_lyr = present_layers[cur_pos + step]
-                    is_beyond = False
-                else:
-                    target_lyr = layer_num + step
-                    is_beyond = True
-            else:
-                target_lyr = layer_num + step
-                is_beyond = target_lyr > part_cfg.layer_end
+            target_lyr = present_layers[cur_pos + step] if (cur_pos >= 0 and cur_pos + step < len(present_layers)) else (layer_num + step)
+            is_beyond = (cur_pos >= 0 and cur_pos + step >= len(present_layers)) or (cur_pos < 0 and target_lyr > part_cfg.layer_end)
             if is_beyond and not treat_beyond_end_as_air:
                 continue
             checked_any = True
+            last_up_lyr, last_beyond = target_lyr, is_beyond
             for k in range(lower_lyr + 1, target_lyr + 1):
-                cum_thick_mm += _layer_thickness_mm(effective_thickness_um, k)
+                cum_up_mm += _layer_thickness_mm(effective_thickness_um, k)
             lower_lyr = target_lyr
-            delta_j = cum_thick_mm * cot_alpha
             next_poly = MultiPolygon() if is_beyond else window.get_slice(target_lyr)
-            env_j = (
-                _ensure_multipolygon(next_poly.buffer(delta_j, join_style="round"))
-                if not next_poly.is_empty
-                else MultiPolygon()
-            )
-            if covered_intersection is None:
-                covered_intersection = env_j
-            else:
-                covered_intersection = _ensure_multipolygon(covered_intersection.intersection(env_j))
-            if covered_intersection.is_empty:
+            env_j = _ensure_multipolygon(next_poly.buffer(cum_up_mm * cot_alpha, join_style="round")) if not next_poly.is_empty else MultiPolygon()
+            covered_m = env_j if covered_m is None else _ensure_multipolygon(covered_m.intersection(env_j))
+            if covered_m.is_empty:
                 break
 
         if checked_any:
-            if covered_intersection is None or covered_intersection.is_empty:
-                u_raw = infill_domain
-            else:
-                u_raw = _ensure_multipolygon(infill_domain.difference(covered_intersection))
-            u_filtered = _morphological_skin_filter(u_raw, part_cfg.min_skin_width_mm)
-            # 优先级: Down-skin > Up-skin
-            upskin = (
-                _ensure_multipolygon(u_filtered.difference(downskin))
-                if not downskin.is_empty
-                else u_filtered
+            raw_active_up = _filter_skin_slivers(
+                slice_poly if (covered_m is None or covered_m.is_empty) else _ensure_multipolygon(slice_poly.difference(covered_m))
             )
+            if not raw_active_up.is_empty:
+                u_direct = infill_domain if (covered_m is None or covered_m.is_empty) else _ensure_multipolygon(infill_domain.difference(covered_m))
+                u_comb = u_direct
+                if slope_steps > m_up and not last_beyond:
+                    cum_z_up, lo_l = cum_up_mm, last_up_lyr
+                    deep_up_lyr, deep_beyond = last_up_lyr, False
+                    for step in range(m_up + 1, slope_steps + 1):
+                        t_lyr = present_layers[cur_pos + step] if (cur_pos >= 0 and cur_pos + step < len(present_layers)) else (layer_num + step)
+                        is_b = (cur_pos >= 0 and cur_pos + step >= len(present_layers)) or (cur_pos < 0 and t_lyr > part_cfg.layer_end)
+                        if is_b and not treat_beyond_end_as_air:
+                            break
+                        deep_up_lyr, deep_beyond = t_lyr, is_b
+                        for k in range(lo_l + 1, t_lyr + 1):
+                            cum_z_up += _layer_thickness_mm(effective_thickness_um, k)
+                        lo_l = t_lyr
+                        if is_b or cum_z_up >= target_z_mm - 1e-6:
+                            break
+                    if deep_up_lyr != last_up_lyr or deep_beyond:
+                        next_deep = MultiPolygon() if deep_beyond else window.get_slice(deep_up_lyr)
+                        env_up_d = _ensure_multipolygon(next_deep.buffer(cum_z_up * cot_alpha, join_style="round")) if not next_deep.is_empty else MultiPolygon()
+                        deep_uncov = _filter_skin_slivers(slice_poly if env_up_d.is_empty else _ensure_multipolygon(slice_poly.difference(env_up_d)))
+                        if not deep_uncov.is_empty:
+                            gate_up = _ensure_multipolygon(raw_active_up.buffer(c_setback + cum_z_up * cot_alpha + 0.35, join_style="round"))
+                            u_slope = slice_poly if next_deep.is_empty else _ensure_multipolygon(slice_poly.difference(next_deep))
+                            u_slope_infill = _ensure_multipolygon(u_slope.intersection(gate_up).intersection(infill_domain))
+                            if not u_slope_infill.is_empty:
+                                u_comb = _ensure_multipolygon(unary_union([u_direct, u_slope_infill]))
+                u_filtered = _morphological_skin_filter(u_comb, part_cfg.min_skin_width_mm)
+                upskin = _ensure_multipolygon(u_filtered.difference(downskin)) if not downskin.is_empty else u_filtered
 
     # 5) 核心实体区（Core）与可选 Hull-Core 隔层合并
     core = _ensure_multipolygon(infill_domain.difference(downskin.union(upskin)))
-
     if part_cfg.zone_overlap_mm > EPSILON and not infill_domain.is_empty:
         if not downskin.is_empty and not core.is_empty:
             downskin = _ensure_multipolygon(
-                downskin.buffer(part_cfg.zone_overlap_mm, join_style="mitre", mitre_limit=2.0)
-                .intersection(infill_domain)
+                downskin.buffer(part_cfg.zone_overlap_mm, join_style="mitre", mitre_limit=2.0).intersection(infill_domain)
             )
         if not upskin.is_empty and not core.is_empty:
             upskin = _ensure_multipolygon(
-                upskin.buffer(part_cfg.zone_overlap_mm, join_style="mitre", mitre_limit=2.0)
-                .intersection(infill_domain)
-                .difference(downskin)
+                upskin.buffer(part_cfg.zone_overlap_mm, join_style="mitre", mitre_limit=2.0).intersection(infill_domain).difference(downskin)
             )
 
-    # Hull-Core 隔层合并：保留轮廓与表皮逐层精细扫描，Core 仅按周期层高功率合并扫描
     if part_cfg.core_combine_layers > 1:
         d_layer = layer_num - part_cfg.layer_start + 1
         if d_layer % part_cfg.core_combine_layers != 0 and layer_num != part_cfg.layer_end:
             core = MultiPolygon()
 
-    return contour_vecs, LayerZones(
-        raw_solid=slice_poly,
-        contour_domain=thick_body,
-        infill_domain=infill_domain,
-        thinwall=thinwall,
-        downskin=downskin,
-        upskin=upskin,
-        core=core,
-    )
+    return contour_vecs, LayerZones(slice_poly, thick_body, infill_domain, thinwall, downskin, upskin, core)

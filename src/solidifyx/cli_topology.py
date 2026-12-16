@@ -17,6 +17,7 @@ import math
 import struct
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
+from shapely import STRtree
 from shapely.geometry import LineString, MultiPolygon, Polygon
 from shapely.ops import unary_union
 from shapely.validation import make_valid
@@ -348,12 +349,19 @@ def reconstruct_multipolygon(rings: Sequence[Sequence[Tuple[float, float]]]) -> 
     depths: List[int] = [0] * n
     parents: List[Optional[int]] = [None] * n
 
+    ring_polys = [item[2] for item in valid_rings]
+    tree = STRtree(ring_polys) if n >= 20 else None
     for i in range(n):
-        poly_i = valid_rings[i][2]
+        poly_i = ring_polys[i]
         bi = poly_i.bounds
+        cand_indices = (
+            sorted(int(j) for j in tree.query(poly_i) if int(j) < i)
+            if tree is not None
+            else range(i)
+        )
         ancestors: List[int] = []
-        for j in range(i):
-            pj = valid_rings[j][2]
+        for j in cand_indices:
+            pj = ring_polys[j]
             bj = pj.bounds
             if bi[0] < bj[0] - 1e-6 or bi[1] < bj[1] - 1e-6 or bi[2] > bj[2] + 1e-6 or bi[3] > bj[3] + 1e-6:
                 continue

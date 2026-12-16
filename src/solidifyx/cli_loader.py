@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import struct
@@ -226,9 +227,14 @@ def index_cli_file(file_path: str) -> CliFileIndex:
     footprint_polys: List[Polygon] = []
     xmin, ymin = float("inf"), float("inf")
     xmax, ymax = float("-inf"), float("-inf")
+    seen_chunks: Set[bytes] = set()
 
     for sp in spans:
         chunk = raw_bytes[sp.start_offset : sp.end_offset]
+        chunk_sig = hashlib.blake2b(chunk, digest_size=16).digest()
+        if chunk_sig in seen_chunks:
+            continue
+        seen_chunks.add(chunk_sig)
         if is_binary:
             closed, open_pl, hatches = _parse_binary_layer_payload(chunk, units_mm)
         else:

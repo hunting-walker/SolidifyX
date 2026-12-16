@@ -221,10 +221,48 @@ def _extract_ordered_chains(verts: np.ndarray, adj: Dict[int, Set[int]]) -> List
     return chains
 
 
+def _extend_leaf_chains(
+    poly: Polygon,
+    chains: List[List[Tuple[float, float]]],
+    d_first: float,
+) -> List[List[Tuple[float, float]]]:
+    """对非闭合中轴链的自由叶端沿切向适度延展至安全补偿边界内，避免盲端欠熔。"""
+    inner_safe = poly.buffer(-max(d_first, 0.015), join_style="mitre", mitre_limit=2.2)
+    if inner_safe.is_empty:
+        return chains
+    boundary = poly.boundary
+    out: List[List[Tuple[float, float]]] = []
+    for ch in chains:
+        if len(ch) < 2 or math.hypot(ch[0][0] - ch[-1][0], ch[0][1] - ch[-1][1]) <= EPSILON:
+            out.append(ch)
+            continue
+        pts = list(ch)
+        for end_idx, nbr_idx in ((0, 1), (-1, -2)):
+            px, py = pts[end_idx]
+            nx, ny = pts[nbr_idx]
+            dx, dy = px - nx, py - ny
+            seg_l = math.hypot(dx, dy)
+            if seg_l <= EPSILON:
+                continue
+            r_loc = float(boundary.distance(Point(px, py)))
+            ext = 0.65 * r_loc
+            if ext <= 0.01:
+                continue
+            ux, uy = dx / seg_l, dy / seg_l
+            for frac in (1.0, 0.5):
+                cand = (px + ext * frac * ux, py + ext * frac * uy)
+                if inner_safe.covers(LineString([(px, py), cand])):
+                    pts[end_idx] = cand
+                    break
+        out.append(pts)
+    return out
+
+
 def _chain_to_safe_vectors(
     coords: Sequence[Tuple[float, float]],
     part_cfg: PartConfig,
     island_id: int,
+    closed_ring: bool = False,
 ) -> List[ScanVector]:
     """对简化后的中轴折线合并过短微段并转换为安全 `ScanVector`。"""
     if len(coords) < 2:
@@ -234,13 +272,14 @@ def _chain_to_safe_vectors(
     if len(simp) < 2:
         return []
 
-    closed_ring = (
+    is_closed = closed_ring or (
         len(simp) >= 3
         and math.hypot(simp[0][0] - simp[-1][0], simp[0][1] - simp[-1][1]) <= EPSILON
     )
     min_len = max(part_cfg.short_vec_min_len_mm, 0.002)
     merged: List[Tuple[float, float]] = [simp[0]]
-    for pt in simp[1:]:
+    body = simp[1:-1] if is_closed else simp[1:]
+    for pt in body:
         lx, ly = merged[-1]
         if math.hypot(pt[0] - lx, pt[1] - ly) >= min_len:
             rx1, ry1 = quantize_coord_mm(lx), quantize_coord_mm(ly)
@@ -248,17 +287,20 @@ def _chain_to_safe_vectors(
             if rx1 != rx2 or ry1 != ry2:
                 merged.append(pt)
 
-    if closed_ring and len(merged) >= 3 and merged[-1] != simp[-1]:
-        sx, sy = merged[-2]
-        ex, ey = simp[-1]
-        if math.hypot(ex - sx, ey - sy) >= min_len and (
-            quantize_coord_mm(sx) != quantize_coord_mm(ex)
-            or quantize_coord_mm(sy) != quantize_coord_mm(ey)
-        ):
-            merged[-1] = (ex, ey)
-
-    # 若末点被滤除但距终点较远，替换末点以保住轮廓末端长度
-    if len(merged) == 1:
+    if is_closed:
+        while len(merged) >= 2:
+            lx, ly = merged[-1]
+            sx, sy = merged[0]
+            if math.hypot(sx - lx, sy - ly) >= min_len and (
+                quantize_coord_mm(lx) != quantize_coord_mm(sx)
+                or quantize_coord_mm(ly) != quantize_coord_mm(sy)
+            ):
+                break
+            merged.pop()
+        if len(merged) < 3:
+            return []
+        merged.append(merged[0])
+    elif len(merged) == 1:
         sx, sy = merged[0]
         ex, ey = simp[-1]
         if math.hypot(ex - sx, ey - sy) >= min_len and (
@@ -273,10 +315,7 @@ def _chain_to_safe_vectors(
         x2, y2 = merged[i + 1]
         vectors.append(
             ScanVector(
-                x1=x1,
-                y1=y1,
-                x2=x2,
-                y2=y2,
+                x1=x1, y1=y1, x2=x2, y2=y2,
                 power_w=part_cfg.thinwall_power_w,
                 speed_or_dwell=part_cfg.thinwall_speed_mm_s,
                 before_wait_s=part_cfg.wait_before_melt_s,
@@ -289,22 +328,32 @@ def _chain_to_safe_vectors(
     return vectors
 
 
+def _medial_vectors_for_poly(
+    poly: Polygon,
+    part_cfg: PartConfig,
+    delta_s: float,
+    d_first: float,
+    comp_idx: int,
+) -> List[ScanVector]:
+    """提取单个薄壁多边形的剪枝中轴线扫向量。"""
+    verts, adj = _extract_voronoi_graph(poly, delta_s=delta_s)
+    pruned_adj = _prune_voronoi_spurs(
+        poly, verts, adj, delta_s=delta_s, w_thin_mm=part_cfg.thinwall_threshold_mm
+    )
+    chains = _extend_leaf_chains(poly, _extract_ordered_chains(verts, pruned_adj), d_first)
+    out: List[ScanVector] = []
+    for ch in chains:
+        out.extend(_chain_to_safe_vectors(ch, part_cfg, island_id=comp_idx))
+    return out
+
+
 def plan_thin_wall_zone(
     thin_poly: MultiPolygon,
     part_cfg: PartConfig,
     layer_num: int,
     time_decimals: int = DEFAULT_TIME_DECIMALS,
 ) -> List[ScanVector]:
-    """为 `Thin-wall` 薄壁与尖角区生成自适应扫描路径（中轴单道 + 尖角点熔补填）。
-
-    参数：
-        thin_poly: 薄壁与锐角 MultiPolygon（零件局部坐标，单位：mm）。
-        part_cfg: 单零件工艺配置。
-        layer_num: 当前全局整数层号。
-
-    返回：
-        归属于 `zone="thinwall"` 的线扫与补填点熔向量列表。
-    """
+    """为 `Thin-wall` 薄壁与尖角区生成自适应扫描路径（窄壁中轴单道 + 中等壁厚多圈骨架 + 点阵补填）。"""
     if thin_poly.is_empty:
         return []
 
@@ -313,59 +362,65 @@ def plan_thin_wall_zone(
 
     if part_cfg.thinwall_strategy == "spot" or part_cfg.melt_strategy in (2, 3):
         spots = plan_polygon_spot_hatch(
-            thin_poly,
-            part_cfg,
-            layer_num=layer_num,
-            zone="thinwall",
-            power_w=part_cfg.thinwall_power_w,
-            dwell_s=safe_dwell,
-            time_decimals=time_decimals,
+            thin_poly, part_cfg, layer_num=layer_num, zone="thinwall",
+            power_w=part_cfg.thinwall_power_w, dwell_s=safe_dwell, time_decimals=time_decimals,
         )
         if spots:
             return spots
-        # 若薄壁窄于点阵网格间距导致网格未命中，至少在代表点补打一颗定点点熔
-        fallback: List[ScanVector] = []
-        for idx, poly in enumerate(thin_poly.geoms, start=1):
-            rp = poly.representative_point()
-            fallback.append(
-                ScanVector(
-                    x1=float(rp.x),
-                    y1=float(rp.y),
-                    x2=float(rp.x),
-                    y2=float(rp.y),
-                    power_w=part_cfg.thinwall_power_w,
-                    speed_or_dwell=safe_dwell,
-                    before_wait_s=part_cfg.wait_before_melt_s,
-                    after_wait_s=part_cfg.wait_after_melt_s,
-                    is_spot=True,
-                    zone="thinwall",
-                    island_id=idx,
-                )
+        return [
+            ScanVector(
+                x1=float(poly.representative_point().x), y1=float(poly.representative_point().y),
+                x2=float(poly.representative_point().x), y2=float(poly.representative_point().y),
+                power_w=part_cfg.thinwall_power_w, speed_or_dwell=safe_dwell,
+                before_wait_s=part_cfg.wait_before_melt_s, after_wait_s=part_cfg.wait_after_melt_s,
+                is_spot=True, zone="thinwall", island_id=idx,
             )
-        return fallback
+            for idx, poly in enumerate(thin_poly.geoms, start=1)
+        ]
 
+    d_first = max(part_cfg.beam_compensation_mm, 0.02)
+    tw_pitch = min(max(part_cfg.line_offset_hatch_mm, 0.04), max(2.2 * d_first, 0.08))
     delta_s = min(0.04, max(0.015, 0.3 * part_cfg.thinwall_threshold_mm))
-    cover_r = max(part_cfg.beam_compensation_mm * 2.0, part_cfg.line_offset_hatch_mm * 0.75)
+    cover_r = max(d_first * 1.8, tw_pitch * 0.75)
     tip_min_area = max(1e-4, 0.5 * math.pi * (max(part_cfg.beam_compensation_mm, 0.02) ** 2))
+    spot_cell = max(part_cfg.spot_offset_x_mm, 0.05) * max(part_cfg.spot_offset_y_mm, 0.05)
 
     all_vectors: List[ScanVector] = []
     for comp_idx, poly in enumerate(thin_poly.geoms, start=1):
-        verts, adj = _extract_voronoi_graph(poly, delta_s=delta_s)
-        pruned_adj = _prune_voronoi_spurs(
-            poly, verts, adj, delta_s=delta_s, w_thin_mm=part_cfg.thinwall_threshold_mm
-        )
-        chains = _extract_ordered_chains(verts, pruned_adj)
-
         poly_lines: List[ScanVector] = []
-        for ch in chains:
-            poly_lines.extend(_chain_to_safe_vectors(ch, part_cfg, island_id=comp_idx))
-        all_vectors.extend(poly_lines)
+        probe = poly.buffer(-(d_first + 1.15 * tw_pitch), join_style="mitre", mitre_limit=2.2)
+        if probe.is_empty:
+            poly_lines.extend(_medial_vectors_for_poly(poly, part_cfg, delta_s, d_first, comp_idx))
+        else:
+            # 中等偏薄壁或宽底楔块：逐圈多道偏置环 + 夹断窄枝/中心核 Voronoi 中轴收口
+            cur = _ensure_multipolygon(poly.buffer(-d_first, join_style="mitre", mitre_limit=2.2))
+            for _ in range(32):
+                if cur.is_empty:
+                    break
+                if cur.buffer(-0.45 * tw_pitch, join_style="mitre", mitre_limit=2.2).is_empty:
+                    for sub in cur.geoms:
+                        poly_lines.extend(_medial_vectors_for_poly(sub, part_cfg, delta_s, 0.01, comp_idx))
+                    break
+                for sub in cur.geoms:
+                    for ring in [sub.exterior, *list(sub.interiors)]:
+                        coords = [(float(x), float(y)) for x, y in ring.coords]
+                        poly_lines.extend(_chain_to_safe_vectors(coords, part_cfg, island_id=comp_idx, closed_ring=True))
+                nxt = _ensure_multipolygon(cur.buffer(-tw_pitch, join_style="mitre", mitre_limit=2.2))
+                if nxt.is_empty:
+                    core_rem = _ensure_multipolygon(cur.buffer(-0.65 * tw_pitch, join_style="mitre", mitre_limit=2.2))
+                    for sub in core_rem.geoms:
+                        poly_lines.extend(_medial_vectors_for_poly(sub, part_cfg, delta_s, 0.01, comp_idx))
+                    break
+                pinched = _ensure_multipolygon(cur.difference(nxt.buffer(tw_pitch * 1.05, join_style="mitre", mitre_limit=2.2)))
+                for sub in pinched.geoms:
+                    if sub.area >= 1e-4:
+                        poly_lines.extend(_medial_vectors_for_poly(sub, part_cfg, delta_s, 0.01, comp_idx))
+                cur = nxt
 
-        # 严格全线扫模式下禁止插入点熔补填，确保 spot_vectors == 0
+        all_vectors.extend(poly_lines)
         if part_cfg.pure_scan_mode == "full_line":
             continue
 
-        # 检查极窄尖角末端是否有中轴未覆盖残区，如有则以等能量定点点熔补填
         if poly_lines:
             medial_union = unary_union([LineString([(v.x1, v.y1), (v.x2, v.y2)]) for v in poly_lines])
             uncovered = poly.difference(medial_union.buffer(cover_r))
@@ -380,20 +435,23 @@ def plan_thin_wall_zone(
             min_req = tip_min_area if poly_lines else 1e-4
             if tip.area < min_req:
                 continue
+            if tip.area > 2.5 * spot_cell:
+                patch_spots = plan_polygon_spot_hatch(
+                    MultiPolygon([tip]), part_cfg, layer_num=layer_num, zone="thinwall",
+                    power_w=part_cfg.thinwall_power_w, dwell_s=safe_dwell, time_decimals=time_decimals,
+                )
+                if patch_spots:
+                    for sv in patch_spots:
+                        sv.island_id = comp_idx
+                    all_vectors.extend(patch_spots)
+                    continue
             rp = tip.representative_point()
             all_vectors.append(
                 ScanVector(
-                    x1=float(rp.x),
-                    y1=float(rp.y),
-                    x2=float(rp.x),
-                    y2=float(rp.y),
-                    power_w=part_cfg.thinwall_power_w,
-                    speed_or_dwell=safe_dwell,
-                    before_wait_s=part_cfg.wait_before_melt_s,
-                    after_wait_s=part_cfg.wait_after_melt_s,
-                    is_spot=True,
-                    zone="thinwall",
-                    island_id=comp_idx,
+                    x1=float(rp.x), y1=float(rp.y), x2=float(rp.x), y2=float(rp.y),
+                    power_w=part_cfg.thinwall_power_w, speed_or_dwell=safe_dwell,
+                    before_wait_s=part_cfg.wait_before_melt_s, after_wait_s=part_cfg.wait_after_melt_s,
+                    is_spot=True, zone="thinwall", island_id=comp_idx,
                 )
             )
 

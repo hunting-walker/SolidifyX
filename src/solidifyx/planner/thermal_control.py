@@ -2,15 +2,57 @@
 
 from __future__ import annotations
 
+from collections import deque
 import copy
 import math
-from typing import List, Sequence
+from typing import Deque, List, Sequence, Tuple
 
 import numpy as np
 from scipy.spatial import cKDTree
 
 from ..io_utils import ceil_to_decimals
 from ..models import DEFAULT_TIME_DECIMALS, PartConfig, ScanVector
+
+
+def _point_to_seg_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+    dx, dy = x2 - x1, y2 - y1
+    l2 = dx * dx + dy * dy
+    if l2 <= 1e-12:
+        return math.hypot(px - x1, py - y1)
+    t = min(1.0, max(0.0, ((px - x1) * dx + (py - y1) * dy) / l2))
+    return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+
+def _segment_dist_mm(
+    ax1: float, ay1: float, ax2: float, ay2: float,
+    bx1: float, by1: float, bx2: float, by2: float,
+    cutoff: float,
+) -> float:
+    """计算两二维线段最短欧氏距离（带包围盒快速剪枝与交叉零距判定）。"""
+    if (
+        max(ax1, ax2) + cutoff < min(bx1, bx2)
+        or max(bx1, bx2) + cutoff < min(ax1, ax2)
+        or max(ay1, ay2) + cutoff < min(by1, by2)
+        or max(by1, by2) + cutoff < min(ay1, ay2)
+    ):
+        return cutoff + 1.0
+
+    def _orient(px: float, py: float, qx: float, qy: float, rx: float, ry: float) -> float:
+        return (qx - px) * (ry - py) - (qy - py) * (rx - px)
+
+    o1 = _orient(ax1, ay1, ax2, ay2, bx1, by1)
+    o2 = _orient(ax1, ay1, ax2, ay2, bx2, by2)
+    o3 = _orient(bx1, by1, bx2, by2, ax1, ay1)
+    o4 = _orient(bx1, by1, bx2, by2, ax2, ay2)
+    if (o1 * o2 < 0.0) and (o3 * o4 < 0.0):
+        return 0.0
+
+    return min(
+        _point_to_seg_dist(ax1, ay1, bx1, by1, bx2, by2),
+        _point_to_seg_dist(ax2, ay2, bx1, by1, bx2, by2),
+        _point_to_seg_dist(bx1, by1, ax1, ay1, ax2, ay2),
+        _point_to_seg_dist(bx2, by2, ax1, ay1, ax2, ay2),
+    )
 
 
 def apply_short_vector_and_thermal_control(
@@ -112,31 +154,72 @@ def apply_short_vector_and_thermal_control(
 
         regulated.append(v)
 
-    # 规则 C：基于回转跳转时间估算（计入已有前后等待），对过快连续回转行补足热弛豫冷却等待差值
+    # 规则 C：二维时空热历史弛豫补偿（同时覆盖紧邻回转、同向平行短扫道与非紧邻近距重访）
     jump_thresh = 3.0 * max(part_cfg.line_offset_hatch_mm, 0.1)
+    heat_radius = 2.2 * max(part_cfg.line_offset_hatch_mm, 0.08)
+    co_hop_min = max(0.4 * part_cfg.line_offset_hatch_mm, 0.025)
     v_jump = max(part_cfg.jump_speed_estimate_mm_s, 1.0)
     relax_thresh = max(part_cfg.thermal_relax_time_s, 0.0)
 
     if relax_thresh > 0.0 and len(regulated) >= 2:
-        for i in range(len(regulated) - 1):
+        # (t_start, t_end, x1, y1, x2, y2, is_spot, length_mm)
+        history: Deque[Tuple[float, float, float, float, float, float, bool, float]] = deque(maxlen=32)
+        v0 = regulated[0]
+        v0_x1, v0_y1, v0_x2, v0_y2 = v0.effective_endpoints()
+        v0_exec = v0.speed_or_dwell if v0.is_spot else (v0.length_mm / max(v0.speed_or_dwell, 1e-6))
+        t0_start = max(v0.before_wait_s, 0.0)
+        history.append((t0_start, t0_start + v0_exec, v0_x1, v0_y1, v0_x2, v0_y2, v0.is_spot, v0.length_mm))
+
+        for i in range(1, len(regulated)):
             curr_v = regulated[i]
-            next_v = regulated[i + 1]
-            if curr_v.is_spot or next_v.is_spot:
-                continue
-            cx1, cy1, ex, ey = curr_v.effective_endpoints()
-            sx, sy, nx2, ny2 = next_v.effective_endpoints()
-            if (ex - cx1) * (nx2 - sx) + (ey - cy1) * (ny2 - sy) >= 0.0:
-                continue
+            prev_v = regulated[i - 1]
+            prev_t_start, prev_t_end, px1, py1, ex, ey, prev_spot, prev_len = history[-1]
+            sx, sy, nx2, ny2 = curr_v.effective_endpoints()
             d_jump = math.hypot(sx - ex, sy - ey)
-            if d_jump <= jump_thresh:
-                t_exec = curr_v.length_mm / max(curr_v.speed_or_dwell, 1e-6)
-                dt = (
-                    t_exec
-                    + d_jump / v_jump
-                    + max(curr_v.after_wait_s, 0.0)
-                    + max(next_v.before_wait_s, 0.0)
-                )
-                if dt < relax_thresh:
-                    curr_v.after_wait_s += (relax_thresh - dt)
+            t_cur_start = (
+                prev_t_end
+                + d_jump / v_jump
+                + max(prev_v.after_wait_s, 0.0)
+                + max(curr_v.before_wait_s, 0.0)
+            )
+
+            if not curr_v.is_spot:
+                if not prev_spot:
+                    dot = (ex - px1) * (nx2 - sx) + (ey - py1) * (ny2 - sy)
+                    adj_reverse = (dot < 0.0) and (d_jump <= jump_thresh)
+                    adj_parallel = (
+                        dot >= 0.0
+                        and d_jump > co_hop_min
+                        and (prev_len < l_crit or curr_v.length_mm < l_crit)
+                        and _segment_dist_mm(px1, py1, ex, ey, sx, sy, nx2, ny2, heat_radius) <= heat_radius
+                    )
+                    if adj_reverse or adj_parallel:
+                        dt_adj = t_cur_start - prev_t_start
+                        if dt_adj < relax_thresh:
+                            need = relax_thresh - dt_adj
+                            prev_v.after_wait_s += need
+                            t_cur_start += need
+
+                if d_jump > 0.02 and len(history) >= 2:
+                    hist_items = list(history)[:-1]
+                    max_need_2d = 0.0
+                    for old_t_start, _, ox1, oy1, ox2, oy2, old_spot, _ in hist_items:
+                        if old_spot:
+                            continue
+                        dt_2d = t_cur_start - old_t_start
+                        if dt_2d >= relax_thresh:
+                            continue
+                        if _segment_dist_mm(ox1, oy1, ox2, oy2, sx, sy, nx2, ny2, heat_radius) <= heat_radius:
+                            need_2d = relax_thresh - dt_2d
+                            if need_2d > max_need_2d:
+                                max_need_2d = need_2d
+                    if max_need_2d > 1e-9:
+                        prev_v.after_wait_s += max_need_2d
+                        t_cur_start += max_need_2d
+
+            while history and (t_cur_start - history[0][0]) >= relax_thresh:
+                history.popleft()
+            cur_exec = curr_v.speed_or_dwell if curr_v.is_spot else (curr_v.length_mm / max(curr_v.speed_or_dwell, 1e-6))
+            history.append((t_cur_start, t_cur_start + cur_exec, sx, sy, nx2, ny2, curr_v.is_spot, curr_v.length_mm))
 
     return regulated
