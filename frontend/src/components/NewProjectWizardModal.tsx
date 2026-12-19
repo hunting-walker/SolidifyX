@@ -28,10 +28,10 @@ interface NewProjectWizardModalProps {
 }
 
 const STEP_TITLES = [
-  "1. 导入切片与智能配对",
-  "2. 基板排布方式",
-  "3. 工艺预设与核心参数",
-  "4. 保存工程",
+  "1. 导入切片",
+  "2. 基板排布",
+  "3. 工艺设置",
+  "4. 保存并创建",
 ];
 
 export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
@@ -270,9 +270,9 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
       <div className="modal-box wizard-modal" onClick={(e) => e.stopPropagation()}>
         <div className="wizard-header">
           <div>
-            <strong>从 .cli 新建工程向导</strong>
+            <strong>新建工程向导</strong>
             <span style={{ marginLeft: 10, fontSize: 11, color: "var(--text-muted)" }}>
-              导入 Magics 切片 / 智能配对支撑 / 基板排布 / 生成工程 CSV
+              导入 .cli 切片 · 自动配对支撑 · 基板排布 · 选择工艺预设
             </span>
           </div>
           <button
@@ -399,6 +399,7 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
               copyCliIntoProject={copyCliIntoProject}
               partCount={layoutMode === "doe_grid" ? doeRows * doeCols : draftParts.length}
               presetKey={presetKey}
+              presetLabel={presets.find((p) => p.key === presetKey)?.label || presetKey}
               layoutMode={layoutMode}
               onProjectNameChange={setProjectName}
               onSaveDirChange={setSaveDir}
@@ -426,10 +427,10 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
             ) : (
               <>
                 <button className="btn" disabled={busy} onClick={() => void handleSubmit(false)}>
-                  创建并进入可视化编辑
+                  创建并编辑配置
                 </button>
                 <button className="btn primary" disabled={busy} onClick={() => void handleSubmit(true)}>
-                  创建并立即编译
+                  创建并开始编译
                 </button>
               </>
             )}

@@ -47,7 +47,7 @@ export const WorkbenchTopbar: React.FC<WorkbenchTopbarProps> = ({
         )}
         {audit && (
           <span className={`badge ${audit.passed ? "pass" : "fail"}`}>
-            AUDIT {audit.passed ? "PASS" : `FAIL (${audit.errors.length})`}
+            {audit.passed ? "校验通过" : `校验未通过 (${audit.errors.length})`}
           </span>
         )}
       </div>
@@ -55,10 +55,10 @@ export const WorkbenchTopbar: React.FC<WorkbenchTopbarProps> = ({
       <div className="toolbar-group">
         <div className="seg-btn">
           <button className={viewMode === "2d" ? "active" : ""} onClick={() => onViewModeChange("2d")}>
-            2D 正交
+            2D 视图
           </button>
           <button className={viewMode === "3d" ? "active" : ""} onClick={() => onViewModeChange("3d")}>
-            3D 立体
+            3D 视图
           </button>
         </div>
 
@@ -68,7 +68,7 @@ export const WorkbenchTopbar: React.FC<WorkbenchTopbarProps> = ({
             ? buildProgress
               ? `编译 ${buildProgress.done}/${buildProgress.total}`
               : "编译中..."
-            : "编译并审计"}
+            : "开始编译"}
         </button>
 
         <button

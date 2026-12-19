@@ -81,7 +81,7 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
     <aside className="sidebar" style={{ width }}>
       <div className="card">
         <div className="card-title">
-          <span>分层与三维剖切审查</span>
+          <span>分层与视图控制</span>
           {project && (
             <span className="tabular" style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--accent)" }}>
               L{activeLayer}/{totalLayers} · Z={(project.layer_z_mm[String(activeLayer)] || 0).toFixed(3)} mm
@@ -95,10 +95,10 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
             value={String(partFilter)}
             onChange={(e) => onPartFilterChange(e.target.value === "all" ? "all" : Number(e.target.value))}
           >
-            <option value="all">全部零件（全局基板装配）</option>
+            <option value="all">全部零件</option>
             {partIds.map((pid) => (
               <option key={pid} value={pid}>
-                零件 Part {pid}
+                零件 P{pid}
               </option>
             ))}
           </select>
@@ -107,9 +107,9 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
         <div className="seg-btn" style={{ width: "100%" }}>
           {(
             [
-              ["cutaway3d", "3D 剖切透视"],
-              ["single", "单层精审"],
-              ["range", "层区间"],
+              ["cutaway3d", "3D 剖切"],
+              ["single", "单层查看"],
+              ["range", "多层区间"],
             ] as [StackMode, string][]
           ).map(([m, lbl]) => (
             <button
@@ -164,7 +164,7 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
         {stackMode === "single" && (
           <label className="check-label">
             <input type="checkbox" checked={ghostPrev} onChange={(e) => onGhostPrevChange(e.target.checked)} />
-            叠加前一层半透明残影 (Layer k-1)
+            叠加前一层半透明参考
           </label>
         )}
 
@@ -180,7 +180,7 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
                   checked={lowerContourOnly}
                   onChange={(e) => onLowerContourOnlyChange(e.target.checked)}
                 />
-                下层仅显外壳/支撑
+                下层仅显示轮廓/支撑
               </label>
             </div>
             <input
@@ -197,7 +197,7 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
         {viewMode === "3d" && (
           <>
             <div className="field-row">
-              <label className="tabular">Z 轴视觉拉伸倍率: {zScale}×</label>
+              <label className="tabular">Z 轴显示拉伸：{zScale}×</label>
               <input
                 type="range"
                 min={1}
@@ -213,7 +213,7 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
                 checked={showChamberEnvelope}
                 onChange={(e) => onShowChamberEnvelopeChange(e.target.checked)}
               />
-              显示 3D 成型缸包络线框
+              显示成型缸边界
             </label>
           </>
         )}
@@ -221,14 +221,14 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
 
       <div className="card">
         <div className="card-title">
-          <span>通道过滤与着色映射</span>
+          <span>显示过滤与着色</span>
         </div>
         <div className="field-row">
           <select value={colorMode} onChange={(e) => onColorModeChange(e.target.value as ColorMode)}>
-            <option value="zone">按特征分区着色 (Zone)</option>
-            <option value="power">按激光功率着色 (Inferno W)</option>
-            <option value="speed">按扫描速度/驻留着色 (Turbo)</option>
-            <option value="order">按出光执行序着色 (Turbo)</option>
+            <option value="zone">按特征分区着色</option>
+            <option value="power">按激光功率着色 (W)</option>
+            <option value="speed">按速度 / 驻留时间着色</option>
+            <option value="order">按扫描顺序着色</option>
           </select>
         </div>
 
@@ -259,7 +259,7 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
           </label>
           <label className="check-label">
             <input type="checkbox" checked={showArrows} onChange={(e) => onShowArrowsChange(e.target.checked)} />
-            扫描箭头
+            方向箭头
           </label>
         </div>
       </div>

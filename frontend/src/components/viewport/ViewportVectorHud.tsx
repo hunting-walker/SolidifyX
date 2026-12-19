@@ -59,9 +59,9 @@ export const ViewportVectorHud: React.FC<ViewportVectorHudProps> = ({ pickedVec,
             ? `${(pickedVec.power_w * pickedVec.speed_or_dwell * 1000).toFixed(3)} mJ`
             : `${(pickedVec.power_w / Math.max(pickedVec.speed_or_dwell, 1e-6)).toFixed(4)} J/mm`}
         </span>
-        <span className="hud-k">长度 / 岛轮</span>
+        <span className="hud-k">长度 / 区块</span>
         <span>
-          {pickedVec.length_mm.toFixed(3)} mm · Isl={pickedVec.island_id} R={pickedVec.round_id}
+          {pickedVec.length_mm.toFixed(3)} mm · 岛 #{pickedVec.island_id} · 第 {pickedVec.round_id} 轮
         </span>
         {!pickedVec.is_spot && (
           <>

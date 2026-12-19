@@ -1,11 +1,18 @@
 import React from "react";
 
+const LAYOUT_MODE_LABELS: Record<"keep_magics" | "auto_grid" | "doe_grid", string> = {
+  keep_magics: "保持原始坐标",
+  auto_grid: "自动居中排布",
+  doe_grid: "正交工艺阵列",
+};
+
 interface WizardStepSaveProps {
   projectName: string;
   saveDir: string;
   copyCliIntoProject: boolean;
   partCount: number;
   presetKey: string;
+  presetLabel?: string;
   layoutMode: "keep_magics" | "auto_grid" | "doe_grid";
   onProjectNameChange: (v: string) => void;
   onSaveDirChange: (v: string) => void;
@@ -19,6 +26,7 @@ export const WizardStepSave: React.FC<WizardStepSaveProps> = ({
   copyCliIntoProject,
   partCount,
   presetKey,
+  presetLabel,
   layoutMode,
   onProjectNameChange,
   onSaveDirChange,
@@ -63,7 +71,7 @@ export const WizardStepSave: React.FC<WizardStepSaveProps> = ({
       }}
     >
       目标文件: {saveDir}/{projectName || "solidifyx_project"}_config.csv · 零件数: {partCount} · 预设:{" "}
-      {presetKey} · 排布: {layoutMode}
+      {presetLabel || presetKey} · 排布: {LAYOUT_MODE_LABELS[layoutMode]}
     </div>
   </div>
 );

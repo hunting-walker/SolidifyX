@@ -243,28 +243,28 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
     <>
       <div className="card">
         <div className="card-title">
-          <span>跨层 ROI / 模板广播规则</span>
+          <span>跨层批量修改规则</span>
           <button
             className={`btn ${roiToolActive ? "primary" : ""}`}
             style={{ padding: "2px 8px", fontSize: 11 }}
             onClick={onToggleRoiTool}
           >
-            {roiToolActive ? "框选中 (取消)" : "2D 视口框选 ROI"}
+            {roiToolActive ? "取消框选" : "2D 框选区域"}
           </button>
         </div>
 
         <div className="field-row">
           <label>规则类型</label>
           <select value={ruleKind} onChange={(e) => setRuleKind(e.target.value as "roi" | "tpl_zone" | "tpl_vecid")}>
-            <option value="roi">空间 ROI 矩形框 (零件局部坐标)</option>
-            <option value="tpl_zone">按特征分区跨层广播 (Zone)</option>
-            <option value="tpl_vecid">按当前选中 vec_id 跨层广播</option>
+            <option value="roi">按 2D 矩形区域 (ROI)</option>
+            <option value="tpl_zone">按特征分区批量应用</option>
+            <option value="tpl_vecid">按选中轨迹编号批量应用</option>
           </select>
         </div>
 
         <div className="grid-3">
           <div className="field-row">
-            <label>零件 Part</label>
+            <label>目标零件</label>
             <DraftNumberInput value={rulePartId} fallback={1} min={1} integer onCommit={setRulePartId} />
           </div>
           <div className="field-row">
@@ -324,28 +324,28 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
               <div className="field-row">
                 <label>层奇偶</label>
                 <select value={parity} onChange={(e) => setParity(e.target.value as "all" | "odd" | "even")}>
-                  <option value="all">all</option>
-                  <option value="odd">odd 奇数</option>
-                  <option value="even">even 偶数</option>
+                  <option value="all">全部层</option>
+                  <option value="odd">仅奇数层</option>
+                  <option value="even">仅偶数层</option>
                 </select>
               </div>
               <div className="field-row">
                 <label>向量类型</label>
                 <select value={vecKind} onChange={(e) => setVecKind(e.target.value as "all" | "line" | "spot")}>
-                  <option value="all">all</option>
-                  <option value="line">line 线扫</option>
-                  <option value="spot">spot 点熔</option>
+                  <option value="all">全部轨迹</option>
+                  <option value="line">仅线扫</option>
+                  <option value="spot">仅点熔</option>
                 </select>
               </div>
               <div className="field-row">
-                <label>ROI 命中</label>
+                <label>区域判定</label>
                 <select
                   value={matchMode}
                   onChange={(e) => setMatchMode(e.target.value as "midpoint" | "any_endpoint" | "intersects_box")}
                 >
-                  <option value="midpoint">midpoint 中点</option>
-                  <option value="any_endpoint">any_endpoint</option>
-                  <option value="intersects_box">intersects 相交</option>
+                  <option value="midpoint">中点在框内</option>
+                  <option value="any_endpoint">任一端点在框内</option>
+                  <option value="intersects_box">线段与框相交</option>
                 </select>
               </div>
             </div>
@@ -359,7 +359,7 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
                       setRoiZones((prev) => (e.target.checked ? [...prev, zk] : prev.filter((x) => x !== zk)))
                     }
                   />
-                  {zk}
+                  {ZONE_META[zk].label.split(" ")[0]}
                 </label>
               ))}
             </div>
@@ -424,9 +424,9 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
           <div className="field-row">
             <label>启用开关</label>
             <select value={ruleEnabledOpt} onChange={(e) => setRuleEnabledOpt(e.target.value as "keep" | "enable" | "disable")}>
-              <option value="keep">保持原状</option>
-              <option value="enable">全部启用 (1)</option>
-              <option value="disable">全部禁用 (0)</option>
+              <option value="keep">保持不变</option>
+              <option value="enable">全部启用</option>
+              <option value="disable">全部禁用</option>
             </select>
           </div>
           <label className="check-label" style={{ alignSelf: "end", paddingBottom: 6 }}>
@@ -436,20 +436,20 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
         </div>
 
         <div className="field-row">
-          <label>规则备注 (note)</label>
+          <label>规则备注</label>
           <input type="text" placeholder="如 悬垂微区降功" value={ruleNote} onChange={(e) => setRuleNote(e.target.value)} />
         </div>
 
         <button className="btn primary" disabled={busy || !project} onClick={() => void handleApplyCrossLayerRule()}>
-          广播跨层规则并重审计
+          应用跨层规则并校验
         </button>
       </div>
 
       {rulesHistory && (
         <div className="card">
           <div className="card-title">
-            <span>
-              override_rules.json ({rulesHistory.ruleset.roi_rules.length + rulesHistory.ruleset.template_rules.length} 条)
+            <span title="override_rules.json">
+              已应用规则记录 ({rulesHistory.ruleset.roi_rules.length + rulesHistory.ruleset.template_rules.length} 条)
             </span>
             <button
               className="btn"

@@ -39,27 +39,27 @@ export const DoeGeneratorSection: React.FC<DoeGeneratorSectionProps> = ({
   const isLineStrategy = [1, 4, 5].includes(meltStrategy);
   return (
     <details className="details-group">
-      <summary>DoE 正交实验矩阵一键扩展（基于当前零件）</summary>
+      <summary>批量参数阵列生成（DoE 正交实验）</summary>
       <div className="details-body">
         <div className="grid-3">
           <div className="field-row">
-            <label>行数 (ΔP)</label>
+            <label>行数（功率步进）</label>
             <DraftNumberInput value={doeRows} fallback={1} min={1} max={8} integer onCommit={onDoeRowsChange} />
           </div>
           <div className="field-row">
-            <label>列数 (Δv/τ)</label>
+            <label>列数（速度/驻留）</label>
             <DraftNumberInput value={doeCols} fallback={1} min={1} max={8} integer onCommit={onDoeColsChange} />
           </div>
           <div className="field-row">
-            <label>间距 X/Y (mm)</label>
+            <label>零件间距 (mm)</label>
             <DraftNumberInput value={doeGapX} fallback={2} min={0} onCommit={onDoeGapChange} />
           </div>
           <div className="field-row">
-            <label>ΔPower/行 (W)</label>
+            <label>每行功率增量 (W)</label>
             <DraftNumberInput value={doeDeltaPower} fallback={0} onCommit={onDoeDeltaPowerChange} />
           </div>
           <div className="field-row">
-            <label>{isLineStrategy ? "ΔSpeed (mm/s)" : "ΔDwell (s)"}</label>
+            <label>{isLineStrategy ? "每列速度增量 (mm/s)" : "每列驻留增量 (s)"}</label>
             {isLineStrategy ? (
               <DraftNumberInput value={doeDeltaSpeed} fallback={100} onCommit={onDoeDeltaSpeedChange} />
             ) : (
@@ -69,10 +69,10 @@ export const DoeGeneratorSection: React.FC<DoeGeneratorSectionProps> = ({
         </div>
         <div className="grid-2">
           <button type="button" className="btn" disabled={busy} onClick={() => onGenerateDoe(true)}>
-            生成并替换列表
+            替换现有零件
           </button>
           <button type="button" className="btn" disabled={busy} onClick={() => onGenerateDoe(false)}>
-            生成并追加零件
+            追加到列表
           </button>
         </div>
       </div>

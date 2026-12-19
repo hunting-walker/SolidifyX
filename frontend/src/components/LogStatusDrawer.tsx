@@ -48,7 +48,7 @@ export const LogStatusDrawer: React.FC<LogStatusDrawerProps> = ({
         <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1 }}>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600, fontSize: 12, whiteSpace: "nowrap" }}>
             {drawerOpen ? <IconChevronDown size={13} /> : <IconChevronUp size={13} />}
-            编译与审计日志
+            运行日志
           </span>
           {buildProgress && (
             <span className="badge">
@@ -58,18 +58,24 @@ export const LogStatusDrawer: React.FC<LogStatusDrawerProps> = ({
           <span className={`drawer-last-msg${lastLog ? ` log-${lastLog.level}` : ""}`}>
             {lastLog
               ? `[${lastLog.ts}] [${lastLog.level}] ${lastLog.message}`
-              : "就绪 · 键盘 ←/→ 切层 · 点击轨迹查看 8 列协议"}
+              : "就绪 · 使用方向键切换层 · 点击轨迹查看详情"}
           </span>
         </div>
         <div className="toolbar-group" onClick={(e) => e.stopPropagation()}>
-          {(["ALL", "WARN", "ERROR"] as const).map((lvl) => (
+          {(
+            [
+              ["ALL", "全部"],
+              ["WARN", "警告"],
+              ["ERROR", "错误"],
+            ] as const
+          ).map(([lvl, label]) => (
             <button
               key={lvl}
               className={`btn ${logFilter === lvl ? "primary" : ""}`}
               style={{ padding: "1px 7px", fontSize: 11 }}
               onClick={() => onLogFilterChange(lvl)}
             >
-              {lvl}
+              {label}
             </button>
           ))}
           <button className="btn" style={{ padding: "1px 7px", fontSize: 11 }} onClick={onClearLogs}>

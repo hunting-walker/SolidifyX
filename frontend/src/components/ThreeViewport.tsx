@@ -934,7 +934,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
             setLayoutDragHud({ partId: drag.partId, cx: drag.curCx, cy: drag.curCy, snap: snapLabel });
           }
         } else if (drag && !drag.canDrag && dragMovedRef.current) {
-          setLayoutHudNotice("当前为 keep_magics 模式，请先切换为 override 坐标映射");
+          setLayoutHudNotice("当前保持原始切片坐标，请先在定位方式中切换为「自定义基板坐标」");
         }
       }
     };
@@ -1119,8 +1119,8 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     const stats = props.layerData?.stats;
     const isSpotOnlySpeed = Boolean(props.colorMode === "speed" && stats && stats.line_vectors === 0 && stats.spot_vectors > 0);
     const isMixedSpeed = Boolean(props.colorMode === "speed" && stats && stats.line_vectors > 0 && stats.spot_vectors > 0);
-    const colorBarStart = !stats ? "" : props.colorMode === "power" ? `${stats.power_range[0]} W` : props.colorMode === "speed" ? (isSpotOnlySpeed ? `${(stats.dwell_range[0] * 1000).toFixed(3)} ms` : `${stats.speed_range[0]} mm/s`) : "Start";
-    const colorBarEnd = !stats ? "" : props.colorMode === "power" ? `${stats.power_range[1]} W` : props.colorMode === "speed" ? (isSpotOnlySpeed ? `${(stats.dwell_range[1] * 1000).toFixed(3)} ms` : isMixedSpeed ? `${stats.speed_range[1]} mm/s · ${(stats.dwell_range[1] * 1000).toFixed(2)} ms` : `${stats.speed_range[1]} mm/s`) : "End";
+    const colorBarStart = !stats ? "" : props.colorMode === "power" ? `${stats.power_range[0]} W` : props.colorMode === "speed" ? (isSpotOnlySpeed ? `${(stats.dwell_range[0] * 1000).toFixed(3)} ms` : `${stats.speed_range[0]} mm/s`) : "起点";
+    const colorBarEnd = !stats ? "" : props.colorMode === "power" ? `${stats.power_range[1]} W` : props.colorMode === "speed" ? (isSpotOnlySpeed ? `${(stats.dwell_range[1] * 1000).toFixed(3)} ms` : isMixedSpeed ? `${stats.speed_range[1]} mm/s · ${(stats.dwell_range[1] * 1000).toFixed(2)} ms` : `${stats.speed_range[1]} mm/s`) : "终点";
 
     const showEmptyCard = !props.hasProject && !(props.displayMode === "layout" && props.layoutPreview);
     const showLayerScrubber = props.displayMode === "toolpath" && props.hasProject && props.stackMode !== "range";
@@ -1181,9 +1181,9 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
             <span className="badge">
               {props.allowLayoutDrag
                 ? props.viewMode === "2d"
-                  ? "2D 基板排布：点击选中 · 拖动 override/rect 零件调整位置 (Shift 1mm / Alt 5mm)"
-                  : "切至 2D 正交可拖拽"
-                : "只读排布预览 · 切入「配置」面板可拖拽调整零件位置"}
+                  ? "2D 基板排布：点击选中 · 拖动自定义坐标零件调整位置（Shift 1mm / Alt 5mm）"
+                  : "切换至 2D 视图可拖拽零件"
+                : "只读排布预览 · 切入左侧「配置」面板可拖拽调整位置"}
             </span>
             {layoutDragHud && (
               <span className="badge pass">
@@ -1199,10 +1199,10 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
           <div className="viewport-top-pill" onClick={(ev) => ev.stopPropagation()} onPointerDown={(ev) => ev.stopPropagation()}>
             <div className="seg-btn">
               <button className={!props.roiToolActive ? "active" : ""} onClick={() => props.onRoiToolChange(false)}>
-                漫游点选
+                点选查看
               </button>
               <button className={props.roiToolActive ? "active" : ""} onClick={() => props.onRoiToolChange(true)}>
-                2D 框选 ROI
+                2D 框选区域
               </button>
             </div>
             {props.selectedVecKeys.length > 0 && <span className="badge pass">已选 {props.selectedVecKeys.length} 条</span>}

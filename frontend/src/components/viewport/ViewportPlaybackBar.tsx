@@ -62,11 +62,11 @@ export const ViewportPlaybackBar: React.FC<ViewportPlaybackBarProps> = ({
           alignItems: "center",
           gap: 4,
         }}
-        title={allPlaying ? "暂停逐层全部播放" : "从当前层（若已在末层则从第 1 层）起逐层连续播放至顶层"}
+        title={allPlaying ? "暂停连续播放" : "从当前层（若已在末层则从第 1 层）起逐层连续播放至顶层"}
         onClick={onTogglePlayAllLayers}
       >
         {allPlaying ? <IconPause size={11} /> : <IconLayers size={11} />}
-        <span>{allPlaying ? "暂停全播" : "逐层全播"}</span>
+        <span>{allPlaying ? "暂停播放" : "连续播放"}</span>
       </button>
       <button
         type="button"

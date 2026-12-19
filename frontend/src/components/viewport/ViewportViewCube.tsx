@@ -97,14 +97,14 @@ export const ViewportViewCube = React.forwardRef<ViewCubeHandle, ViewportViewCub
           <div className="viewcube-presets">
             {(
               [
-                ["iso", "ISO"],
-                ["top", "顶"],
-                ["front", "前"],
-                ["right", "右"],
-                ["fit", "适"],
-              ] as [CameraPreset, string][]
-            ).map(([preset, lbl]) => (
-              <button key={preset} type="button" onClick={() => onApplyPreset(preset)}>
+                ["iso", "ISO", "等轴测视图"],
+                ["top", "顶", "顶视图"],
+                ["front", "前", "前视图"],
+                ["right", "右", "右视图"],
+                ["fit", "适", "居中适应"],
+              ] as [CameraPreset, string, string][]
+            ).map(([preset, lbl, tip]) => (
+              <button key={preset} type="button" title={tip} onClick={() => onApplyPreset(preset)}>
                 {lbl}
               </button>
             ))}

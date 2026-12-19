@@ -485,7 +485,8 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
               : p
           )
         );
-        onLog("INFO", `Part ${targetPartId} 已套用预设 [${presetToApply}]`);
+        const presetLabel = presets.find((pr) => pr.key === presetToApply)?.label || presetToApply;
+        onLog("INFO", `Part ${targetPartId} 已应用预设「${presetLabel}」`);
       } catch (e) {
         onLog("ERROR", `套用预设失败: ${e instanceof Error ? e.message : String(e)}`);
       } finally {
@@ -639,7 +640,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
           <div className="card">
             <div className="card-title">
               <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <span>CSV 双向可视化配置器</span>
+                <span>工艺参数配置</span>
                 {isDirty && <span className="badge warn-badge">未保存 ●</span>}
               </span>
               <div style={{ display: "flex", gap: 4 }}>
@@ -649,15 +650,15 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                     style={{ padding: "2px 7px", fontSize: 11 }}
                     onClick={() =>
                       guardDirtyAction({
-                        title: "还原到磁盘版本",
+                        title: "恢复已保存版本",
                         message: "确认放弃当前未保存的内存修改，恢复为磁盘上的 CSV 快照？",
-                        confirmLabel: "还原",
+                        confirmLabel: "恢复",
                         danger: true,
                         action: handleRevertToDisk,
                       })
                     }
                   >
-                    还原到磁盘版本
+                    恢复已保存版本
                   </button>
                 )}
                 <button
@@ -674,7 +675,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                   }
                 >
                   <IconChevronLeft size={12} />
-                  <span>返回审图栏</span>
+                  <span>返回</span>
                 </button>
               </div>
             </div>
@@ -696,28 +697,28 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
             )}
 
             <div className="field-row">
-              <label>当前配置 CSV 路径</label>
+              <label>配置文件路径 (.csv)</label>
               <div className="input-group">
                 <input type="text" value={csvPath} onChange={(e) => setCsvPath(e.target.value)} />
                 <button
                   className="btn"
                   onClick={() =>
                     guardDirtyAction({
-                      title: "加载其他 CSV",
-                      message: "当前存在未保存修改，加载新 CSV 后将替换当前草稿，是否继续？",
+                      title: "打开其他 CSV",
+                      message: "当前存在未保存修改，打开新 CSV 后将替换当前草稿，是否继续？",
                       confirmLabel: "继续浏览",
                       danger: true,
                       action: () => setPickerTarget({ mode: "csv", target: "csv_load" }),
                     })
                   }
                 >
-                  加载
+                  打开
                 </button>
                 <button
                   className="btn"
                   onClick={() => setPickerTarget({ mode: "csv_save", target: "csv_save" })}
                 >
-                  另存路径
+                  另存为
                 </button>
               </div>
             </div>
@@ -727,30 +728,30 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                 style={{ flex: 1 }}
                 onClick={() =>
                   guardDirtyAction({
-                    title: "重新读取 CSV",
+                    title: "重新加载 CSV",
                     message: "当前存在未保存修改，重新从磁盘读取将覆盖草稿，是否继续？",
-                    confirmLabel: "重新读取",
+                    confirmLabel: "重新加载",
                     danger: true,
                     action: () => void loadFromPathOrDefault(csvPath),
                   })
                 }
               >
-                重新读取 CSV
+                重新加载
               </button>
               <button
                 className="btn"
                 style={{ flex: 1 }}
                 onClick={() =>
                   guardDirtyAction({
-                    title: "重置为空白模板",
+                    title: "恢复默认模板",
                     message: "确认重置为默认空白配置模板？当前未保存修改将丢失。",
-                    confirmLabel: "确认重置",
+                    confirmLabel: "确认恢复",
                     danger: true,
                     action: () => void loadFromPathOrDefault(undefined),
                   })
                 }
               >
-                重置空白模板
+                恢复默认模板
               </button>
               <button
                 className="btn primary"
@@ -760,7 +761,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                   setMatrixOpen(true);
                 }}
               >
-                展开全表矩阵视图
+                多零件表格视图
               </button>
             </div>
           </div>
@@ -790,7 +791,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                   style={{ padding: "2px 6px", fontSize: 11 }}
                   onClick={() => setPickerTarget({ mode: "cli", target: "cli_add" })}
                 >
-                  + .cli
+                  + 切片
                 </button>
                 <button className="btn" disabled={busy} style={{ padding: "2px 6px", fontSize: 11 }} onClick={handleAddRectPart}>
                   + 矩形
@@ -799,7 +800,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                   复制
                 </button>
                 <button className="btn" disabled={busy} style={{ padding: "2px 6px", fontSize: 11 }} onClick={handleDeleteCurrent}>
-                  删
+                  删除
                 </button>
               </div>
             </div>
@@ -817,7 +818,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                     }
                   }}
                 >
-                  P{p.part_id} ({p.geometry_source})
+                  P{p.part_id} · {p.geometry_source === "cli" ? "切片" : "矩形"}
                 </button>
               ))}
             </div>
@@ -858,7 +859,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                 ))}
               </select>
               <button className="btn" disabled={busy} style={{ whiteSpace: "nowrap" }} onClick={() => void handleApplyPreset()}>
-                套用预设
+                应用预设
               </button>
             </div>
 
@@ -921,9 +922,9 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
                       checked={showHiddenFields}
                       onChange={(e) => setShowHiddenFields(e.target.checked)}
                     />
-                    显示当前模式隐藏字段 ({hiddenCountInGroup})
+                    显示其余隐藏参数 ({hiddenCountInGroup})
                   </label>
-                  <span style={{ fontSize: 10, color: "var(--text-muted)" }}>悬停标签可查看 CSV 说明</span>
+                  <span style={{ fontSize: 10, color: "var(--text-muted)" }}>悬停参数名查看详细说明</span>
                 </div>
               </>
             )}
@@ -953,19 +954,19 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
 
         <div className="config-footer" style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "stretch" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11 }}>
-            <span style={{ color: "var(--text-muted)" }}>CLI/规则路径写入模式</span>
+            <span style={{ color: "var(--text-muted)" }}>路径保存格式</span>
             <select
               style={{ width: 150, padding: "2px 6px", fontSize: 11 }}
               value={pathMode}
               onChange={(e) => setPathMode(e.target.value as "relative" | "absolute")}
             >
-              <option value="relative">相对 CSV 目录 (推荐)</option>
+              <option value="relative">相对路径（推荐）</option>
               <option value="absolute">绝对路径</option>
             </select>
           </div>
           <div style={{ display: "flex", gap: 6 }}>
             <button className="btn" style={{ flex: 1 }} disabled={busy} onClick={() => void saveAndPreview(false)}>
-              保存 CSV 并刷新排布
+              保存配置
             </button>
             <button
               className="btn primary"
@@ -973,7 +974,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
               disabled={busy}
               onClick={() => void saveAndPreview(true)}
             >
-              保存并立即编译
+              保存并编译
             </button>
           </div>
         </div>

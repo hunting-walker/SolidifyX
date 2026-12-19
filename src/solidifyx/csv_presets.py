@@ -9,12 +9,12 @@ from .io_utils import atomic_write_csv_rows, ceil_to_decimals
 from .models import SPOT_MELT_STRATEGIES, PartConfig
 
 PROCESS_PRESETS: Dict[str, str] = {
-    "scheme_b": "方案 B：复杂件全自适应（默认推荐）",
-    "thinwall_lattice": "薄壁与晶格精细中轴模式",
-    "spot_research": "点熔凝固机理试样",
-    "interlaced_line": "大跨度对半隔行线扫",
-    "spiral_inward": "回形线向心扫描",
-    "baseline": "朴素平行线填充基线",
+    "scheme_b": "标准自适应线扫（推荐）",
+    "thinwall_lattice": "薄壁 / 晶格精细扫描",
+    "spot_research": "蜂窝点熔模式（纯点熔）",
+    "interlaced_line": "多轮隔行跳线扫描",
+    "spiral_inward": "回形线扫描（由外向内）",
+    "baseline": "基础平行线扫（无优化）",
 }
 
 TEMPLATE_ROWS: List[List[str]] = [

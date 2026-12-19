@@ -13,6 +13,19 @@ interface EvaluationTabProps {
   onLog: (level: "INFO" | "WARN" | "ERROR", msg: string) => void;
 }
 
+const ARCHETYPE_LABELS: Record<string, string> = {
+  PlanarTopology: "平面拓扑件",
+  OverhangBracket: "悬垂支架件",
+  MultiIslandLattice: "多孔晶格件",
+};
+
+const SCHEME_LABELS: Record<string, string> = {
+  Baseline: "基础平行线",
+  Scheme_A: "棋盘格分区",
+  Scheme_B: "全自适应优化",
+  Scheme_B_HullCore: "自适应 + 隔层合并",
+};
+
 export const EvaluationTab: React.FC<EvaluationTabProps> = ({
   project,
   csvPath,
@@ -38,10 +51,10 @@ export const EvaluationTab: React.FC<EvaluationTabProps> = ({
       setMetrics(res.metrics);
       onLog(
         "INFO",
-        `五维评测完成: 总轨迹 ${res.metrics.total_vectors}, 空跳 ${res.metrics.total_jump_mm.toFixed(1)} mm (${res.metrics.jump_ratio_pct.toFixed(1)}%), 能量CV ${res.metrics.energy_cv_pct.toFixed(2)}%`
+        `工艺指标评估完成: 总轨迹 ${res.metrics.total_vectors}, 空跳 ${res.metrics.total_jump_mm.toFixed(1)} mm (${res.metrics.jump_ratio_pct.toFixed(1)}%), 能量 CV ${res.metrics.energy_cv_pct.toFixed(2)}%`
       );
     } catch (e) {
-      onLog("ERROR", `五维评测失败: ${e instanceof Error ? e.message : String(e)}`);
+      onLog("ERROR", `工艺指标评估失败: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       onBusyChange(false);
     }
@@ -56,7 +69,7 @@ export const EvaluationTab: React.FC<EvaluationTabProps> = ({
       });
       onBenchmarkStarted(res.job_id);
     } catch (e) {
-      onLog("ERROR", `启动消融评测失败: ${e instanceof Error ? e.message : String(e)}`);
+      onLog("ERROR", `启动策略对比评测失败: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       onBusyChange(false);
     }
@@ -66,10 +79,10 @@ export const EvaluationTab: React.FC<EvaluationTabProps> = ({
     <>
       <div className="card">
         <div className="card-title">
-          <span>当前工程五维定量指标</span>
+          <span>当前工程工艺指标</span>
         </div>
         <button className="btn primary" disabled={busy || !project} onClick={() => void handleEvaluateMetrics()}>
-          评估当前已打开工程
+          评估当前工程
         </button>
         {metrics && (
           <div className="metrics-grid">
@@ -80,25 +93,25 @@ export const EvaluationTab: React.FC<EvaluationTabProps> = ({
               </div>
             </div>
             <div className="metric-box">
-              <div className="hud-k">2. 薄壁轨迹 / 碎线率</div>
+              <div className="hud-k">2. 薄壁轨迹 / 超短线占比</div>
               <div className="metric-val">
                 {metrics.thinwall_vectors} 条 · {metrics.sub_threshold_short_ratio_pct.toFixed(2)}%
               </div>
             </div>
             <div className="metric-box">
-              <div className="hud-k">3. 能量 CV / 热补偿</div>
+              <div className="hud-k">3. 能量波动 CV / 热补偿</div>
               <div className="metric-val">
                 {metrics.energy_cv_pct.toFixed(2)}% · {metrics.thermal_wait_comp_count} 次
               </div>
             </div>
             <div className="metric-box">
-              <div className="hud-k">4. 协议审计 / 核心压缩</div>
+              <div className="hud-k">4. 合规校验 / 隔层合并比</div>
               <div className="metric-val">
-                {metrics.audit_passed ? "PASS" : "FAIL"} · {metrics.core_layer_compression_ratio.toFixed(2)}×
+                {metrics.audit_passed ? "通过" : "未通过"} · {metrics.core_layer_compression_ratio.toFixed(2)}×
               </div>
             </div>
             <div className="metric-box" style={{ gridColumn: "1 / -1" }}>
-              <div className="hud-k">5. 计算性能 / 峰值内存</div>
+              <div className="hud-k">5. 编译耗时 / 峰值内存</div>
               <div className="metric-val">
                 {metrics.wall_time_s.toFixed(2)} s ({metrics.layer_sec_avg.toFixed(3)} s/层) ·{" "}
                 {metrics.peak_memory_mb.toFixed(1)} MB
@@ -110,43 +123,43 @@ export const EvaluationTab: React.FC<EvaluationTabProps> = ({
 
       <div className="card">
         <div className="card-title">
-          <span>四方案消融对比评测 (SSE)</span>
+          <span>多策略对比评测</span>
         </div>
         <div className="field-row">
           <label>评测数据源</label>
           <select value={benchSource} onChange={(e) => setBenchSource(e.target.value as "archetypes" | "csv")}>
-            <option value="archetypes">内置标准三构型数据集 (3×4 完整矩阵)</option>
-            <option value="csv">当前配置 CSV ({csvPath.replace(/^.*[\\/]/, "")})</option>
+            <option value="archetypes">内置标准测试件（3 类构型）</option>
+            <option value="csv">当前配置文件 ({csvPath.replace(/^.*[\\/]/, "")})</option>
           </select>
         </div>
         <button className="btn" disabled={busy || benchmarkRunning} onClick={() => void handleRunBenchmark()}>
-          {benchmarkRunning ? "正在消融评测..." : "运行四方案消融对比"}
+          {benchmarkRunning ? "正在对比评测..." : "运行多策略对比评测"}
         </button>
         {benchmarkRecords.length > 0 && (
           <div style={{ overflowX: "auto" }}>
             <table className="bench-table">
               <thead>
                 <tr>
-                  <th>构型/方案</th>
+                  <th>测试件 / 策略</th>
                   <th>空跳%</th>
-                  <th>碎线%</th>
+                  <th>超短线%</th>
                   <th>CV%</th>
                   <th>耗时s</th>
-                  <th>审计</th>
+                  <th>校验</th>
                 </tr>
               </thead>
               <tbody>
                 {benchmarkRecords.map((rec, i) => (
                   <tr key={i}>
                     <td>
-                      {rec.archetype}/{rec.scheme}
+                      {ARCHETYPE_LABELS[rec.archetype] || rec.archetype} / {SCHEME_LABELS[rec.scheme] || rec.scheme}
                     </td>
                     <td>{rec.jump_ratio_pct.toFixed(1)}</td>
                     <td>{rec.sub_threshold_short_ratio_pct.toFixed(2)}</td>
                     <td>{rec.energy_cv_pct.toFixed(2)}</td>
                     <td>{rec.wall_time_s.toFixed(2)}</td>
                     <td style={{ color: rec.audit_passed ? "#34d399" : "#f87171" }}>
-                      {rec.audit_passed ? "PASS" : "FAIL"}
+                      {rec.audit_passed ? "通过" : "未通过"}
                     </td>
                   </tr>
                 ))}

@@ -49,7 +49,7 @@ export const WizardStepProcess: React.FC<WizardStepProcessProps> = ({
 }) => (
   <>
     <div className="field-row">
-      <label>工艺预设模板</label>
+      <label>工艺预设</label>
       <select value={presetKey} onChange={(e) => onSelectPreset(e.target.value)}>
         {presets.map((pr) => (
           <option key={pr.key} value={pr.key}>
@@ -59,41 +59,31 @@ export const WizardStepProcess: React.FC<WizardStepProcessProps> = ({
       </select>
     </div>
     <div className="grid-2" style={{ gap: 10 }}>
-      <div className="field-row">
-        <label>
-          填充激光功率 <code>Power_hatch</code> (W)
-        </label>
+      <div className="field-row" title="Power_hatch">
+        <label>填充激光功率 (W)</label>
         <DraftNumberInput value={quickPower} fallback={120} min={0} onCommit={onQuickPowerChange} />
       </div>
       {isSpotPreset ? (
-        <div className="field-row">
-          <label>
-            点熔驻留时间 <code>Spot_dwell_time</code> (s)
-          </label>
+        <div className="field-row" title="Spot_dwell_time">
+          <label>点熔驻留时间 (s)</label>
           <input type="text" value={quickDwell} onChange={(e) => onQuickDwellChange(e.target.value)} />
         </div>
       ) : (
-        <div className="field-row">
-          <label>
-            填充线扫速度 <code>Scan_speed_hatch</code> (mm/s)
-          </label>
+        <div className="field-row" title="Scan_speed_hatch">
+          <label>填充线扫速度 (mm/s)</label>
           <DraftNumberInput value={quickSpeed} fallback={600} min={1} onCommit={onQuickSpeedChange} />
         </div>
       )}
-      <div className="field-row">
+      <div className="field-row" title="Line_offset_hatch / Spot_offset_x">
         <label>扫描线距 / 点距 (mm)</label>
         <DraftNumberInput value={quickHatch} fallback={0.15} min={0.005} onCommit={onQuickHatchChange} />
       </div>
-      <div className="field-row">
-        <label>
-          名义层厚 <code>Layer_thickness</code> (um)
-        </label>
+      <div className="field-row" title="Layer_thickness">
+        <label>名义层厚 (um)</label>
         <DraftNumberInput value={quickThickness} fallback={30} min={1} onCommit={onQuickThicknessChange} />
       </div>
-      <div className="field-row">
-        <label>
-          可编辑 CSV 导出层 <code>Export_editable_vectors</code>
-        </label>
+      <div className="field-row" title="Export_editable_vectors">
+        <label>导出可编辑轨迹层</label>
         <input type="text" value={quickExport} onChange={(e) => onQuickExportChange(e.target.value)} />
       </div>
       <div className="check-row" style={{ alignSelf: "end", paddingBottom: 4 }}>
@@ -103,7 +93,7 @@ export const WizardStepProcess: React.FC<WizardStepProcessProps> = ({
         </label>
         <label className="check-label">
           <input type="checkbox" checked={quickZoning} onChange={(e) => onQuickZoningChange(e.target.checked)} />
-          6 分区自适应
+          特征分区自适应
         </label>
       </div>
     </div>

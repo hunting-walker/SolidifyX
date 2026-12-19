@@ -277,7 +277,7 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
       <div className="modal-box matrix-modal" onClick={(e) => e.stopPropagation()}>
         <div className="wizard-header">
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <strong>全表参数矩阵编辑器</strong>
+            <strong>多零件参数对比表</strong>
             <span className="badge">{parts.length} 个零件 × {editableFields.length} 项参数</span>
             {validationErrors.length > 0 && (
               <span className="badge fail">{validationErrors.length} 项校验告警</span>
@@ -286,7 +286,7 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <input
               type="text"
-              placeholder="搜索中文名或 CSV 键名..."
+              placeholder="搜索参数名或字段键..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               style={{ width: 220 }}
@@ -297,7 +297,7 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
                 checked={onlyDiff}
                 onChange={(e) => setOnlyDiff(e.target.checked)}
               />
-              仅看零件间存在差异的行
+              仅显示差异项
             </label>
             <button
               className="btn"
@@ -315,7 +315,7 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
           <table className="matrix-table">
             <thead>
               <tr>
-                <th className="matrix-sticky-col">参数名 / CSV 键 / 单位</th>
+                <th className="matrix-sticky-col">参数名称 / 字段 / 单位</th>
                 {parts.map((p, idx) => (
                   <th
                     key={p.part_id}
@@ -323,10 +323,10 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
                     onClick={() => onSelectPart && onSelectPart(idx)}
                     title="点击切换左侧当前编辑零件"
                   >
-                    P{p.part_id} ({p.geometry_source})
+                    P{p.part_id} · {p.geometry_source === "cli" ? "切片" : "矩形"}
                   </th>
                 ))}
-                <th className="matrix-sticky-ops">批量填充工具</th>
+                <th className="matrix-sticky-ops">快捷操作</th>
               </tr>
             </thead>
             <tbody>
@@ -377,16 +377,16 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
                                   title="将该行所有零件参数同步为 P1 的当前值"
                                   onClick={() => syncAllToP1(f)}
                                 >
-                                  同 P1
+                                  同步 P1
                                 </button>
                                 <button
                                   className="btn"
                                   style={{ padding: "2px 6px", fontSize: 11 }}
                                   disabled={!canRamp || parts.length <= 1}
-                                  title="按起始值与步长线性递增填充 P1..Pn"
+                                  title="按起始值与步长线性递增填充全部零件"
                                   onClick={() => openRampModal(f)}
                                 >
-                                  递增
+                                  等差填充
                                 </button>
                               </div>
                             </td>
@@ -445,7 +445,7 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
                   取消
                 </button>
                 <button className="btn primary" onClick={applyRamp}>
-                  一键填满 P1..P{parts.length}
+                  应用到全部零件
                 </button>
               </div>
             </div>

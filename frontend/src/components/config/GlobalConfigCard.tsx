@@ -53,7 +53,7 @@ export const GlobalConfigCard: React.FC<GlobalConfigCardProps> = ({
   return (
     <div className="card">
       <div className="card-title">
-        <span>全局基板与铺粉参数</span>
+        <span>全局基板与层厚设置</span>
       </div>
       <div className="grid-2">
         <div
@@ -143,7 +143,7 @@ export const GlobalConfigCard: React.FC<GlobalConfigCardProps> = ({
       </div>
 
       <details className="details-group" ref={advDetailsRef}>
-        <summary>全局高级选项（等待/时间小数位/空层/DPI）</summary>
+        <summary>高级全局选项（等待 / 精度 / 空层 / 出图）</summary>
         <div className="details-body grid-2">
           <div
             className={wrapCls("wait_before_layer_s")}
@@ -209,8 +209,8 @@ export const GlobalConfigCard: React.FC<GlobalConfigCardProps> = ({
                 })
               }
             >
-              <option value="placeholder">placeholder</option>
-              <option value="error">error</option>
+              <option value="placeholder">安全占位跳过</option>
+              <option value="error">严格报错中止</option>
             </select>
           </div>
           <div

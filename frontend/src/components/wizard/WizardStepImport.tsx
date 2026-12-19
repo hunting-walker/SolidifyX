@@ -46,13 +46,13 @@ export const WizardStepImport: React.FC<WizardStepImportProps> = ({
     <>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
         <button className="btn primary" disabled={busy} onClick={onPickMultiCli}>
-          多选 .cli 文件
+          选择 .cli 文件
         </button>
         <button className="btn" disabled={busy} onClick={onScanDir}>
-          扫描整个目录
+          扫描文件夹
         </button>
         <button className="btn" disabled={busy} onClick={onImportSamples}>
-          导入内置算例目录
+          加载内置示例
         </button>
         {draftParts.length > 0 && (
           <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
@@ -106,7 +106,7 @@ export const WizardStepImport: React.FC<WizardStepImportProps> = ({
             borderRadius: 8,
           }}
         >
-          请先点击上方「多选 <code>.cli</code> 文件」或「扫描整个目录」导入切片文件。系统会自动将{" "}
+          请先点击上方「选择 <code>.cli</code> 文件」或「扫描文件夹」导入切片文件。系统会自动将{" "}
           <code>*_support.cli</code> 与实体配对合并。
         </div>
       ) : (
@@ -146,7 +146,7 @@ export const WizardStepImport: React.FC<WizardStepImportProps> = ({
                   {pt.support_cli_file_path || "未配对"}
                 </span>
                 <button className="btn" style={{ padding: "2px 7px", fontSize: 11 }} onClick={() => onBindSupport(idx)}>
-                  改绑支撑
+                  选择支撑
                 </button>
                 {pt.support_cli_file_path && (
                   <button
@@ -154,14 +154,14 @@ export const WizardStepImport: React.FC<WizardStepImportProps> = ({
                     style={{ padding: "2px 7px", fontSize: 11 }}
                     onClick={() => onClearSupport(idx)}
                   >
-                    解绑
+                    清除
                   </button>
                 )}
               </div>
 
               {pt.closed_entity_ids.length > 1 && (
                 <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: 11 }}>
-                  <span style={{ color: "var(--text-muted)" }}>单文件支撑 Entity IDs:</span>
+                  <span style={{ color: "var(--text-muted)" }}>支撑实体 ID：</span>
                   {pt.closed_entity_ids.map((eid) => {
                     const active = pt.support_entity_ids.includes(eid);
                     return (

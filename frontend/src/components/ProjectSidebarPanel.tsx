@@ -53,7 +53,7 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
     <aside className="sidebar" style={{ width }}>
       <div className="card">
         <div className="card-title">
-          <span>工程构建与导入</span>
+          <span>工程管理</span>
           {project && (
             <div className="seg-btn">
               <button className={displayMode === "toolpath" ? "active" : ""} onClick={() => onDisplayModeChange("toolpath")}>
@@ -67,26 +67,26 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
         </div>
 
         <button className="btn primary" style={{ width: "100%", padding: "8px 12px" }} onClick={onOpenWizard}>
-          <IconPlus size={14} /> 从 .cli 切片新建工程
+          <IconPlus size={14} /> 从 .cli 新建工程
         </button>
 
         <div className="grid-2">
           <button className="btn" onClick={onPickProject}>
-            <IconBox size={13} /> 打开已有工程
+            <IconBox size={13} /> 打开工程
           </button>
           <button className="btn" onClick={onOpenConfig}>
-            <IconSliders size={13} /> 配置参数表
+            <IconSliders size={13} /> 编辑工艺配置
           </button>
         </div>
       </div>
 
       <div className="card">
         <div className="card-title">
-          <span>编译配置与输出选项</span>
+          <span>编译与输出设置</span>
         </div>
 
         <div className="field-row">
-          <label>配置 CSV 路径</label>
+          <label>配置文件 (.csv)</label>
           <div className="input-group">
             <input type="text" value={csvPath} onChange={(e) => onCsvPathChange(e.target.value)} />
             <button className="btn" onClick={onPickCsv}>
@@ -97,11 +97,11 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
 
         <div className="grid-2">
           <div className="field-row">
-            <label>输出根目录</label>
+            <label>输出目录</label>
             <input type="text" value={outputRoot} onChange={(e) => onOutputRootChange(e.target.value)} />
           </div>
           <div className="field-row">
-            <label>工程目录名 (可选)</label>
+            <label>工程名称（可选）</label>
             <input
               type="text"
               placeholder="默认取 CSV 名"
@@ -118,15 +118,15 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
               checked={!allowCollision}
               onChange={(e) => onAllowCollisionChange(!e.target.checked)}
             />
-            严重碰撞严格中止
+            碰撞时中止编译
           </label>
-          <label className="check-label" title="输出全层 EditableVectors 以在 3D 视口保留 6 大分区语义色">
+          <label className="check-label" title="导出全层可编辑轨迹，以便在 3D 视口中保留各特征分区着色">
             <input
               type="checkbox"
               checked={exportAllSemantics}
               onChange={(e) => onExportAllSemanticsChange(e.target.checked)}
             />
-            保留全层语义色
+            保留全层分区着色
           </label>
         </div>
 
@@ -135,11 +135,11 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
             预览基板排布
           </button>
           <button className="btn" onClick={onExportTemplate}>
-            <IconFile size={13} /> 导出模板 CSV
+            <IconFile size={13} /> 导出配置模板
           </button>
         </div>
         <button className="btn" onClick={onOpenEval}>
-          打开五维指标 / 消融评测
+          工艺评估与策略对比
         </button>
       </div>
     </aside>

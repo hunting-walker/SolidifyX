@@ -36,23 +36,23 @@ export const ViewportEmptyState: React.FC<ViewportEmptyStateProps> = ({
           <IconBox size={18} />
         </span>
         <div>
-          <div style={{ fontWeight: 700, fontSize: 14 }}>SolidifyX PBF-LB CAM 工作台</div>
+          <div style={{ fontWeight: 700, fontSize: 14 }}>SolidifyX 路径规划工作台</div>
           <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
-            导入 Magics <code>.cli</code> 切片规划路径，或打开已编译工程审图
+            导入 Magics <code>.cli</code> 切片规划路径，或打开已编译工程查看轨迹
           </div>
         </div>
       </div>
 
       <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
         <button className="btn primary" style={{ justifyContent: "flex-start", padding: "8px 12px" }} onClick={onNewProject}>
-          <IconPlus size={14} /> 从 .cli 新建工程（批量配对支撑 / 防碰撞排布 / DoE）
+          <IconPlus size={14} /> 从 .cli 切片新建工程
         </button>
         <div className="grid-2">
           <button className="btn" onClick={onOpenProject}>
             <IconBox size={13} /> 打开已有工程
           </button>
           <button className="btn" onClick={onExportTemplate}>
-            <IconFile size={13} /> 导出模板 CSV
+            <IconFile size={13} /> 导出配置模板
           </button>
         </div>
       </div>

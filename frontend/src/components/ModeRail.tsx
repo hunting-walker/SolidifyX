@@ -35,7 +35,7 @@ export const ModeRail: React.FC<ModeRailProps> = ({
         </button>
         <button
           className={`rail-btn ${!leftCollapsed && activeSection === "config" ? "active" : ""}`}
-          title="配置与排布：可视化 CSV 编辑器与 2D 基板拖拽"
+          title="工艺配置与排布：参数编辑与 2D 基板拖拽"
           onClick={() => onSelectSection("config")}
         >
           <IconSliders size={16} />
@@ -43,15 +43,15 @@ export const ModeRail: React.FC<ModeRailProps> = ({
         </button>
         <button
           className={`rail-btn ${!leftCollapsed && activeSection === "inspect" ? "active" : ""}`}
-          title="轨迹审图：分层剖切、分区过滤与着色映射"
+          title="轨迹预览：分层剖切、分区筛选与着色显示"
           onClick={() => onSelectSection("inspect")}
         >
           <IconLayers size={16} />
-          <span>审图</span>
+          <span>预览</span>
         </button>
         <button
           className={`rail-btn ${rightOpen ? "active" : ""}`}
-          title="精调与评估抽屉：逐向量改参、跨层规则与五维指标"
+          title="精调与评估：单层轨迹修改、跨层规则与工艺指标"
           onClick={onToggleRightDrawer}
         >
           <IconActivity size={16} />

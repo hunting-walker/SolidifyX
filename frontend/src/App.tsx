@@ -166,7 +166,7 @@ export const App: React.FC = () => {
         `已加载工程 [${res.project_name}]：${maxLyr} 层，总轨迹 ${res.audit_report.total_vectors} 条，审计 ${res.audit_report.passed ? "PASS" : "FAIL"}`
       );
       if (maxLyr > 50) {
-        pushLog("INFO", `工程包含 ${maxLyr} 层（> 50 层大件），已默认进入「单层精审」模式以优化加载速度`);
+        pushLog("INFO", `工程包含 ${maxLyr} 层（> 50 层大件），已默认进入「单层查看」模式以优化加载速度`);
       }
       requestViewportFit(viewModeRef.current === "2d" ? "top" : "iso", "toolpath");
     } catch (e) {
@@ -468,7 +468,7 @@ export const App: React.FC = () => {
       }
       closeCurrent();
       setDrawerOpen(true);
-      pushLog("WARN", `${kind === "build" ? "编译" : "消融评测"} SSE 实时日志流连接中断或已断开 (${jobId})`);
+      pushLog("WARN", `${kind === "build" ? "编译" : "策略对比评测"} SSE 实时日志流连接中断或已断开 (${jobId})`);
       if (kind === "build") {
         setBuilding(false);
         setBuildProgress(null);

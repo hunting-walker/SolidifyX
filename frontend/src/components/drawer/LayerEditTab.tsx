@@ -252,7 +252,7 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
         <div className="input-group">
           <DraftNumberInput value={shortThreshMm} fallback={0.4} min={0.01} onCommit={setShortThreshMm} />
           <button className="btn" style={{ whiteSpace: "nowrap" }} onClick={() => selectByFilter("short")}>
-            选短线 ≤ mm
+            筛选短线
           </button>
         </div>
         <label className="check-label">
@@ -261,22 +261,22 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
             checked={includeDisabled}
             onChange={(e) => onToggleIncludeDisabled(e.target.checked)}
           />
-          显示已禁用轨迹 (enabled=0)
+          显示已禁用轨迹
         </label>
       </div>
 
       <div className="card">
         <div className="card-title">
-          <span>批量参量改写与回编</span>
+          <span>批量修改选中轨迹</span>
         </div>
         <div className="grid-2">
           <div className="field-row">
             <label>功率模式</label>
             <select value={powerMode} onChange={(e) => handlePowerModeChange(e.target.value as EditMode)}>
-              <option value="keep">keep (保持)</option>
-              <option value="set">set (设值 W)</option>
-              <option value="scale">scale (倍率 ×)</option>
-              <option value="ramp">ramp (首尾渐变)</option>
+              <option value="keep">保持不变</option>
+              <option value="set">统一设值 (W)</option>
+              <option value="scale">按倍率缩放 (×)</option>
+              <option value="ramp">首尾线性渐变</option>
             </select>
           </div>
           {powerMode !== "keep" && (
@@ -311,10 +311,10 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
           <div className="field-row">
             <label>速度 / 驻留模式</label>
             <select value={speedMode} onChange={(e) => handleSpeedModeChange(e.target.value as EditMode)}>
-              <option value="keep">keep (保持)</option>
-              <option value="set">set (设值)</option>
-              <option value="scale">scale (倍率 ×)</option>
-              <option value="ramp">ramp (首尾渐变)</option>
+              <option value="keep">保持不变</option>
+              <option value="set">统一设值</option>
+              <option value="scale">按倍率缩放 (×)</option>
+              <option value="ramp">首尾线性渐变</option>
             </select>
           </div>
           {speedMode !== "keep" && (
@@ -364,9 +364,9 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
           <div className="field-row">
             <label>启用开关</label>
             <select value={enabledOpt} onChange={(e) => setEnabledOpt(e.target.value as "keep" | "enable" | "disable")}>
-              <option value="keep">保持原状</option>
-              <option value="enable">全部启用 (1)</option>
-              <option value="disable">全部禁用 (0)</option>
+              <option value="keep">保持不变</option>
+              <option value="enable">全部启用</option>
+              <option value="disable">全部禁用</option>
             </select>
           </div>
           <label className="check-label" style={{ alignSelf: "end", paddingBottom: 6 }}>
@@ -380,7 +380,7 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
           disabled={busy || !project || selectedVectors.length === 0}
           onClick={() => void handleSaveLayerEdit()}
         >
-          保存回编并重审计 ({selectedVectors.length} 条)
+          应用修改并校验 ({selectedVectors.length} 条)
         </button>
       </div>
     </>

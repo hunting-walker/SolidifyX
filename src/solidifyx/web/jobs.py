@@ -229,7 +229,7 @@ class BuildJobManager:
         csv_path: Optional[str] = None,
         schemes: Optional[Sequence[str]] = None,
     ) -> BuildJob:
-        """启动四方案消融对比评测后台任务（通过同一 SSE 通道推送进度与对比结果）。"""
+        """启动多策略对比评测后台任务（通过同一 SSE 通道推送进度与对比结果）。"""
         job_id = uuid.uuid4().hex[:12]
         job = BuildJob(
             job_id=job_id,
@@ -248,8 +248,8 @@ class BuildJobManager:
             self._jobs[job_id] = job
 
         target_schemes = tuple(schemes) if schemes else ("Baseline", "Scheme_A", "Scheme_B", "Scheme_B_HullCore")
-        src_desc = csv_path if csv_path else "内置标准三构型数据集"
-        job.log("INFO", f"已启动四方案消融对比评测: 数据源={src_desc}, 方案={list(target_schemes)}")
+        src_desc = csv_path if csv_path else "内置标准测试件"
+        job.log("INFO", f"已启动多策略对比评测: 数据源={src_desc}, 方案={list(target_schemes)}")
         thread = threading.Thread(target=self._benchmark_worker, args=(job, target_schemes), daemon=True)
         thread.start()
         return job
@@ -279,7 +279,7 @@ class BuildJobManager:
                 "chart_path": res["chart_path"],
             })
         except Exception as exc:
-            job.log("ERROR", f"消融评测异常中止: {exc}")
+            job.log("ERROR", f"策略对比评测异常中止: {exc}")
             job.push({"event": "error", "message": str(exc)})
         finally:
             job.finish()

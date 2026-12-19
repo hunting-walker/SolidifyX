@@ -89,27 +89,27 @@ export const WizardStepLayout: React.FC<WizardStepLayoutProps> = ({
           className={`wizard-mode-card ${layoutMode === "keep_magics" ? "active" : ""}`}
           onClick={() => onLayoutModeChange("keep_magics")}
         >
-          <strong>保持 Magics 原始坐标</strong>
+          <strong>保持原始切片坐标</strong>
           <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-            <code>keep_magics</code>：直接使用切片导出坐标，保留装配件相对定位。
+            直接使用切片导出坐标，保留装配件相对定位。
           </div>
         </div>
         <div
           className={`wizard-mode-card ${layoutMode === "auto_grid" ? "active" : ""}`}
           onClick={() => onLayoutModeChange("auto_grid")}
         >
-          <strong>自动居中防碰撞排布</strong>
+          <strong>自动居中排布</strong>
           <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-            <code>override</code>：按真实包围盒自动行列居中并保持安全间距。
+            按真实包围盒自动行列居中并保持安全间距。
           </div>
         </div>
         <div
           className={`wizard-mode-card ${layoutMode === "doe_grid" ? "active" : ""} ${!canDoe ? "disabled" : ""}`}
           onClick={() => canDoe && onLayoutModeChange("doe_grid")}
         >
-          <strong>单件正交 DoE 阵列</strong>
+          <strong>正交工艺阵列 (DoE)</strong>
           <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-            {canDoe ? "复制单件为行(ΔP)×列(Δv/τ)正交工艺试验阵列。" : "仅当导入 1 个实体零件时可用。"}
+            {canDoe ? "将单件复制为多行功率 × 多列速度/驻留试验阵列。" : "仅当导入 1 个实体零件时可用。"}
           </div>
         </div>
       </div>
@@ -147,19 +147,19 @@ export const WizardStepLayout: React.FC<WizardStepLayoutProps> = ({
           }}
         >
           <div className="field-row">
-            <label>阵列行数 (ΔP)</label>
+            <label>行数</label>
             <DraftNumberInput value={doeRows} fallback={2} min={1} max={8} integer onCommit={onDoeRowsChange} />
           </div>
           <div className="field-row">
-            <label>阵列列数 (Δv/τ)</label>
+            <label>列数</label>
             <DraftNumberInput value={doeCols} fallback={2} min={1} max={8} integer onCommit={onDoeColsChange} />
           </div>
           <div className="field-row">
-            <label>行步进 ΔPower (W)</label>
+            <label>每行功率步进 (W)</label>
             <DraftNumberInput value={doeDeltaPower} fallback={15} onCommit={onDoeDeltaPowerChange} />
           </div>
           <div className="field-row">
-            <label>{isSpotPreset ? "列步进 ΔDwell (s)" : "列步进 ΔSpeed (mm/s)"}</label>
+            <label>{isSpotPreset ? "每列驻留步进 (s)" : "每列速度步进 (mm/s)"}</label>
             {isSpotPreset ? (
               <DraftNumberInput value={doeDeltaDwell} fallback={0.0005} onCommit={onDoeDeltaDwellChange} />
             ) : (
