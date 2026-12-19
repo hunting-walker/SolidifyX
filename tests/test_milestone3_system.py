@@ -251,14 +251,14 @@ def test_visual_ext_metrics_and_gui_workbench(tmp_path: Path) -> None:
     assert "<canvas id=\"cv\">" in html_body
 
     # 2) 验证五维评估与四方案消融 Benchmark
-    m = evaluate_compiled_project(str(proj_dir), scheme_name="Scheme_B", archetype_name="Mini", save_outputs=True)
+    m = evaluate_compiled_project(str(proj_dir), scheme_name="AdaptiveFull", archetype_name="Mini", save_outputs=True)
     assert m.audit_passed and m.total_vectors > 0
     assert (proj_dir / "laser1" / "VisualOutput" / "metrics_report.json").exists()
 
     bench_res = run_ablation_benchmark(
         output_dir=str(tmp_path / "bench"),
         csv_path=str(cfg_csv),
-        schemes=("Baseline", "Scheme_B"),
+        schemes=("BasicLine", "AdaptiveFull"),
     )
     assert len(bench_res["records"]) == 2
     assert os.path.exists(bench_res["summary_csv"])

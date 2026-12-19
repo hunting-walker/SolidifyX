@@ -44,7 +44,8 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
   onProjectMutated,
   onLog,
 }) => {
-  const [ruleKind, setRuleKind] = useState<"roi" | "tpl_zone" | "tpl_vecid">("roi");
+  // 前端规则模式枚举（提交后端时仍映射为 `add_roi` / `add_template` 协议动作）
+  const [ruleKind, setRuleKind] = useState<"roi" | "zone_broadcast" | "vector_id_broadcast">("roi");
   const [rulePartId, setRulePartId] = useState(defaultPartId);
   const [layerStart, setLayerStart] = useState(1);
   const [layerEnd, setLayerEnd] = useState(totalLayers);
@@ -180,7 +181,7 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
           },
         });
       } else {
-        if (ruleKind === "tpl_vecid" && selectedVectors.length === 0) {
+        if (ruleKind === "vector_id_broadcast" && selectedVectors.length === 0) {
           onLog("WARN", "请先在视口选中参考轨迹 vec_id，再按 vec_id 跨层广播");
           onBusyChange(false);
           return;
@@ -194,9 +195,9 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
             source_layer: activeLayer,
             target_layer_start: layerStart,
             target_layer_end: layerEnd,
-            match_by: ruleKind === "tpl_zone" ? "zone" : "vec_id",
-            match_vec_ids: ruleKind === "tpl_vecid" ? selectedVectors.map((v) => v.vec_id) : [],
-            match_zone: ruleKind === "tpl_zone" ? tplZone : null,
+            match_by: ruleKind === "zone_broadcast" ? "zone" : "vec_id",
+            match_vec_ids: ruleKind === "vector_id_broadcast" ? selectedVectors.map((v) => v.vec_id) : [],
+            match_zone: ruleKind === "zone_broadcast" ? tplZone : null,
             bbox_mm: null,
           },
         });
@@ -255,10 +256,13 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
 
         <div className="field-row">
           <label>规则类型</label>
-          <select value={ruleKind} onChange={(e) => setRuleKind(e.target.value as "roi" | "tpl_zone" | "tpl_vecid")}>
+          <select
+            value={ruleKind}
+            onChange={(e) => setRuleKind(e.target.value as "roi" | "zone_broadcast" | "vector_id_broadcast")}
+          >
             <option value="roi">按 2D 矩形区域 (ROI)</option>
-            <option value="tpl_zone">按特征分区批量应用</option>
-            <option value="tpl_vecid">按选中轨迹编号批量应用</option>
+            <option value="zone_broadcast">按特征分区批量应用</option>
+            <option value="vector_id_broadcast">按选中轨迹编号批量应用</option>
           </select>
         </div>
 
@@ -366,7 +370,7 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
           </>
         )}
 
-        {ruleKind === "tpl_zone" && (
+        {ruleKind === "zone_broadcast" && (
           <div className="field-row">
             <label>目标特征分区</label>
             <select value={tplZone} onChange={(e) => setTplZone(e.target.value as ZoneKey)}>
@@ -379,7 +383,7 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
           </div>
         )}
 
-        {ruleKind === "tpl_vecid" && (
+        {ruleKind === "vector_id_broadcast" && (
           <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
             将应用至以下选中 <code>vec_id</code>:{" "}
             {selectedVectors

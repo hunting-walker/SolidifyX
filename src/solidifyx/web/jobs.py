@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, AsyncGenerator, Dict, Generator, List, Optional, Sequence, Tuple
 
-from ..benchmark_runner import run_ablation_benchmark
+from ..benchmark_runner import DEFAULT_BENCHMARK_SCHEMES, run_ablation_benchmark
 from ..pipeline import compile_project_from_csv
 from .security import ProjectLockManager
 
@@ -26,6 +26,7 @@ def _now_ts() -> str:
     return datetime.now().strftime("%H:%M:%S.%f")[:-3]
 
 
+# 运行期可回放 SSE 任务对象：事件按追加顺序编号，支持前端断线后按 Last-Event-ID 续传
 @dataclass
 class BuildJob:
     """单个异步编译任务状态与可回放事件缓冲容器。"""
@@ -85,7 +86,7 @@ class BuildJobManager:
         return sum(1 for j in self._jobs.values() if not j.done)
 
     def _prune_completed_locked(self) -> None:
-        """在锁内淘汰超出上限的最早已完成任务，避免内存无限增长。"""
+        """在锁内按 FIFO 淘汰超出上限的最早已完成任务，避免长期运行内存无限增长。"""
         self._completed_order = [jid for jid in self._completed_order if jid in self._jobs]
         known = set(self._completed_order)
         for jid, job in list(self._jobs.items()):
@@ -247,7 +248,8 @@ class BuildJobManager:
                 )
             self._jobs[job_id] = job
 
-        target_schemes = tuple(schemes) if schemes else ("Baseline", "Scheme_A", "Scheme_B", "Scheme_B_HullCore")
+        # 未显式指定策略时运行默认四组对比策略；若传历史别名会在 runner 内统一规范化
+        target_schemes = tuple(schemes) if schemes else DEFAULT_BENCHMARK_SCHEMES
         src_desc = csv_path if csv_path else "内置标准测试件"
         job.log("INFO", f"已启动多策略对比评测: 数据源={src_desc}, 方案={list(target_schemes)}")
         thread = threading.Thread(target=self._benchmark_worker, args=(job, target_schemes), daemon=True)

@@ -57,7 +57,7 @@ def test_medium_thinwall_multipass_coverage_and_no_internal_rib_contour_cut() ->
     block_rib = MultiPolygon([
         Polygon([(0.0, 0.0), (10.0, 0.0), (10.0, 4.8), (15.0, 4.8), (15.0, 5.2), (10.0, 5.2), (10.0, 10.0), (0.0, 10.0)])
     ])
-    cfg_b = apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), "scheme_b")
+    cfg_b = apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), "adaptive_line")
     c_vecs, zones = classify_layer_zones(_MemWindow({1: block_rib}), cfg_b, 1, [30.0])
     assert not zones.thinwall.is_empty
     internal_cuts = [
@@ -78,7 +78,7 @@ def test_continuous_inclined_overhang_30_25_20_deg_downskin_and_contour_cap() ->
             x_left = -5.0 - (k - 1) * 0.008
             x_right = 5.0 + (k - 1) * dx
             slices[k] = MultiPolygon([box(x_left, 0.0, x_right, 5.0)])
-        cfg = apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli", layer_start=1, layer_end=20), "scheme_b")
+        cfg = apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli", layer_start=1, layer_end=20), "adaptive_line")
         cfg.downskin_layers = 1
         cfg.power_contour_w = 120.0
         cfg.scan_speed_contour_mm_s = 500.0
@@ -103,7 +103,7 @@ def test_porous_lattice_quadratic_tsp_speed_and_jump_reduction() -> None:
             for r in range(grid_n) for c in range(grid_n)
         ]
         porous = MultiPolygon([plate.difference(unary_union(holes))])
-        cfg = apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), "scheme_b")
+        cfg = apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), "adaptive_line")
         cfg.island_size_mm = 30.0
         h_vecs = plan_polygon_line_hatch(porous, cfg, layer_num=1)
         raw_jump = compute_total_jump_distance_mm(h_vecs)
@@ -159,7 +159,7 @@ def test_elongated_slanted_fin_local_obb_alignment_and_2d_monotone_slit_split() 
         (x * ca - y * sa, x * sa + y * ca)
         for x, y in [(-4.0, -0.35), (4.0, -0.35), (4.0, 0.35), (-4.0, 0.35)]
     ])
-    cfg_obb = apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), "scheme_b")
+    cfg_obb = apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), "adaptive_line")
     cfg_obb.line_offset_hatch_mm = 0.12
     fin_vecs = plan_polygon_line_hatch(MultiPolygon([fin]), cfg_obb, layer_num=1)
     lengths = sorted(v.length_mm for v in fin_vecs)
@@ -183,7 +183,7 @@ def test_elongated_slanted_fin_local_obb_alignment_and_2d_monotone_slit_split() 
     top_half = box(-5.0, 0.03, 5.0, 5.0)
     bot_half = box(-5.0, -5.0, 5.0, -0.03)
     slit_mp = MultiPolygon([top_half, bot_half])
-    cfg_slit = apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), "scheme_b")
+    cfg_slit = apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), "adaptive_line")
     cfg_slit.switch_adaptive_zoning = 0
     cfg_slit.line_offset_hatch_mm = 0.35
     slit_vecs = plan_polygon_line_hatch(slit_mp, cfg_slit, layer_num=1)
@@ -205,7 +205,7 @@ def test_multi_island_contour_ordering_global_upwind_rounds_and_2d_thermal_relax
     assert compute_total_jump_distance_mm(opt_c) < compute_total_jump_distance_mm(raw_c)
 
     # 6b) 多轮隔行下跨 zone 统一全局轮次逆风推进且轮末 wait_after_round_s 不丢失
-    cfg_r = apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), "scheme_b")
+    cfg_r = apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), "adaptive_line")
     cfg_r.line_order_hatch = 2
     cfg_r.wait_after_round_s = 0.04
     cfg_r.gas_flow_angle_deg = 0.0

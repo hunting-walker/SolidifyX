@@ -63,8 +63,9 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
   const [doeDeltaDwell, setDoeDeltaDwell] = useState(0.0005);
   const [step2Preview, setStep2Preview] = useState<LayoutPreviewResponse | null>(null);
 
+  // 步骤 3：工艺预设与常用快速参数（默认值来自后端 /api/presets）
   const [presets, setPresets] = useState<PresetOption[]>([]);
-  const [presetKey, setPresetKey] = useState("scheme_b");
+  const [presetKey, setPresetKey] = useState("adaptive_line");
   const [quickPower, setQuickPower] = useState(120);
   const [quickSpeed, setQuickSpeed] = useState(600);
   const [quickDwell, setQuickDwell] = useState("0.002");
@@ -80,10 +81,11 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
 
   const selectedDefaults = presets.find((p) => p.key === presetKey)?.defaults;
   const backdropPressedRef = useRef(false);
+  // 优先读取后端返回的权威 `is_spot` 标记，仅在列表尚未加载完成时走本地兜底判断
   const isSpotPreset =
     typeof selectedDefaults?.is_spot === "boolean"
       ? selectedDefaults.is_spot
-      : presetKey === "spot_research" || [2, 3].includes(Number(selectedDefaults?.melt_strategy || 1));
+      : presetKey === "honeycomb_spot" || [2, 3].includes(Number(selectedDefaults?.melt_strategy || 1));
 
   useEffect(() => {
     void fetchPresets().then((r) => setPresets(r.presets)).catch(() => undefined);
@@ -200,6 +202,7 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
     presetKey,
   ]);
 
+  // 切换预设时联动回填步骤 3 的快捷输入框，避免界面显示与实际下发参数不一致
   const handleSelectPreset = (key: string) => {
     setPresetKey(key);
     const d = presets.find((p) => p.key === key)?.defaults;

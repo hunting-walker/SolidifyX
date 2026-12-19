@@ -1,4 +1,11 @@
-"""SolidifyX v2.0 全量 CSV 配置参数 Schema 元数据（6 分组、类型、范围与显隐规则）。"""
+"""SolidifyX v2.0 全量 CSV 配置参数 Schema 元数据（6 分组、类型、范围与显隐规则）。
+
+架构定位：
+    本模块是后端配置校验与前端动态表单（侧边配置器、多零件对比表）的单一真源（Single Source of Truth）：
+    - `GLOBAL_SCHEMA` 与 `PART_SCHEMA` 的 `csv_key` 集合与 `csv_serializer.py` 输出严格 1:1 对应；
+    - `field` 集合与 `models.py` 中 `GlobalConfig` / `PartConfig` 数据类字段严格 1:1 对应；
+    - `visible_when` 仅控制前端表单的按需折叠显隐，不影响后端解析或校验。
+"""
 
 from __future__ import annotations
 
@@ -27,6 +34,7 @@ def _f(
     description: str = "",
     visible_when: Optional[Dict[str, List[Any]]] = None,
 ) -> Dict[str, Any]:
+    """构造单个配置字段的 Schema 描述字典。"""
     return {
         "field": field,
         "csv_key": csv_key,
@@ -42,6 +50,7 @@ def _f(
     }
 
 
+# 枚举下拉项构造函数：value 为持久化/校验用的内部值，label 为面向用户的展示名
 def _opt(val: Any, label: str) -> Dict[str, Any]:
     return {"value": val, "label": label}
 
@@ -57,8 +66,10 @@ GLOBAL_SCHEMA: List[Dict[str, Any]] = [
     _f("visualize_max_dpi", "Visualize_max_dpi", "离线出图最大 DPI", "io_visual", "dpi", "int", 72, 1200, None, "离线静态可视化图像最大 DPI (>= 72)"),
 ]
 
+# 主熔融策略与分区覆盖策略下拉选项（0 表示继承主 Melt_strategy）
 _STRAT_OPTS = [_opt(1, "平行 / 隔行线扫 (1)"), _opt(2, "矩形网格点熔 (2)"), _opt(3, "蜂窝六角点熔 (3)"), _opt(4, "回形线 · 由外向内 (4)"), _opt(5, "回形线 · 由内向外 (5)")]
 _ZONE_STRAT_OPTS = [_opt(0, "跟随主熔融策略 (0)"), _opt(1, "平行线扫 (1)"), _opt(2, "矩形点熔 (2)"), _opt(3, "蜂窝点熔 (3)"), _opt(4, "回形线 · 由外向内 (4)"), _opt(5, "回形线 · 由内向外 (5)")]
+# 前端字段按需显隐规则：字典内所有键均为“AND”条件，列表内为“OR”取值
 _V_CLI = {"geometry_source": ["cli"]}
 _V_RECT = {"geometry_source": ["rect"]}
 _V_LINE = {"melt_strategy": [1, 4, 5]}
@@ -170,7 +181,7 @@ PART_SCHEMA: List[Dict[str, Any]] = [
     _f("switch_create_contour_view", "Switch_create_contour_view", "生成轮廓检查图", "io_visual", "", "switch", 0, 1, None, "离线输出轮廓与搭接检查图 (1/0)"),
     _f("switch_create_support_view", "Switch_create_support_view", "生成支撑检查图", "io_visual", "", "switch", 0, 1, None, "离线输出支撑结构检查图 (1/0)"),
     _f("switch_create_3d_html", "Switch_create_3d_html", "生成离线 3D HTML", "io_visual", "", "switch", 0, 1, None, "离线生成交互式 3D HTML 文件 (1/0)"),
-    _f("switch_create_zone_view", "Switch_create_zone_view", "生成特征分区图", "io_visual", "", "switch", 0, 1, None, "离线输出 6 分区特征图 (1/0)"),
+    _f("switch_create_zone_view", "Switch_create_zone_view", "生成特征分区图", "io_visual", "", "switch", 0, 1, None, "离线输出特征分区检查图 (1/0)"),
     _f("switch_create_jump_view", "Switch_create_jump_view", "生成空跳对比图", "io_visual", "", "switch", 0, 1, None, "离线输出空跳优化前后对比图 (1/0)"),
     _f("switch_create_vector_id_view", "Switch_create_vector_id_view", "生成轨迹编号图", "io_visual", "", "switch", 0, 1, None, "离线输出带 #vec_id 与方向箭头的检查图 (1/0)"),
     _f("switch_create_local_view", "Switch_create_local spatial view", "生成单层热力图", "io_visual", "", "switch", 0, 1, None, "离线输出单层功率/速度着色热力图 (1/0)"),

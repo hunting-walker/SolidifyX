@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from ..csv_presets import DEFAULT_PRESET_KEY
 from ..csv_schema import get_config_schema
 from ..io_utils import validate_local_path_safe, validate_project_name
 from ..override_rules import EditMode, LayerParity, RoiMatchMode, TemplateMatchBy, VectorKindFilter
@@ -61,7 +62,7 @@ class InitFromCliReq(BaseModel):
     parts_specs: List[Dict[str, Any]]
     layout_mode: Literal["keep_magics", "auto_grid", "doe_grid"] = "keep_magics"
     doe_params: Optional[Dict[str, Any]] = None
-    preset_key: str = "scheme_b"
+    preset_key: str = DEFAULT_PRESET_KEY
     plate_xy_mm: List[float] = [100.0, 100.0]
     layer_thickness_um: Optional[float] = None
     quick_overrides: Optional[Dict[str, Any]] = None

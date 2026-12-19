@@ -247,7 +247,7 @@ def test_presets_project_init_version_and_cli(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         apply_preset_to_part(PartConfig(part_id=1), "nonexistent_preset")
     p = PartConfig(part_id=1, core_combine_layers=3, switch_interlayer_rotate=0)
-    apply_preset_to_part(p, "spot_research", time_decimal_places=3)
+    apply_preset_to_part(p, "honeycomb_spot", time_decimal_places=3)
     assert p.core_combine_layers == 1 and p.switch_interlayer_rotate == 1
 
     # CLI init auto-recommended plate and duplicate support prevention

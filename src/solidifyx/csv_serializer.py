@@ -2,7 +2,8 @@
 
 功能职责：
     1. 提供 `TEMPLATE_ROWS` 与 `write_template_csv`（标准模板导出）；
-    2. 提供 `PROCESS_PRESETS` 与 `apply_preset_to_part`（一键应用 Scheme B / 薄壁晶格 / 点熔机理 / 基线预设）；
+    2. 重导出 `PROCESS_PRESETS`、`DEFAULT_PRESET_KEY`、`LEGACY_PRESET_ALIASES`、`resolve_preset_key`
+       与 `apply_preset_to_part`（一键切换自适应线扫 / 薄壁晶格 / 蜂窝点熔 / 隔行跳线 / 回形线 / 基础基线）；
     3. 提供 `serialize_project_csv`：将内存中的 `(GlobalConfig, List[PartConfig])` 序列化为带中文注释的
        标准多列 SolidifyX v2.0 `.csv` 配置文件（UTF-8-BOM 编码），保证 GUI 向导与脚本复现一致性；
     4. 提供 `clone_part_as_doe_grid`：将任意源零件复制为 `rows × cols` 正交排布实验矩阵
@@ -19,9 +20,12 @@ from typing import List, Optional, Sequence, Tuple
 
 from .config_validation import validate_global_config, validate_part_config
 from .csv_presets import (
+    DEFAULT_PRESET_KEY,
+    LEGACY_PRESET_ALIASES,
     PROCESS_PRESETS,
     TEMPLATE_ROWS,
     apply_preset_to_part,
+    resolve_preset_key,
     write_template_csv,
 )
 from .io_utils import atomic_write_csv_rows

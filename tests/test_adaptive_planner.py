@@ -141,7 +141,7 @@ def test_short_vector_spot_conversion_attenuation_and_wait() -> None:
     assert out[1].after_wait_s > 0.001
 
 
-def test_end_to_end_scheme_b_all_three_archetypes(tmp_path) -> None:
+def test_end_to_end_adaptive_full_all_three_archetypes(tmp_path) -> None:
     """在三大标准复杂构件算例上跑通完整 Scheme B，验证 100% 审计通过与全套可视化图生成。"""
     samples_dir = tmp_path / "samples"
     samples = generate_default_samples(str(samples_dir))

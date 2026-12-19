@@ -342,7 +342,7 @@ def test_bug8_hash_path_not_truncated_and_ablation_clone_multipart(tmp_path: Pat
     assert parsed[0].override_rules_path == os.path.normpath(rules_file)
 
     cloned_csv = tmp_path / "cloned.csv"
-    _clone_csv_with_scheme(str(src_csv), str(cloned_csv), "Baseline")
+    _clone_csv_with_scheme(str(src_csv), str(cloned_csv), "BasicLine")
     _, cloned_parts = parse_csv_config(str(cloned_csv))
     assert cloned_parts[0].cli_file_path == os.path.normpath(cli_file)
     assert cloned_parts[0].switch_short_vec_control == 0

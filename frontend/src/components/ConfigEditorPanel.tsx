@@ -81,7 +81,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     const [parts, setParts] = useState<PartConfigForm[]>([]);
     const [activeIdx, setActiveIdx] = useState(0);
     const [presets, setPresets] = useState<PresetOption[]>([]);
-    const [selectedPreset, setSelectedPreset] = useState("scheme_b");
+    const [selectedPreset, setSelectedPreset] = useState("adaptive_line");
     const [pathMode, setPathMode] = useState<"relative" | "absolute">("relative");
     const [cliInfo, setCliInfo] = useState<CliInspectResponse | null>(null);
     const [pickerTarget, setPickerTarget] = useState<{
@@ -167,6 +167,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       }
     };
 
+    // 记录最近一次与磁盘一致的配置快照，用于判断是否有未保存草稿（isDirty）
     const applyDiskBaseline = (nextPath: string, gcfg: GlobalConfigForm, partsList: PartConfigForm[]) => {
       setDiskSnapshot({
         csvPath: nextPath,
@@ -260,6 +261,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       setSupportIdsDraft(partSupportIdsKey);
     }, [activeIdx, partDwellKey, partSupportIdsKey]);
 
+    // 将逗号分隔的文本草稿（层厚、等待时间、驻留时间、支撑 ID）统一回刷进结构化配置对象
     const flushDraftsToConfig = () => {
       if (!globalCfg) return { nextGlobalCfg: globalCfg as unknown as GlobalConfigForm, nextParts: parts };
       const nextThickness = parseFloatListInput(layerThicknessDraft, globalCfg.layer_thickness_um);
@@ -341,6 +343,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       };
     }, [activeIdx, currentPart?.geometry_source, currentPart?.cli_file_path, csvPath]);
 
+    // 仅在几何/坐标/策略等影响排布的字段变更时触发防抖内存排布预览，避免改功率时重复算包围盒
     useEffect(() => {
       if (!globalCfg || parts.length === 0) return;
       if (skipNextDebounceRef.current) {
@@ -386,7 +389,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       try {
         const info = await inspectCliFile(cliPath, csvPath);
         const baseTemplate = nextParts[activeIdx] || currentPart || (await fetchDefaultConfig()).parts[0];
-        const presetRes = await applyPresetToPartConfig({ ...baseTemplate }, selectedPreset || "scheme_b");
+        const presetRes = await applyPresetToPartConfig({ ...baseTemplate }, selectedPreset || "adaptive_line");
         const insertedIdx = partsLengthRef.current;
         setParts((prev) => {
           const newPart: PartConfigForm = {

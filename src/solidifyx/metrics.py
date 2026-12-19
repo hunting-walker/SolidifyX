@@ -7,9 +7,10 @@
        - **维度 3 能量平稳与热安全性**：线能量密度 `E_l = P/v` 离散系数 CV、热弛豫待时补偿次数与高频回转热点风险数；
        - **维度 4 工程强健性**：全目录机器协议 `audit` 通过状态与错误条数；
        - **维度 5 算法规模与资源开销**：端到端编译耗时（s）与 `tracemalloc` 峰值内存（MB）；
-    2. 提供 `run_ablation_benchmark`，在真实复杂构型数据集（`PlanarTopology` / `OverhangBracket` /
-       `MultiIslandLattice`，或用户指定 CSV）上自动对比 `Baseline`、`Scheme_A`（经典棋盘格分区）、
-       `Scheme_B`（SolidifyX v2.0 单调+逆风 TSP+短线热控）及 `Scheme_B_HullCore`（核心隔层合并）。
+    2. 提供 `run_ablation_benchmark`，在内置标准测试件（`PlanarTopology` / `OverhangBracket` /
+       `MultiIslandLattice`，或用户指定 CSV）上自动对比 `BasicLine`（基础平行线扫）、
+       `IslandPartition`（棋盘格分区）、`AdaptiveFull`（全自适应优化）及
+       `AdaptiveCoreMerge`（全自适应 + 核心区隔层合并）。
 
 安全约定：
     纯无头计算模块，严禁引入 `tkinter` 或阻塞式 GUI 弹窗；可直接嵌入 GUI 后台线程或 CLI 运行。
@@ -35,7 +36,7 @@ _TXT_LAYER_RE = re.compile(r"^laser_1_part_(\d+)_layer_(\d+)\.txt$")
 
 @dataclass
 class SchemeMetrics:
-    """单个测试构型在单一规划方案下的五维量化评估结果。"""
+    """单个测试件在单一规划策略下的五维量化评估结果。"""
 
     archetype: str
     scheme: str
@@ -44,21 +45,26 @@ class SchemeMetrics:
     total_vectors: int
     line_vectors: int
     spot_vectors: int
+    # 维度 1：成形效率
     total_scan_len_mm: float
     total_jump_mm: float
     jump_ratio_pct: float
     estimated_process_time_s: float
+    # 维度 2：特征分区与短线保真
     contour_vectors: int
     downskin_vectors: int
     thinwall_vectors: int
     core_layer_compression_ratio: float
     sub_threshold_short_count: int
     sub_threshold_short_ratio_pct: float
+    # 维度 3：能量稳定性与热安全性
     energy_cv_pct: float
     thermal_wait_comp_count: int
     short_turn_risk_count: int
+    # 维度 4：协议合规校验
     audit_passed: bool
     audit_error_count: int
+    # 维度 5：编译性能与资源开销
     wall_time_s: float
     peak_memory_mb: float
     layer_sec_avg: float
@@ -89,7 +95,7 @@ def evaluate_compiled_project(
 
     参数：
         project_dir: 工程根目录（包含 `layer_setting.txt` 与 `laser1/`）。
-        scheme_name: 当前策略名称标签（如 `Scheme_B`）。
+        scheme_name: 当前策略名称标签（如 `AdaptiveFull`）。
         archetype_name: 测试几何构型标签。
         wall_time_s / peak_memory_mb: 外层计时与内存峰值数据（直接评价既有工程时可为 0）。
         save_outputs: 为 `True` 时在 `VisualOutput/` 下写出 `metrics_report.json` 与 `.csv`。

@@ -1,4 +1,13 @@
-"""SolidifyX v2.0 工艺预设模板、标准 CSV 模板行与预设切换辅助模块。"""
+"""SolidifyX v2.0 工艺预设模板、标准 CSV 模板行与预设切换辅助模块。
+
+设计约定：
+    - `PROCESS_PRESETS` 的规范 Key 以工艺物理行为命名（如 `adaptive_line`、`honeycomb_spot`），
+      避免出现难以理解的实验代号（如 `scheme_b` / `baseline`）；
+    - 为兼容历史脚本、CLI 命令与旧测试用例，保留 `LEGACY_PRESET_ALIASES` 并在
+      `resolve_preset_key()` 中统一归一化；
+    - 切换预设时必须先按 `_PRESET_RESET_FIELDS` 全量重置互斥字段，防止从点熔切回线扫
+      （或从纯点熔切回自适应）时残留旧参数导致校验冲突。
+"""
 
 from __future__ import annotations
 
@@ -8,14 +17,34 @@ from typing import Any, Dict, List, Optional
 from .io_utils import atomic_write_csv_rows, ceil_to_decimals
 from .models import SPOT_MELT_STRATEGIES, PartConfig
 
+# 默认推荐预设（供 CLI、Web API、配置服务与前端向导共同引用）
+DEFAULT_PRESET_KEY = "adaptive_line"
+
+# 规范工艺预设：Key -> 面向用户的中文展示名
 PROCESS_PRESETS: Dict[str, str] = {
-    "scheme_b": "标准自适应线扫（推荐）",
+    "adaptive_line": "标准自适应线扫（推荐）",
     "thinwall_lattice": "薄壁 / 晶格精细扫描",
-    "spot_research": "蜂窝点熔模式（纯点熔）",
+    "honeycomb_spot": "蜂窝点熔模式（纯点熔）",
     "interlaced_line": "多轮隔行跳线扫描",
     "spiral_inward": "回形线扫描（由外向内）",
-    "baseline": "基础平行线扫（无优化）",
+    "basic_line": "基础平行线扫（无优化）",
 }
+
+# 旧版预设 Key 别名映射（仅用于向后兼容解析，不再向前端暴露）
+LEGACY_PRESET_ALIASES: Dict[str, str] = {
+    "scheme_b": "adaptive_line",
+    "spot_research": "honeycomb_spot",
+    "baseline": "basic_line",
+}
+
+
+def resolve_preset_key(preset_key: str) -> str:
+    """将预设 Key（含历史别名）规范化为 `PROCESS_PRESETS` 中的标准 Key。"""
+    raw = str(preset_key or "").strip()
+    canonical = LEGACY_PRESET_ALIASES.get(raw, raw)
+    if canonical not in PROCESS_PRESETS:
+        raise ValueError(f"未知工艺预设 '{preset_key}'，可选值: {sorted(PROCESS_PRESETS)}")
+    return canonical
 
 TEMPLATE_ROWS: List[List[str]] = [
     ["Base_plate_size_x", "# 基板 X 尺寸 (mm; 仅在 C 列填写)", "100", ""],
@@ -128,6 +157,8 @@ def write_template_csv(out_path: str) -> str:
     return atomic_write_csv_rows(os.path.abspath(out_path), TEMPLATE_ROWS)
 
 
+# 预设切换前需要强制恢复默认值的字段集合：
+# 仅重置与扫描策略/分区/优化强相关的互斥字段，保留几何路径、基板坐标与导出配置。
 _PRESET_RESET_FIELDS = (
     "melt_strategy",
     "line_interlace_mode",
@@ -170,15 +201,22 @@ def apply_preset_to_part(
     preset_key: str,
     time_decimal_places: Optional[int] = None,
 ) -> PartConfig:
-    """将标准科研工艺预设模板应用到单个 `PartConfig`（全量重置互斥工艺字段，杜绝切换残留）。"""
-    if preset_key not in PROCESS_PRESETS:
-        raise ValueError(f"未知工艺预设 '{preset_key}'，可选值: {sorted(PROCESS_PRESETS)}")
+    """将标准工艺预设应用到单个 `PartConfig`（先重置互斥字段，杜绝切换残留）。
+
+    参数：
+        part: 待修改的零件配置对象（原地更新并返回）。
+        preset_key: 规范预设 Key，或 `LEGACY_PRESET_ALIASES` 中的历史别名。
+        time_decimal_places: 可选时间精度小数位；传入时会对驻留时间向上量化保底，
+            防止四舍五入后变成 0 或低于硬件最小驻留阈值。
+    """
+    canonical_key = resolve_preset_key(preset_key)
     fresh = PartConfig(part_id=part.part_id, geometry_source=part.geometry_source)
     for fname in _PRESET_RESET_FIELDS:
         val = getattr(fresh, fname)
         setattr(part, fname, list(val) if isinstance(val, list) else val)
 
-    if preset_key == "scheme_b":
+    if canonical_key == "adaptive_line":
+        # 标准自适应线扫：开启特征分区 + 单调防跨孔 + TSP 空跳优化 + 逆风排序 + 短线热控
         part.melt_strategy = 1
         part.switch_adaptive_zoning = 1
         part.switch_island_partition = 0
@@ -188,7 +226,8 @@ def apply_preset_to_part(
         part.switch_short_vec_control = 1
         part.switch_create_zone_view = 1
         part.switch_create_jump_view = 1
-    elif preset_key == "thinwall_lattice":
+    elif canonical_key == "thinwall_lattice":
+        # 薄壁与晶格：收紧光斑补偿与线距，抬高薄壁判定阈值并启用 Voronoi 中轴线扫
         part.melt_strategy = 1
         part.power_hatch_w = 110.0
         part.scan_speed_hatch_mm_s = 700.0
@@ -203,7 +242,8 @@ def apply_preset_to_part(
         part.switch_tsp_sort = 1
         part.switch_upwind_sort = 1
         part.switch_short_vec_control = 1
-    elif preset_key == "spot_research":
+    elif canonical_key == "honeycomb_spot":
+        # 蜂窝六角纯点熔：锁定 full_spot 纯度，关闭分区以保持规则点阵，60° 旋转配合 ABAB 错位
         part.melt_strategy = 3
         part.pure_scan_mode = "full_spot"
         part.thinwall_strategy = "spot"
@@ -217,17 +257,20 @@ def apply_preset_to_part(
         part.wait_after_round_s = 0.02
         part.switch_adaptive_zoning = 0
         part.switch_short_vec_control = 1
-    elif preset_key == "interlaced_line":
+    elif canonical_key == "interlaced_line":
+        # 多轮隔行跳线：8 轮对半最大间距插空并强制纯线扫，缓解大跨度区域连续热堆积
         part.melt_strategy, part.line_order_hatch = 1, 8
         part.line_interlace_mode, part.wait_after_round_s = "halving", 0.02
         part.pure_scan_mode, part.switch_adaptive_zoning = "full_line", 1
         part.switch_monotone_decomp = part.switch_tsp_sort = part.switch_upwind_sort = 1
         part.switch_short_vec_control = 1
-    elif preset_key == "spiral_inward":
+    elif canonical_key == "spiral_inward":
+        # 回形线由外向内：连续环形填充并锁定纯线扫，减少边界频繁起停折返
         part.melt_strategy, part.pure_scan_mode = 4, "full_line"
         part.switch_adaptive_zoning = part.switch_short_vec_control = 1
         part.switch_monotone_decomp = part.switch_tsp_sort = part.switch_upwind_sort = 1
-    elif preset_key == "baseline":
+    elif canonical_key == "basic_line":
+        # 基础对照基线：关闭所有自适应分区、路径优化与热控开关
         part.melt_strategy = 1
         part.switch_adaptive_zoning = 0
         part.switch_island_partition = 0

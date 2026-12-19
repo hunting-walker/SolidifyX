@@ -11,7 +11,7 @@ from dataclasses import asdict
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 from .cli_loader import inspect_cli_summary
-from .csv_presets import PROCESS_PRESETS, apply_preset_to_part
+from .csv_presets import DEFAULT_PRESET_KEY, apply_preset_to_part, resolve_preset_key
 from .csv_serializer import (
     clone_part_as_doe_grid,
     serialize_project_csv,
@@ -268,7 +268,7 @@ def build_project_draft_from_cli_specs(
     parts_specs: Sequence[Dict[str, Any]],
     layout_mode: Literal["keep_magics", "auto_grid", "doe_grid"] = "keep_magics",
     doe_params: Optional[Dict[str, Any]] = None,
-    preset_key: str = "scheme_b",
+    preset_key: str = DEFAULT_PRESET_KEY,
     plate_xy_mm: Tuple[float, float] = (100.0, 100.0),
     layer_thickness_um: Optional[float] = None,
     quick_overrides: Optional[Dict[str, Any]] = None,
@@ -278,8 +278,7 @@ def build_project_draft_from_cli_specs(
     """纯内存校验 `.cli` 规格列表、合并支撑包围盒并构建排布后的 `(GlobalConfig, List[PartConfig])`。"""
     if not parts_specs:
         raise ValueError("parts_specs 不能为空，至少需要 1 个 .cli 零件。")
-    if preset_key not in PROCESS_PRESETS:
-        raise ValueError(f"未知工艺预设 '{preset_key}'，可选: {sorted(PROCESS_PRESETS.keys())}")
+    preset_key = resolve_preset_key(preset_key)
     if layout_mode == "doe_grid" and len(parts_specs) != 1:
         raise ValueError("doe_grid 阵列模式仅支持基于单个实体零件生成。")
 
@@ -358,7 +357,7 @@ def preview_project_from_cli_specs(
     parts_specs: Sequence[Dict[str, Any]],
     layout_mode: Literal["keep_magics", "auto_grid", "doe_grid"] = "keep_magics",
     doe_params: Optional[Dict[str, Any]] = None,
-    preset_key: str = "scheme_b",
+    preset_key: str = DEFAULT_PRESET_KEY,
     plate_xy_mm: Tuple[float, float] = (100.0, 100.0),
     layer_thickness_um: Optional[float] = None,
     quick_overrides: Optional[Dict[str, Any]] = None,
@@ -390,7 +389,7 @@ def create_project_from_cli_specs(
     parts_specs: Sequence[Dict[str, Any]],
     layout_mode: Literal["keep_magics", "auto_grid", "doe_grid"] = "keep_magics",
     doe_params: Optional[Dict[str, Any]] = None,
-    preset_key: str = "scheme_b",
+    preset_key: str = DEFAULT_PRESET_KEY,
     plate_xy_mm: Tuple[float, float] = (100.0, 100.0),
     layer_thickness_um: Optional[float] = None,
     quick_overrides: Optional[Dict[str, Any]] = None,

@@ -213,7 +213,7 @@ def test_web_api_stage2_config_crud_cli_inspect_presets_and_doe(tmp_path: Path) 
         "layer_start": 1,
         "layer_end": 3,
     })
-    preset_res = client.post("/api/config/apply-preset", json={"part": part0, "preset_key": "spot_research"})
+    preset_res = client.post("/api/config/apply-preset", json={"part": part0, "preset_key": "honeycomb_spot"})
     assert preset_res.status_code == 200
     part_spot = preset_res.json()["part"]
     assert part_spot["melt_strategy"] == 3 and part_spot["thinwall_strategy"] == "spot"
@@ -353,7 +353,7 @@ def test_web_api_stage2_layer_vector_edit_roi_rules_metrics_and_benchmark(tmp_pa
 
     bench_start = client.post(
         "/api/benchmark/start",
-        json={"output_dir": str(tmp_path / "bench_out"), "csv_path": cfg_csv, "schemes": ["Baseline", "Scheme_B"]},
+        json={"output_dir": str(tmp_path / "bench_out"), "csv_path": cfg_csv, "schemes": ["BasicLine", "AdaptiveFull"]},
     )
     assert bench_start.status_code == 200
     b_job = bench_start.json()["job_id"]

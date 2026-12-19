@@ -19,7 +19,12 @@ const ARCHETYPE_LABELS: Record<string, string> = {
   MultiIslandLattice: "多孔晶格件",
 };
 
+// 对比策略展示名称映射：以新规范 Key 为主，同时保留旧代号映射以兼容历史评测报告
 const SCHEME_LABELS: Record<string, string> = {
+  BasicLine: "基础平行线",
+  IslandPartition: "棋盘格分区",
+  AdaptiveFull: "全自适应优化",
+  AdaptiveCoreMerge: "自适应 + 隔层合并",
   Baseline: "基础平行线",
   Scheme_A: "棋盘格分区",
   Scheme_B: "全自适应优化",
@@ -37,7 +42,8 @@ export const EvaluationTab: React.FC<EvaluationTabProps> = ({
   onLog,
 }) => {
   const [metrics, setMetrics] = useState<SchemeMetrics | null>(null);
-  const [benchSource, setBenchSource] = useState<"archetypes" | "csv">("archetypes");
+  // 评测数据源："builtin_samples" 使用内置三类标准件；"current_csv" 使用当前配置文件
+  const [benchSource, setBenchSource] = useState<"builtin_samples" | "current_csv">("builtin_samples");
 
   useEffect(() => {
     setMetrics(null);
@@ -65,7 +71,7 @@ export const EvaluationTab: React.FC<EvaluationTabProps> = ({
     try {
       const res = await startBenchmarkJob({
         output_dir: "output/benchmark_web",
-        csv_path: benchSource === "csv" ? csvPath : undefined,
+        csv_path: benchSource === "current_csv" ? csvPath : undefined,
       });
       onBenchmarkStarted(res.job_id);
     } catch (e) {
@@ -127,9 +133,9 @@ export const EvaluationTab: React.FC<EvaluationTabProps> = ({
         </div>
         <div className="field-row">
           <label>评测数据源</label>
-          <select value={benchSource} onChange={(e) => setBenchSource(e.target.value as "archetypes" | "csv")}>
-            <option value="archetypes">内置标准测试件（3 类构型）</option>
-            <option value="csv">当前配置文件 ({csvPath.replace(/^.*[\\/]/, "")})</option>
+          <select value={benchSource} onChange={(e) => setBenchSource(e.target.value as "builtin_samples" | "current_csv")}>
+            <option value="builtin_samples">内置标准测试件（3 类构型）</option>
+            <option value="current_csv">当前配置文件 ({csvPath.replace(/^.*[\\/]/, "")})</option>
           </select>
         </div>
         <button className="btn" disabled={busy || benchmarkRunning} onClick={() => void handleRunBenchmark()}>

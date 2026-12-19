@@ -369,7 +369,7 @@ def render_benchmark_comparison_chart(
     out_path: str,
     dpi: int = 220,
 ) -> str:
-    """绘制四维度消融对比评估柱状图 `Benchmark_Ablation_Comparison.png`。"""
+    """绘制四维度多策略对比评估柱状图 `Benchmark_Ablation_Comparison.png`。"""
     _configure_figure_fonts()
     abs_out = os.path.abspath(out_path)
     os.makedirs(os.path.dirname(abs_out), exist_ok=True)
@@ -405,7 +405,7 @@ def render_benchmark_comparison_chart(
         handles, labels = axes[0].get_legend_handles_labels()
         if handles:
             fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0.945), ncol=len(schemes), fontsize=8.5, framealpha=0.92)
-        fig.suptitle("SolidifyX v2.0 Ablation Benchmark: Baseline vs Scheme A vs Scheme B", fontsize=12.0, fontweight="bold", y=0.985)
+        fig.suptitle("SolidifyX v2.0 Multi-Strategy Benchmark Comparison", fontsize=12.0, fontweight="bold", y=0.985)
         fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.90))
         fig.savefig(abs_out, dpi=dpi)
         return abs_out

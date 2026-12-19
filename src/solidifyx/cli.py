@@ -8,7 +8,7 @@
     - `compile-vectors`: 将编辑后的 `_vectors.csv` 安全回编至机器 `.txt` 并审计；
     - `apply-rules`: 将跨层模板/空间 ROI `override_rules.json` 离线广播至既有工程；
     - `visualize`: 为既有工程生成离线静态热力图/编号图、扫描动画 GIF 及静态 3D HTML；
-    - `benchmark`: 运行四方案（Baseline / 方案 A / 方案 B / 隔层合并）五维消融对比基准；
+    - `benchmark`: 运行多策略（BasicLine / IslandPartition / AdaptiveFull / AdaptiveCoreMerge）对比基准；
     - `audit`: 独立执行上机前湖大协议审计；
     - `template`: 导出标准配置 CSV 模板。
 """
@@ -22,6 +22,7 @@ import sys
 from typing import List, Optional
 
 from .compiler import audit_project_directory
+from .csv_presets import DEFAULT_PRESET_KEY, get_preset_defaults, resolve_preset_key
 from .metrics import evaluate_compiled_project, run_ablation_benchmark
 from .override_rules import apply_ruleset_to_project, load_override_ruleset
 from .pipeline import (
@@ -93,7 +94,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_vis.add_argument("--gif", action="store_true", help="导出单层扫描动画 GIF")
     p_vis.add_argument("--html3d", action="store_true", help="导出纯离线 3D 交互 HTML")
 
-    p_bench = sub.add_parser("benchmark", help="运行四方案消融对比基准与五维量化评估")
+    p_bench = sub.add_parser("benchmark", help="运行多策略对比基准与五维量化评估")
     p_bench.add_argument("-o", "--output", default="benchmark_output", help="Benchmark 输出目录")
     p_bench.add_argument("--csv", default=None, help="可选自定义对比 CSV（缺省使用三类代表构型）")
 
@@ -108,7 +109,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("inputs", nargs="+", help="一个或多个 .cli 文件路径，或单个包含 .cli 的目录")
     p_init.add_argument("-o", "--output", default="output/new_project_config.csv", help="输出配置 CSV 路径")
     p_init.add_argument("--name", default=None, help="工程名称（默认取输出 CSV 名称）")
-    p_init.add_argument("--preset", default="scheme_b", help="工艺预设名（默认 scheme_b）")
+    p_init.add_argument("--preset", default=DEFAULT_PRESET_KEY, help=f"工艺预设名（默认 {DEFAULT_PRESET_KEY}，兼容旧别名）")
     p_init.add_argument("--layout", choices=["keep_magics", "auto_grid", "doe_grid"], default=None, help="排布方式（传入 --doe 时默认 doe_grid）")
     p_init.add_argument("--plate", default=None, help="基板尺寸 W,H（mm，默认自动按包围盒推荐）")
     p_init.add_argument("--thickness", type=float, default=None, help="名义层厚（um，默认由 CLI 推导）")
@@ -139,7 +140,9 @@ def _handle_init(args: argparse.Namespace) -> int:
     doe_params = None
     if args.doe:
         dtoks = [float(s.strip()) for s in str(args.doe).split(",") if s.strip()]
-        default_col = 0.0005 if args.preset == "spot_research" else 100.0
+        # 根据预设权威元数据决定 DoE 第四项缺省步长（点熔按驻留秒数，线扫按速度 mm/s）
+        is_spot = bool(get_preset_defaults(resolve_preset_key(args.preset))["is_spot"])
+        default_col = 0.0005 if is_spot else 100.0
         doe_params = {
             "rows": int(dtoks[0]) if len(dtoks) >= 1 else 2,
             "cols": int(dtoks[1]) if len(dtoks) >= 2 else 2,

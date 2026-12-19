@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 from ..cli_loader import inspect_cli_summary
 from ..csv_parser import parse_csv_config
-from ..csv_presets import PROCESS_PRESETS, apply_preset_to_part
+from ..csv_presets import DEFAULT_PRESET_KEY, apply_preset_to_part, resolve_preset_key
 from ..csv_schema import CSV_KEY_TO_FIELD
 from ..csv_serializer import (
     clone_part_as_doe_grid,
@@ -51,6 +51,7 @@ def _parse_int_seq(raw: Any, default: List[int]) -> List[int]:
 
 
 def _coerce_value(val: Any, default_val: Any, field_name: str) -> Any:
+    """将前端 JSON 表单值按模型字段默认类型安全转换（支持序列字符串与布尔文本）。"""
     if val is None:
         return default_val
     if field_name in ("layer_thickness_um", "wait_before_layer_s", "wait_after_layer_s", "spot_dwell_time_s"):
@@ -82,7 +83,8 @@ _EXTRA_ERROR_KEY_TO_FIELD: Dict[str, str] = {
 
 
 def _infer_error_field(msg: str, scope: str) -> str:
-    """从校验错误消息中推断关联的表单字段名。"""
+    """从校验错误消息中推断关联的表单字段名，用于前端点击告警自动定位输入框。"""
+    # 按键名长度降序匹配，防止短键名（如 Power_）误抢长键名的命中
     for key in sorted(CSV_KEY_TO_FIELD.keys(), key=len, reverse=True):
         if key in msg:
             return CSV_KEY_TO_FIELD[key]
@@ -122,7 +124,7 @@ def dict_to_part_config(data: Dict[str, Any], part_id: int) -> PartConfig:
 
 
 def get_default_config_payload() -> Dict[str, Any]:
-    """构建可直接保存/预览的空白起步工艺配置（带 1 个 Scheme B 默认 CLI 零件）。"""
+    """构建可直接保存/预览的默认起步工艺配置（默认采用 `DEFAULT_PRESET_KEY` 与内置示例件）。"""
     gcfg = GlobalConfig(base_plate_x_mm=100.0, base_plate_y_mm=100.0)
     sample_cli = os.path.join(get_resource_root(), "templates", "samples", "complex_nested_part.cli")
     p1 = PartConfig(
@@ -136,7 +138,7 @@ def get_default_config_payload() -> Dict[str, Any]:
         layer_end=5,
         export_editable_vectors="all",
     )
-    apply_preset_to_part(p1, "scheme_b")
+    apply_preset_to_part(p1, DEFAULT_PRESET_KEY)
     p1.export_editable_vectors = "all"
     return {
         "csv_path": os.path.abspath(os.path.join("output", "custom_project_config.csv")),
@@ -172,6 +174,7 @@ def save_csv_config_payload(
     abs_csv = os.path.abspath(safe_csv)
     gcfg = dict_to_global_config(global_data)
     validate_global_config(gcfg)
+    # 双份配置：parts 使用绝对路径供内存排布预览，disk_parts 按 path_mode 规范化后写入 CSV
     parts: List[PartConfig] = []
     disk_parts: List[PartConfig] = []
     for idx, pd in enumerate(parts_data, start=1):
@@ -296,12 +299,11 @@ def apply_preset_payload(
     preset_key: str,
     time_decimal_places: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """为单个零件表单套用指定工艺预设并返回更新后的字段对象。"""
-    if preset_key not in PROCESS_PRESETS:
-        raise ValueError(f"未知预设 '{preset_key}'，可用 presets: {sorted(PROCESS_PRESETS.keys())}")
+    """为单个零件表单应用指定工艺预设（兼容历史别名）并返回更新后的字段对象。"""
+    canonical_key = resolve_preset_key(preset_key)
     pid = max(1, int(float(part_data.get("part_id", 1))))
     part = dict_to_part_config(part_data, part_id=pid)
-    apply_preset_to_part(part, preset_key, time_decimal_places=time_decimal_places)
+    apply_preset_to_part(part, canonical_key, time_decimal_places=time_decimal_places)
     return {"part": asdict(part)}
 
 

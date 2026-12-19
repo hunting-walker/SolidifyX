@@ -1,8 +1,10 @@
+/** 视口与渲染基础枚举类型 */
 export type ViewMode = "2d" | "3d";
 export type StackMode = "cutaway3d" | "single" | "range";
 export type ColorMode = "zone" | "power" | "speed" | "order";
 export type CameraPreset = "iso" | "top" | "front" | "right" | "fit";
 
+/** 6 大工艺特征分区键（与后端 `ZONE_CODES` 一一对应） */
 export type ZoneKey = "contour" | "core" | "downskin" | "upskin" | "thinwall" | "support";
 
 export interface HealthInfo {
@@ -112,6 +114,14 @@ export interface ProjectOpenResponse {
   editable_csv_layers: Record<string, number[]>;
 }
 
+/**
+ * 单零件单层的零抽稀紧凑轨迹数据包（减少 JSON 序列化体积）。
+ * 每条向量（索引 `i` in `0..count-1`）在各扁平数组中的步长布局：
+ * - `coords` (步长 4): `[x1, y1, x2, y2]`（零件局部坐标 mm）
+ * - `params` (步长 4): `[power_w, speed_or_dwell, before_wait_s, after_wait_s]`
+ * - `meta`   (步长 6): `[vec_id, exec_order, zone_code, is_spot(0/1), island_id, round_id]`
+ * - `flags`  (步长 1): 位掩码，bit0=enabled，bit1=reverse_dir
+ */
 export interface LayerSliceCompact {
   part_id: number;
   layer_num: number;
@@ -376,6 +386,7 @@ export interface ConfigFieldOption {
   label: string;
 }
 
+/** 动态配置字段 Schema（由后端 `/api/config/schema` 下发，驱动表单与表格视图） */
 export interface ConfigFieldSchema {
   field: string;
   csv_key: string;
@@ -482,6 +493,7 @@ export interface LayerTemplateRulePayload {
   note: string;
 }
 
+/** 跨层覆盖规则集合（对应工程根目录 `override_rules.json`） */
 export interface OverrideRuleSetPayload {
   schema_version: string;
   roi_rules: RoiOverrideRulePayload[];
@@ -498,6 +510,7 @@ export interface RulesResponse {
   audit_report?: AuditReport;
 }
 
+/** 单个测试件在单一规划策略下的五维量化评估指标 */
 export interface SchemeMetrics {
   archetype: string;
   scheme: string;

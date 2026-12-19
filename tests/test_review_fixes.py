@@ -14,7 +14,8 @@ from fastapi.testclient import TestClient
 from solidifyx.cli import main as cli_main
 from solidifyx.compiler import audit_project_directory
 from solidifyx.csv_parser import parse_csv_config
-from solidifyx.csv_presets import PROCESS_PRESETS, TEMPLATE_ROWS, apply_preset_to_part
+from solidifyx.benchmark_runner import resolve_scheme_name
+from solidifyx.csv_presets import PROCESS_PRESETS, TEMPLATE_ROWS, apply_preset_to_part, resolve_preset_key
 from solidifyx.csv_schema import get_config_schema
 from solidifyx.csv_serializer import (
     clone_part_as_doe_grid,
@@ -107,7 +108,7 @@ def test_part_validation_finite_support_speed_and_schema_bounds() -> None:
 
 def test_spot_doe_safety_and_atomic_project_init(tmp_path: Path) -> None:
     """校验点熔 DoE 大步长阻断、默认 0.0005 s、众数层厚一致与原子化零残留建工程。"""
-    spot_part = apply_preset_to_part(PartConfig(part_id=1, geometry_source="rect"), "spot_research")
+    spot_part = apply_preset_to_part(PartConfig(part_id=1, geometry_source="rect"), "honeycomb_spot")
     with pytest.raises(ValueError, match="ΔDwell"):
         clone_part_as_doe_grid(spot_part, rows=2, cols=2, delta_speed_col=100.0)
 
@@ -118,14 +119,14 @@ def test_spot_doe_safety_and_atomic_project_init(tmp_path: Path) -> None:
     batch = inspect_cli_batch([str(c1), str(c2), str(c3)])
     assert batch["recommended_layer_thickness_um"] == 50.0
 
-    # create_project_from_cli_specs 默认在 spot_research 下对 doe_grid 使用 0.0005 s 且层厚取众数 50 um
+    # create_project_from_cli_specs 默认在 honeycomb_spot 下对 doe_grid 使用 0.0005 s 且层厚取众数 50 um
     res = create_project_from_cli_specs(
         project_name="SpotDoeSafe",
         save_dir=str(tmp_path / "proj_spot"),
         parts_specs=[{"cli_file_path": str(c2)}],
         layout_mode="doe_grid",
         doe_params={"rows": 2, "cols": 2, "delta_power_row_w": 10.0},
-        preset_key="spot_research",
+        preset_key="honeycomb_spot",
         plate_xy_mm=(80.0, 80.0),
     )
     assert res["global_config"]["layer_thickness_um"] == [50.0]
@@ -338,7 +339,7 @@ def test_web_api_origin_fs_txt_cutaway_relative_cli_doe_and_preview_init(tmp_pat
             "parts_specs": [{"cli_file_path": str(cli_path), "support_cli_file_path": str(sup_path)}],
             "layout_mode": "doe_grid",
             "doe_params": {"rows": 1, "cols": 2, "gap_x_mm": 2.0, "gap_y_mm": 2.0, "delta_power_row_w": 10.0},
-            "preset_key": "spot_research",
+            "preset_key": "honeycomb_spot",
             "plate_xy_mm": [80.0, 80.0],
         },
     )
@@ -348,11 +349,11 @@ def test_web_api_origin_fs_txt_cutaway_relative_cli_doe_and_preview_init(tmp_pat
     assert pi_data["parts"][0]["spot_dwell_time_s"][0] == 0.002
     assert pi_data["layout_preview"]["has_severe_collision"] is False
 
-    # CLI init --preset spot_research --doe 不传第4项默认 0.0005 s
+    # CLI init --preset honeycomb_spot --doe 不传第4项默认 0.0005 s
     cli_out_csv = tmp_path / "cli_spot_doe.csv"
     rc = cli_main([
         "init", str(cli_path), "-o", str(cli_out_csv),
-        "--preset", "spot_research", "--layout", "doe_grid", "--doe", "2,2,10", "--plate", "80,80",
+        "--preset", "honeycomb_spot", "--layout", "doe_grid", "--doe", "2,2,10", "--plate", "80,80",
     ])
     assert rc == 0
     _, cli_parts = parse_csv_config(str(cli_out_csv))
@@ -382,9 +383,16 @@ def test_fs_warning_preset_is_spot_and_sse_last_event_id(tmp_path: Path) -> None
 
     # 2) /api/presets 携带 authoritative is_spot 标记
     presets = {p["key"]: p["defaults"] for p in client.get("/api/presets").json()["presets"]}
-    assert presets["spot_research"]["is_spot"] is True
-    assert presets["scheme_b"]["is_spot"] is False
+    assert presets["honeycomb_spot"]["is_spot"] is True
+    assert presets["adaptive_line"]["is_spot"] is False
     assert presets["spiral_inward"]["is_spot"] is False
+    # 兼容旧版 Key 别名解析
+    assert resolve_preset_key("scheme_b") == "adaptive_line"
+    assert resolve_preset_key("spot_research") == "honeycomb_spot"
+    assert resolve_preset_key("baseline") == "basic_line"
+    assert apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), "scheme_b").switch_adaptive_zoning == 1
+    assert resolve_scheme_name("Baseline") == "BasicLine"
+    assert resolve_scheme_name("Scheme_B") == "AdaptiveFull"
 
     # 3) SSE 事件流输出 id: 且按 Last-Event-ID 跳过已接收事件
     job = BuildJob(

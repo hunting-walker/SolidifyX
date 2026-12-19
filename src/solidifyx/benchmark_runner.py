@@ -1,4 +1,11 @@
-"""SolidifyX v2.0 跨构型消融对比实验（Benchmark）调度运行器模块。"""
+"""SolidifyX v2.0 多策略对比评测（Benchmark）调度运行器模块。
+
+说明：
+    - 默认对比策略集合由 `DEFAULT_BENCHMARK_SCHEMES` 定义，采用语义直观的英文 Key：
+      `BasicLine` / `IslandPartition` / `AdaptiveFull` / `AdaptiveCoreMerge`；
+    - 通过 `LEGACY_SCHEME_ALIASES` 与 `resolve_scheme_name()` 兼容旧版名称
+      （`Baseline` / `Scheme_A` / `Scheme_B` / `Scheme_B_HullCore`）。
+"""
 
 from __future__ import annotations
 
@@ -17,14 +24,45 @@ from .models import GlobalConfig, PartConfig
 from .pipeline import compile_project_from_csv
 from .version_info import get_resource_root
 
+# tracemalloc 为进程级全局状态，加互斥锁避免并发任务互相 reset_peak / stop
 _TRACEMALLOC_LOCK = threading.Lock()
 
+# 默认多策略对比清单（按优化复杂度递增排列）
+DEFAULT_BENCHMARK_SCHEMES: Tuple[str, ...] = (
+    "BasicLine",
+    "IslandPartition",
+    "AdaptiveFull",
+    "AdaptiveCoreMerge",
+)
+
+# 各对比策略对应的编译开关矩阵（字符串 "0"/"1"/"2" 便于直接覆写 CSV 单元格）
 _SCHEME_SWITCHES: Dict[str, Dict[str, str]] = {
-    "Baseline": dict(zone="0", island="0", mono="0", tsp="0", upwind="0", short="0", core="1"),
-    "Scheme_A": dict(zone="0", island="1", mono="1", tsp="1", upwind="1", short="0", core="1"),
-    "Scheme_B": dict(zone="1", island="0", mono="1", tsp="1", upwind="1", short="1", core="1"),
-    "Scheme_B_HullCore": dict(zone="1", island="0", mono="1", tsp="1", upwind="1", short="1", core="2"),
+    # 基础平行线扫基线：关闭所有自适应分区、分岛、路径优化与短线热控
+    "BasicLine": dict(zone="0", island="0", mono="0", tsp="0", upwind="0", short="0", core="1"),
+    # 棋盘格分区策略：开启棋盘格分岛 + 单调防跨孔 + TSP + 逆风排序（不做特征分区与短线热控）
+    "IslandPartition": dict(zone="0", island="1", mono="1", tsp="1", upwind="1", short="0", core="1"),
+    # 全自适应优化策略：开启特征自适应分区 + 单调拆区 + TSP + 逆风排序 + 短线热控
+    "AdaptiveFull": dict(zone="1", island="0", mono="1", tsp="1", upwind="1", short="1", core="1"),
+    # 全自适应 + 核心区隔层合并：在 AdaptiveFull 基础上每 2 层合并扫描一次核心区
+    "AdaptiveCoreMerge": dict(zone="1", island="0", mono="1", tsp="1", upwind="1", short="1", core="2"),
 }
+
+# 历史策略名兼容映射（仅用于解析旧脚本/旧 API 请求）
+LEGACY_SCHEME_ALIASES: Dict[str, str] = {
+    "Baseline": "BasicLine",
+    "Scheme_A": "IslandPartition",
+    "Scheme_B": "AdaptiveFull",
+    "Scheme_B_HullCore": "AdaptiveCoreMerge",
+}
+
+
+def resolve_scheme_name(scheme: str) -> str:
+    """将对比策略名称（含历史别名）规范化为 `_SCHEME_SWITCHES` 中的标准 Key。"""
+    raw = str(scheme or "").strip()
+    canonical = LEGACY_SCHEME_ALIASES.get(raw, raw)
+    if canonical not in _SCHEME_SWITCHES:
+        raise ValueError(f"未知对比策略 '{scheme}'，支持: {sorted(_SCHEME_SWITCHES)}")
+    return canonical
 
 
 def _write_benchmark_csv(
@@ -33,8 +71,9 @@ def _write_benchmark_csv(
     support_cli: str,
     scheme: str,
 ) -> str:
-    """为指定标准构型与消融方案生成临时工艺 CSV 配置文件。"""
-    sw = _SCHEME_SWITCHES[scheme]
+    """为指定标准测试件与对比策略生成临时工艺 CSV 配置文件。"""
+    canonical = resolve_scheme_name(scheme)
+    sw = _SCHEME_SWITCHES[canonical]
     gcfg = GlobalConfig(base_plate_x_mm=120.0, base_plate_y_mm=120.0, visualize_max_dpi=120)
     part = PartConfig(
         part_id=1, geometry_source="cli", cli_file_path=os.path.abspath(entity_cli),
@@ -53,8 +92,13 @@ def _write_benchmark_csv(
 
 
 def _clone_csv_with_scheme(src_csv: str, out_csv: str, scheme: str) -> str:
-    """复制既有 CSV 并覆写消融开关行（保留用户原始多零件几何与核心工艺配置）。"""
-    switches = _SCHEME_SWITCHES[scheme]
+    """复制既有 CSV 并覆写策略开关行（保留用户原始多零件几何与核心工艺参数）。
+
+    同时将相对路径格式的 CLI / 支撑 / 规则路径锚定为绝对路径，防止复制到临时
+    `configs/` 子目录后相对引用失效。
+    """
+    canonical = resolve_scheme_name(scheme)
+    switches = _SCHEME_SWITCHES[canonical]
     key_override = {
         "Switch_adaptive_zoning": switches["zone"],
         "Switch_island_partition": switches["island"],
@@ -147,12 +191,13 @@ def _discover_default_archetypes(repo_root: Optional[str] = None) -> List[Tuple[
 def run_ablation_benchmark(
     output_dir: str,
     csv_path: Optional[str] = None,
-    schemes: Sequence[str] = ("Baseline", "Scheme_A", "Scheme_B", "Scheme_B_HullCore"),
+    schemes: Sequence[str] = DEFAULT_BENCHMARK_SCHEMES,
 ) -> Dict[str, Any]:
-    """执行跨构型全自动消融对比测试（Baseline vs 方案 A vs 方案 B vs 隔层合并）。"""
-    unknown = [s for s in schemes if s not in _SCHEME_SWITCHES]
-    if unknown:
-        raise ValueError(f"未知消融方案 {unknown}，支持: {sorted(_SCHEME_SWITCHES)}")
+    """执行跨测试件的多策略自动对比评测（BasicLine / IslandPartition / AdaptiveFull / AdaptiveCoreMerge）。
+
+    返回包含 `output_dir`、`records`、`summary_csv`、`report_json` 与 `chart_path` 的汇总字典。
+    """
+    canonical_schemes = [resolve_scheme_name(s) for s in schemes]
     abs_out = os.path.abspath(output_dir)
     cfg_dir = os.path.join(abs_out, "configs")
     runs_dir = os.path.join(abs_out, "runs")
@@ -174,7 +219,7 @@ def run_ablation_benchmark(
 
         try:
             for arch_name, src_path, src_kind in tasks:
-                for sch in schemes:
+                for sch in canonical_schemes:
                     run_csv = os.path.join(cfg_dir, f"{arch_name}_{sch}.csv")
                     if src_kind == "custom_csv":
                         _clone_csv_with_scheme(src_path, run_csv, sch)
