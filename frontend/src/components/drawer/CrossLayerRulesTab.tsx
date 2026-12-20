@@ -2,9 +2,11 @@ import React, { useEffect, useState } from "react";
 import { applyProjectRule, fetchProjectRules } from "../../api";
 import type {
   AuditReport,
+  DirectionMode,
   PickedVectorInfo,
   ProjectOpenResponse,
   RoiBoxLocal,
+  RoiDrawTool,
   RulesResponse,
   ZoneKey,
 } from "../../types";
@@ -12,6 +14,17 @@ import { ZONE_META } from "../../types";
 import { ConfirmModal } from "../ConfirmModal";
 import { DraftNumberInput } from "../DraftNumberInput";
 import { parseOptionalFinite } from "./drawerHelpers";
+import { RegionStrategyForm } from "./RegionStrategyForm";
+import { RoiShapeEditor } from "./RoiShapeEditor";
+
+const STRATEGY_LABEL: Record<string, string> = {
+  keep: "保持原策略",
+  line: "线扫",
+  spot_rect: "矩形点熔",
+  spot_hex: "蜂窝点熔",
+  spiral_in: "回形内缩",
+  spiral_out: "回形外扩",
+};
 
 interface CrossLayerRulesTabProps {
   project: ProjectOpenResponse | null;
@@ -20,12 +33,19 @@ interface CrossLayerRulesTabProps {
   defaultPartId: number;
   selectedVectors: PickedVectorInfo[];
   roiBox: RoiBoxLocal | null;
-  roiToolActive: boolean;
+  roiTool: RoiDrawTool;
+  selectedVertexIdx: number | null;
+  gasFlowAngleDeg?: number;
   busy: boolean;
   onBusyChange: (b: boolean) => void;
-  onToggleRoiTool: () => void;
+  onRoiToolChange: (tool: RoiDrawTool) => void;
+  onSelectVertex: (idx: number | null) => void;
   onRoiBoxChange: (roi: RoiBoxLocal) => void;
-  onProjectMutated: (newAudit: AuditReport | undefined, logMsg: string) => void;
+  onProjectMutated: (
+    newAudit: AuditReport | undefined,
+    logMsg: string,
+    promotedParts?: number[]
+  ) => void;
   onLog: (level: "INFO" | "WARN" | "ERROR", msg: string) => void;
 }
 
@@ -36,15 +56,18 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
   defaultPartId,
   selectedVectors,
   roiBox,
-  roiToolActive,
+  roiTool,
+  selectedVertexIdx,
+  gasFlowAngleDeg = 0,
   busy,
   onBusyChange,
-  onToggleRoiTool,
+  onRoiToolChange,
+  onSelectVertex,
   onRoiBoxChange,
   onProjectMutated,
   onLog,
 }) => {
-  // 前端规则模式枚举（提交后端时仍映射为 `add_roi` / `add_template` 协议动作）
+  const [panelMode, setPanelMode] = useState<"strategy" | "override">("strategy");
   const [ruleKind, setRuleKind] = useState<"roi" | "zone_broadcast" | "vector_id_broadcast">("roi");
   const [rulePartId, setRulePartId] = useState(defaultPartId);
   const [layerStart, setLayerStart] = useState(1);
@@ -60,7 +83,9 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
   const [ruleSpeedScaleStr, setRuleSpeedScaleStr] = useState("");
   const [ruleBeforeWaitStr, setRuleBeforeWaitStr] = useState("");
   const [ruleAfterWaitStr, setRuleAfterWaitStr] = useState("");
-  const [ruleReverseDir, setRuleReverseDir] = useState(false);
+  const [ruleDirMode, setRuleDirMode] = useState<DirectionMode>("keep");
+  const [ruleDirAngleDeg, setRuleDirAngleDeg] = useState(0);
+  const [ruleReverseOrder, setRuleReverseOrder] = useState(false);
   const [ruleEnabledOpt, setRuleEnabledOpt] = useState<"keep" | "enable" | "disable">("keep");
   const [ruleNote, setRuleNote] = useState("");
   const [rulesHistory, setRulesHistory] = useState<RulesResponse | null>(null);
@@ -80,7 +105,7 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
   useEffect(() => {
     if (roiBox) {
       setRulePartId(roiBox.part_id);
-      setRuleKind("roi");
+      if (panelMode === "override") setRuleKind("roi");
     }
   }, [roiBox]);
 
@@ -94,7 +119,17 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
       .catch(() => undefined);
   }, [project?.project_dir]);
 
-  const handleApplyCrossLayerRule = async () => {
+  const activeBox: RoiBoxLocal = roiBox || {
+    part_id: rulePartId,
+    layer_num: activeLayer,
+    shape: "rect",
+    xmin_mm: -2,
+    xmax_mm: 2,
+    ymin_mm: -2,
+    ymax_mm: 2,
+  };
+
+  const handleApplyOverrideRule = async () => {
     if (!project) return;
     const pw = parseOptionalFinite(rulePowerStr, "目标功率", { min: 0 });
     const pws = parseOptionalFinite(rulePowerScaleStr, "功率倍率", { positive: true });
@@ -109,11 +144,11 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
       }
     }
     if (!Number.isInteger(layerStart) || !Number.isInteger(layerEnd) || layerStart < 1 || layerStart > layerEnd) {
-      onLog("ERROR", `跨层规则层区间非法：[${layerStart}, ${layerEnd}]，要求起始层 <= 终止层且 >= 1`);
+      onLog("ERROR", `跨层规则层区间非法：[${layerStart}, ${layerEnd}]`);
       return;
     }
     if (sp.ok && sp.value !== null && sp.value > 10 && vecKind !== "line") {
-      onLog("ERROR", "跨层规则被拦截：目标速度/驻留 > 10 且规则可能作用于点熔轨迹，请限定为仅线扫或将驻留时间控制在 <= 10 s");
+      onLog("ERROR", "跨层规则被拦截：目标速度/驻留 > 10 且可能作用于点熔轨迹，请限定为仅线扫");
       return;
     }
     const payloadCommon = {
@@ -123,47 +158,21 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
       speed_scale: sps.ok ? sps.value : null,
       before_wait_s: rbw.ok ? rbw.value : null,
       after_wait_s: raw.ok ? raw.value : null,
-      reverse_dir: ruleReverseDir,
+      reverse_dir: ruleDirMode === "reverse",
+      direction_mode: ruleDirMode,
+      direction_angle_deg: ruleDirAngleDeg,
+      reverse_order: ruleReverseOrder,
       enabled: ruleEnabledOpt === "keep" ? null : ruleEnabledOpt === "enable",
       layer_parity: parity,
       vector_kind: vecKind,
       note: ruleNote.trim(),
     };
 
-    if (ruleKind === "roi") {
-      const boxCheck = roiBox || {
-        part_id: rulePartId,
-        layer_num: activeLayer,
-        xmin_mm: -2,
-        xmax_mm: 2,
-        ymin_mm: -2,
-        ymax_mm: 2,
-      };
-      if (
-        !Number.isFinite(boxCheck.xmin_mm) ||
-        !Number.isFinite(boxCheck.xmax_mm) ||
-        !Number.isFinite(boxCheck.ymin_mm) ||
-        !Number.isFinite(boxCheck.ymax_mm) ||
-        boxCheck.xmin_mm > boxCheck.xmax_mm ||
-        boxCheck.ymin_mm > boxCheck.ymax_mm
-      ) {
-        onLog("ERROR", "跨层 ROI 坐标范围非法：请确保 xmin <= xmax 且 ymin <= ymax 且为有限数值");
-        return;
-      }
-    }
-
     onBusyChange(true);
     try {
       let res: RulesResponse;
       if (ruleKind === "roi") {
-        const box = roiBox || {
-          part_id: rulePartId,
-          layer_num: activeLayer,
-          xmin_mm: -2,
-          xmax_mm: 2,
-          ymin_mm: -2,
-          ymax_mm: 2,
-        };
+        const isPoly = activeBox.shape === "polygon" && (activeBox.polygon_xy_mm?.length || 0) >= 3;
         res = await applyProjectRule({
           project_dir: project.project_dir,
           action: "add_roi",
@@ -172,10 +181,11 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
             part_id: rulePartId,
             layer_start: layerStart,
             layer_end: layerEnd,
-            xmin_mm: box.xmin_mm,
-            xmax_mm: box.xmax_mm,
-            ymin_mm: box.ymin_mm,
-            ymax_mm: box.ymax_mm,
+            xmin_mm: activeBox.xmin_mm,
+            xmax_mm: activeBox.xmax_mm,
+            ymin_mm: activeBox.ymin_mm,
+            ymax_mm: activeBox.ymax_mm,
+            polygon_xy_mm: isPoly ? activeBox.polygon_xy_mm : null,
             zones: roiZones,
             match_mode: matchMode,
           },
@@ -203,13 +213,13 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
         });
       }
       setRulesHistory(res);
+      setRuleDirMode("keep");
+      setRuleReverseOrder(false);
       onProjectMutated(
         res.audit_report,
         `跨层规则已命中 ${res.total_hits ?? 0} 条轨迹（更新 ${(res.updated_files || []).length} 个层文件），审计 ${res.audit_report?.passed ? "PASS" : "FAIL"}`
       );
-      if (res.warnings && res.warnings.length > 0) {
-        res.warnings.forEach((w) => onLog("WARN", w));
-      }
+      if (res.warnings?.length) res.warnings.forEach((w) => onLog("WARN", w));
     } catch (e) {
       onLog("ERROR", `应用跨层规则失败: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -217,13 +227,52 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
     }
   };
 
-  const handleClearRules = async () => {
+  const handleRemoveRule = async (kind: "roi" | "template" | "region_strategy", index: number) => {
     if (!project) return;
     onBusyChange(true);
     try {
-      const res = await applyProjectRule({ project_dir: project.project_dir, action: "clear" });
+      const res = await applyProjectRule({
+        project_dir: project.project_dir,
+        action: "remove_rule",
+        remove_kind: kind,
+        remove_index: index,
+      });
       setRulesHistory(res);
-      onLog("INFO", `已清空规则历史文件: ${res.rules_path}`);
+      if (kind === "region_strategy") {
+        onProjectMutated(
+          res.audit_report,
+          `已删除区域策略规则 #${index + 1} 并还原 ${(res.updated_files || []).length} 个层文件`,
+          res.promoted_parts
+        );
+      } else {
+        onLog("INFO", `已从记录移除 ${kind} 规则 #${index + 1}`);
+      }
+      if (res.warnings?.length) res.warnings.forEach((w) => onLog("WARN", w));
+    } catch (e) {
+      onLog("ERROR", `删除规则失败: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      onBusyChange(false);
+    }
+  };
+
+  const handleClearRules = async (restoreLayers: boolean) => {
+    if (!project) return;
+    onBusyChange(true);
+    try {
+      const res = await applyProjectRule({
+        project_dir: project.project_dir,
+        action: "clear",
+        restore_layers: restoreLayers,
+      });
+      setRulesHistory(res);
+      if (restoreLayers && (res.updated_files?.length || 0) > 0) {
+        onProjectMutated(
+          res.audit_report,
+          `已清空规则并还原 ${res.updated_files!.length} 个重规划层文件`
+        );
+      } else {
+        onLog("INFO", `已清空规则历史文件: ${res.rules_path}`);
+      }
     } catch (e) {
       onLog("ERROR", `清空规则历史失败: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -231,39 +280,49 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
     }
   };
 
-  const activeBox = roiBox || {
-    part_id: rulePartId,
-    layer_num: activeLayer,
-    xmin_mm: -2,
-    xmax_mm: 2,
-    ymin_mm: -2,
-    ymax_mm: 2,
-  };
+  const regionRules = rulesHistory?.ruleset.region_strategy_rules || [];
+  const roiRules = rulesHistory?.ruleset.roi_rules || [];
+  const tplRules = rulesHistory?.ruleset.template_rules || [];
+  const totalRuleCount = regionRules.length + roiRules.length + tplRules.length;
 
   return (
     <>
       <div className="card">
         <div className="card-title">
-          <span>跨层批量修改规则</span>
-          <button
-            className={`btn ${roiToolActive ? "primary" : ""}`}
-            style={{ padding: "2px 8px", fontSize: 11 }}
-            onClick={onToggleRoiTool}
-          >
-            {roiToolActive ? "取消框选" : "2D 框选区域"}
-          </button>
+          <span>空间区域与跨层规则</span>
+          <div style={{ display: "flex", gap: 4 }}>
+            <button
+              className={`btn ${roiTool === "rect" ? "primary" : ""}`}
+              style={{ padding: "2px 6px", fontSize: 11 }}
+              onClick={() => onRoiToolChange(roiTool === "rect" ? "none" : "rect")}
+            >
+              {roiTool === "rect" ? "取消矩形" : "矩形框选"}
+            </button>
+            <button
+              className={`btn ${roiTool === "polygon" ? "primary" : ""}`}
+              style={{ padding: "2px 6px", fontSize: 11 }}
+              onClick={() => onRoiToolChange(roiTool === "polygon" ? "none" : "polygon")}
+            >
+              {roiTool === "polygon" ? "取消折线" : "多点折线"}
+            </button>
+          </div>
         </div>
 
-        <div className="field-row">
-          <label>规则类型</label>
-          <select
-            value={ruleKind}
-            onChange={(e) => setRuleKind(e.target.value as "roi" | "zone_broadcast" | "vector_id_broadcast")}
+        <div className="seg-btn">
+          <button
+            style={{ flex: 1 }}
+            className={panelMode === "strategy" ? "active" : ""}
+            onClick={() => setPanelMode("strategy")}
           >
-            <option value="roi">按 2D 矩形区域 (ROI)</option>
-            <option value="zone_broadcast">按特征分区批量应用</option>
-            <option value="vector_id_broadcast">按选中轨迹编号批量应用</option>
-          </select>
+            区域策略重规划
+          </button>
+          <button
+            style={{ flex: 1 }}
+            className={panelMode === "override" ? "active" : ""}
+            onClick={() => setPanelMode("override")}
+          >
+            参数/方向覆盖
+          </button>
         </div>
 
         <div className="grid-3">
@@ -277,204 +336,252 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
           </div>
           <div className="field-row">
             <label>终止层</label>
-            <DraftNumberInput
-              value={layerEnd}
-              fallback={totalLayers}
-              min={1}
-              max={totalLayers}
-              integer
-              onCommit={setLayerEnd}
-            />
+            <DraftNumberInput value={layerEnd} fallback={totalLayers} min={1} max={totalLayers} integer onCommit={setLayerEnd} />
           </div>
-        </div>
-
-        {ruleKind === "roi" && (
-          <>
-            <div className="grid-2">
-              <div className="field-row">
-                <label>局部 Xmin (mm)</label>
-                <DraftNumberInput
-                  value={activeBox.xmin_mm}
-                  fallback={-2}
-                  onCommit={(v) => onRoiBoxChange({ ...activeBox, xmin_mm: v })}
-                />
-              </div>
-              <div className="field-row">
-                <label>局部 Xmax (mm)</label>
-                <DraftNumberInput
-                  value={activeBox.xmax_mm}
-                  fallback={2}
-                  onCommit={(v) => onRoiBoxChange({ ...activeBox, xmax_mm: v })}
-                />
-              </div>
-              <div className="field-row">
-                <label>局部 Ymin (mm)</label>
-                <DraftNumberInput
-                  value={activeBox.ymin_mm}
-                  fallback={-2}
-                  onCommit={(v) => onRoiBoxChange({ ...activeBox, ymin_mm: v })}
-                />
-              </div>
-              <div className="field-row">
-                <label>局部 Ymax (mm)</label>
-                <DraftNumberInput
-                  value={activeBox.ymax_mm}
-                  fallback={2}
-                  onCommit={(v) => onRoiBoxChange({ ...activeBox, ymax_mm: v })}
-                />
-              </div>
-            </div>
-            <div className="grid-3">
-              <div className="field-row">
-                <label>层奇偶</label>
-                <select value={parity} onChange={(e) => setParity(e.target.value as "all" | "odd" | "even")}>
-                  <option value="all">全部层</option>
-                  <option value="odd">仅奇数层</option>
-                  <option value="even">仅偶数层</option>
-                </select>
-              </div>
-              <div className="field-row">
-                <label>向量类型</label>
-                <select value={vecKind} onChange={(e) => setVecKind(e.target.value as "all" | "line" | "spot")}>
-                  <option value="all">全部轨迹</option>
-                  <option value="line">仅线扫</option>
-                  <option value="spot">仅点熔</option>
-                </select>
-              </div>
-              <div className="field-row">
-                <label>区域判定</label>
-                <select
-                  value={matchMode}
-                  onChange={(e) => setMatchMode(e.target.value as "midpoint" | "any_endpoint" | "intersects_box")}
-                >
-                  <option value="midpoint">中点在框内</option>
-                  <option value="any_endpoint">任一端点在框内</option>
-                  <option value="intersects_box">线段与框相交</option>
-                </select>
-              </div>
-            </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, fontSize: 11 }}>
-              {(Object.keys(ZONE_META) as ZoneKey[]).map((zk) => (
-                <label key={zk} className="check-label">
-                  <input
-                    type="checkbox"
-                    checked={roiZones.includes(zk)}
-                    onChange={(e) =>
-                      setRoiZones((prev) => (e.target.checked ? [...prev, zk] : prev.filter((x) => x !== zk)))
-                    }
-                  />
-                  {ZONE_META[zk].label.split(" ")[0]}
-                </label>
-              ))}
-            </div>
-          </>
-        )}
-
-        {ruleKind === "zone_broadcast" && (
-          <div className="field-row">
-            <label>目标特征分区</label>
-            <select value={tplZone} onChange={(e) => setTplZone(e.target.value as ZoneKey)}>
-              {(Object.keys(ZONE_META) as ZoneKey[]).map((z) => (
-                <option key={z} value={z}>
-                  {ZONE_META[z].label}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-
-        {ruleKind === "vector_id_broadcast" && (
-          <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-            将应用至以下选中 <code>vec_id</code>:{" "}
-            {selectedVectors
-              .slice(0, 12)
-              .map((v) => `#${v.vec_id}`)
-              .join(", ")}
-            {selectedVectors.length > 12 ? ` ... 等 ${selectedVectors.length} 条` : ""}
-          </div>
-        )}
-
-        <div className="grid-2">
-          <div className="field-row">
-            <label>目标功率 (W, 留空跳过)</label>
-            <input type="text" placeholder="如 115" value={rulePowerStr} onChange={(e) => setRulePowerStr(e.target.value)} />
-          </div>
-          <div className="field-row">
-            <label>功率倍率 × (留空跳过)</label>
-            <input type="text" placeholder="如 1.1" value={rulePowerScaleStr} onChange={(e) => setRulePowerScaleStr(e.target.value)} />
-          </div>
-          <div className="field-row">
-            <label>目标速度/驻留 (留空跳过)</label>
-            <input type="text" placeholder="如 550" value={ruleSpeedStr} onChange={(e) => setRuleSpeedStr(e.target.value)} />
-          </div>
-          <div className="field-row">
-            <label>速度倍率 × (留空跳过)</label>
-            <input type="text" placeholder="如 0.9" value={ruleSpeedScaleStr} onChange={(e) => setRuleSpeedScaleStr(e.target.value)} />
-          </div>
-        </div>
-
-        <div className="grid-2">
-          <div className="field-row">
-            <label>出光前等待 (s, 留空保持)</label>
-            <input type="text" placeholder="保持" value={ruleBeforeWaitStr} onChange={(e) => setRuleBeforeWaitStr(e.target.value)} />
-          </div>
-          <div className="field-row">
-            <label>出光后等待 (s, 留空保持)</label>
-            <input type="text" placeholder="保持" value={ruleAfterWaitStr} onChange={(e) => setRuleAfterWaitStr(e.target.value)} />
-          </div>
-        </div>
-
-        <div className="grid-2">
-          <div className="field-row">
-            <label>启用开关</label>
-            <select value={ruleEnabledOpt} onChange={(e) => setRuleEnabledOpt(e.target.value as "keep" | "enable" | "disable")}>
-              <option value="keep">保持不变</option>
-              <option value="enable">全部启用</option>
-              <option value="disable">全部禁用</option>
-            </select>
-          </div>
-          <label className="check-label" style={{ alignSelf: "end", paddingBottom: 6 }}>
-            <input type="checkbox" checked={ruleReverseDir} onChange={(e) => setRuleReverseDir(e.target.checked)} />
-            翻转线扫方向
-          </label>
         </div>
 
         <div className="field-row">
-          <label>规则备注</label>
-          <input type="text" placeholder="如 悬垂微区降功" value={ruleNote} onChange={(e) => setRuleNote(e.target.value)} />
+          <label>层奇偶过滤</label>
+          <select value={parity} onChange={(e) => setParity(e.target.value as "all" | "odd" | "even")}>
+            <option value="all">全部层</option>
+            <option value="odd">仅奇数层</option>
+            <option value="even">仅偶数层</option>
+          </select>
         </div>
 
-        <button className="btn primary" disabled={busy || !project} onClick={() => void handleApplyCrossLayerRule()}>
-          应用跨层规则并校验
-        </button>
+        {(panelMode === "strategy" || ruleKind === "roi") && (
+          <RoiShapeEditor
+            roi={activeBox}
+            selectedVertexIdx={selectedVertexIdx}
+            onSelectVertex={onSelectVertex}
+            onChange={onRoiBoxChange}
+          />
+        )}
+
+        {panelMode === "strategy" ? (
+          <RegionStrategyForm
+            project={project}
+            rulePartId={rulePartId}
+            layerStart={layerStart}
+            layerEnd={layerEnd}
+            parity={parity}
+            activeBox={activeBox}
+            gasFlowAngleDeg={gasFlowAngleDeg}
+            busy={busy}
+            onBusyChange={onBusyChange}
+            onRulesUpdated={setRulesHistory}
+            onProjectMutated={onProjectMutated}
+            onLog={onLog}
+          />
+        ) : (
+          <>
+            <div className="field-row">
+              <label>匹配方式</label>
+              <select
+                value={ruleKind}
+                onChange={(e) => setRuleKind(e.target.value as "roi" | "zone_broadcast" | "vector_id_broadcast")}
+              >
+                <option value="roi">按 2D 矩形/多点折线区域 (ROI)</option>
+                <option value="zone_broadcast">按特征分区批量应用</option>
+                <option value="vector_id_broadcast">按选中轨迹编号批量应用</option>
+              </select>
+            </div>
+
+            {ruleKind === "roi" && (
+              <>
+                <div className="grid-2">
+                  <div className="field-row">
+                    <label>向量类型</label>
+                    <select value={vecKind} onChange={(e) => setVecKind(e.target.value as "all" | "line" | "spot")}>
+                      <option value="all">全部轨迹</option>
+                      <option value="line">仅线扫</option>
+                      <option value="spot">仅点熔</option>
+                    </select>
+                  </div>
+                  <div className="field-row">
+                    <label>区域判定</label>
+                    <select
+                      value={matchMode}
+                      onChange={(e) => setMatchMode(e.target.value as "midpoint" | "any_endpoint" | "intersects_box")}
+                    >
+                      <option value="midpoint">中点在区内</option>
+                      <option value="any_endpoint">任一端点在区内</option>
+                      <option value="intersects_box">线段与区相交</option>
+                    </select>
+                  </div>
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, fontSize: 11 }}>
+                  {(Object.keys(ZONE_META) as ZoneKey[]).map((zk) => (
+                    <label key={zk} className="check-label">
+                      <input
+                        type="checkbox"
+                        checked={roiZones.includes(zk)}
+                        onChange={(e) =>
+                          setRoiZones((prev) => (e.target.checked ? [...prev, zk] : prev.filter((x) => x !== zk)))
+                        }
+                      />
+                      {ZONE_META[zk].label.split(" ")[0]}
+                    </label>
+                  ))}
+                </div>
+              </>
+            )}
+
+            {ruleKind === "zone_broadcast" && (
+              <div className="field-row">
+                <label>目标特征分区</label>
+                <select value={tplZone} onChange={(e) => setTplZone(e.target.value as ZoneKey)}>
+                  {(Object.keys(ZONE_META) as ZoneKey[]).map((z) => (
+                    <option key={z} value={z}>{ZONE_META[z].label}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {ruleKind === "vector_id_broadcast" && (
+              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                将应用至以下选中 <code>vec_id</code>:{" "}
+                {selectedVectors.slice(0, 12).map((v) => `#${v.vec_id}`).join(", ")}
+                {selectedVectors.length > 12 ? ` ... 等 ${selectedVectors.length} 条` : ""}
+              </div>
+            )}
+
+            <div className="grid-2">
+              <div className="field-row">
+                <label>目标功率 (W, 留空跳过)</label>
+                <input type="text" placeholder="如 115" value={rulePowerStr} onChange={(e) => setRulePowerStr(e.target.value)} />
+              </div>
+              <div className="field-row">
+                <label>功率倍率 × (留空跳过)</label>
+                <input type="text" placeholder="如 1.1" value={rulePowerScaleStr} onChange={(e) => setRulePowerScaleStr(e.target.value)} />
+              </div>
+              <div className="field-row">
+                <label>目标速度/驻留 (留空跳过)</label>
+                <input type="text" placeholder="如 550" value={ruleSpeedStr} onChange={(e) => setRuleSpeedStr(e.target.value)} />
+              </div>
+              <div className="field-row">
+                <label>速度倍率 × (留空跳过)</label>
+                <input type="text" placeholder="如 0.9" value={ruleSpeedScaleStr} onChange={(e) => setRuleSpeedScaleStr(e.target.value)} />
+              </div>
+              <div className="field-row">
+                <label>出光前等待 (s)</label>
+                <input type="text" placeholder="保持" value={ruleBeforeWaitStr} onChange={(e) => setRuleBeforeWaitStr(e.target.value)} />
+              </div>
+              <div className="field-row">
+                <label>出光后等待 (s)</label>
+                <input type="text" placeholder="保持" value={ruleAfterWaitStr} onChange={(e) => setRuleAfterWaitStr(e.target.value)} />
+              </div>
+            </div>
+
+            <div className="grid-2">
+              <div className="field-row">
+                <label>启用开关</label>
+                <select value={ruleEnabledOpt} onChange={(e) => setRuleEnabledOpt(e.target.value as "keep" | "enable" | "disable")}>
+                  <option value="keep">保持不变</option>
+                  <option value="enable">全部启用</option>
+                  <option value="disable">全部禁用</option>
+                </select>
+              </div>
+              <div className="field-row">
+                <label>线扫方向调整</label>
+                <select value={ruleDirMode} onChange={(e) => setRuleDirMode(e.target.value as DirectionMode)}>
+                  <option value="keep">保持不变</option>
+                  <option value="reverse">逐条反向</option>
+                  <option value="align_angle">统一单向</option>
+                  <option value="serpentine">蛇形往返</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid-2" style={{ alignItems: "end" }}>
+              {ruleDirMode === "align_angle" ? (
+                <div className="field-row">
+                  <label>
+                    方位角 (°){" "}
+                    <button
+                      className="chip-btn"
+                      style={{ padding: "0 4px", marginLeft: 4 }}
+                      onClick={() => setRuleDirAngleDeg((Math.round(gasFlowAngleDeg) + 180) % 360)}
+                    >
+                      逆风
+                    </button>
+                  </label>
+                  <DraftNumberInput value={ruleDirAngleDeg} fallback={0} onCommit={setRuleDirAngleDeg} />
+                </div>
+              ) : (
+                <div />
+              )}
+              <label className="check-label" style={{ paddingBottom: 6 }}>
+                <input type="checkbox" checked={ruleReverseOrder} onChange={(e) => setRuleReverseOrder(e.target.checked)} />
+                反转执行顺序
+              </label>
+            </div>
+
+            <div className="field-row">
+              <label>规则备注</label>
+              <input type="text" placeholder="如 悬垂微区降功" value={ruleNote} onChange={(e) => setRuleNote(e.target.value)} />
+            </div>
+
+            <button className="btn primary" disabled={busy || !project} onClick={() => void handleApplyOverrideRule()}>
+              应用跨层参数/方向规则并校验
+            </button>
+          </>
+        )}
       </div>
 
       {rulesHistory && (
         <div className="card">
           <div className="card-title">
-            <span title="override_rules.json">
-              已应用规则记录 ({rulesHistory.ruleset.roi_rules.length + rulesHistory.ruleset.template_rules.length} 条)
-            </span>
+            <span title="override_rules.json">已应用规则记录 ({totalRuleCount} 条)</span>
             <button
               className="btn"
-              disabled={busy}
+              disabled={busy || totalRuleCount === 0}
               style={{ padding: "2px 6px", fontSize: 11 }}
-              title="仅清空 override_rules.json 规则记录，不会回滚磁盘上已改写的层文件"
               onClick={() => setConfirmClearOpen(true)}
             >
-              清空规则记录
+              清空规则
             </button>
           </div>
-          {rulesHistory.ruleset.roi_rules.map((r, i) => (
-            <div key={`roi-${i}`} style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--text-muted)" }}>
-              [ROI #{i + 1}] P{r.part_id} L{r.layer_start}-{r.layer_end} [{r.xmin_mm},{r.xmax_mm}]×[{r.ymin_mm},{r.ymax_mm}]
-              {r.power_w !== null ? ` P=${r.power_w}W` : ""} {r.note ? `(${r.note})` : ""}
+          {regionRules.map((r, i) => (
+            <div key={`reg-${i}`} className="rule-history-row">
+              <span>
+                [策略 #{i + 1}] P{r.part_id} L{r.layer_start}-{r.layer_end}{" "}
+                {r.polygon_xy_mm?.length ? `${r.polygon_xy_mm.length}边形` : `[${r.xmin_mm},${r.xmax_mm}]`} →{" "}
+                {STRATEGY_LABEL[r.target_strategy] || r.target_strategy}
+                {r.angle_mode === "absolute" ? ` ${r.angle_deg}°` : r.angle_mode === "delta" ? ` Δ${r.angle_deg}°` : ""}
+                {r.direction_mode !== "keep" ? ` ${r.direction_mode}` : ""}
+                {r.reverse_order ? " 逆序" : ""}
+                {r.note ? ` (${r.note})` : ""}
+              </span>
+              <button className="btn" disabled={busy} style={{ padding: "1px 5px", fontSize: 10 }} onClick={() => void handleRemoveRule("region_strategy", i)}>
+                删除还原
+              </button>
             </div>
           ))}
-          {rulesHistory.ruleset.template_rules.map((r, i) => (
-            <div key={`tpl-${i}`} style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--text-muted)" }}>
-              [TPL #{i + 1}] P{r.part_id} L{r.target_layer_start}-{r.target_layer_end} {r.match_by}=
-              {r.match_zone || r.match_vec_ids.length}
+          {roiRules.map((r, i) => (
+            <div key={`roi-${i}`} className="rule-history-row">
+              <span>
+                [ROI #{i + 1}] P{r.part_id} L{r.layer_start}-{r.layer_end}{" "}
+                {r.polygon_xy_mm?.length ? `${r.polygon_xy_mm.length}边形` : `[${r.xmin_mm},${r.xmax_mm}]×[${r.ymin_mm},${r.ymax_mm}]`}
+                {r.power_w !== null ? ` P=${r.power_w}W` : ""}
+                {r.direction_mode && r.direction_mode !== "keep" ? ` ${r.direction_mode}` : ""}
+                {r.reverse_order ? " 逆序" : ""}
+                {r.note ? ` (${r.note})` : ""}
+              </span>
+              <button className="btn" disabled={busy} style={{ padding: "1px 5px", fontSize: 10 }} onClick={() => void handleRemoveRule("roi", i)}>
+                移除
+              </button>
+            </div>
+          ))}
+          {tplRules.map((r, i) => (
+            <div key={`tpl-${i}`} className="rule-history-row">
+              <span>
+                [TPL #{i + 1}] P{r.part_id} L{r.target_layer_start}-{r.target_layer_end} {r.match_by}=
+                {r.match_zone || r.match_vec_ids.length}
+              </span>
+              <button className="btn" disabled={busy} style={{ padding: "1px 5px", fontSize: 10 }} onClick={() => void handleRemoveRule("template", i)}>
+                移除
+              </button>
             </div>
           ))}
         </div>
@@ -483,13 +590,17 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
       <ConfirmModal
         open={confirmClearOpen}
         title="清空规则记录"
-        message="此操作仅清空工程根目录下的 override_rules.json 规则历史记录，不会回滚或撤销已经写回磁盘层文件 (.txt / _vectors.csv) 的参数修改。确定继续吗？"
-        confirmLabel="仅清空规则记录"
+        message={
+          regionRules.length > 0
+            ? "检测到存在区域策略重规划规则：点击确认将清空 override_rules.json 并增量还原受策略规则影响的层文件（参数/方向覆盖规则仅从记录移除）。确定继续吗？"
+            : "此操作仅清空 override_rules.json 规则历史记录，不会回滚磁盘上已改写的参数/方向覆盖层。确定继续吗？"
+        }
+        confirmLabel={regionRules.length > 0 ? "清空并还原重规划层" : "仅清空规则记录"}
         danger
         onCancel={() => setConfirmClearOpen(false)}
         onConfirm={() => {
           setConfirmClearOpen(false);
-          void handleClearRules();
+          void handleClearRules(regionRules.length > 0);
         }}
       />
     </>

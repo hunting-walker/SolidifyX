@@ -16,6 +16,8 @@ from solidifyx.web.app import create_app
 from solidifyx.web.jobs import BuildJob, BuildJobManager, TooManyJobsError, iter_sse_events, iter_sse_events_async
 from solidifyx.web.security import MaxBodySizeMiddleware, ProjectLockManager, _LocalOriginGuardMiddleware
 
+pytestmark = pytest.mark.web
+
 
 def _make_sample_project(tmp_path: Path) -> Path:
     cli_path = tmp_path / "box.cli"

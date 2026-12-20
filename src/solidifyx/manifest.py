@@ -88,5 +88,7 @@ def write_project_manifest(
             os.path.relpath(p, project_dir) for p in (exported_vector_csvs or [])
         ],
     }
+    if os.path.isfile(os.path.join(project_dir, "source_config.csv")):
+        manifest["source_config_csv"] = "source_config.csv"
     manifest_path = os.path.join(project_dir, "manifest.json")
     return atomic_write_json(manifest_path, manifest)

@@ -17,6 +17,7 @@ from ..io_utils import validate_local_path_safe
 from ..layout_preview import preview_layout_from_configs
 from ..models import GlobalConfig, PartConfig, ScanVector
 from ..planner.optimizer import compute_total_jump_distance_mm
+from ..project_replan import check_project_replan_capability
 from ..vector_io import import_machine_txt_to_vectors, load_edited_vectors_csv
 from ..version_info import get_resource_root
 
@@ -247,6 +248,7 @@ def open_project_summary(project_dir: str) -> Dict[str, Any]:
     for pid_k in editable_csv_layers:
         editable_csv_layers[pid_k].sort()
 
+    supports_replan, replan_reason = check_project_replan_capability(abs_proj)
     return {
         "project_dir": abs_proj,
         "project_name": os.path.basename(abs_proj),
@@ -255,6 +257,8 @@ def open_project_summary(project_dir: str) -> Dict[str, Any]:
         "layer_z_mm": layer_z_mm,
         "available_layers_by_part": available_layers_by_part,
         "editable_csv_layers": editable_csv_layers,
+        "supports_region_replan": supports_replan,
+        "replan_unavailable_reason": replan_reason,
     }
 
 

@@ -1,19 +1,18 @@
 """跨层批量模板与空间 ROI 规则引擎（GUI / CLI 共用无 UI 依赖核心模块）。
 
 功能职责：
-    1. 为科研人员提供“先单层交互/框选精调 -> 一键广播至其它层段或任意空间 ROI 区域”的非破坏性规则层；
-    2. 支持两类持久化规则（`.json`）：
-       - `RoiOverrideRule`（空间 ROI 框规则）：对 `[layer_start, layer_end]` 层区间内落入
-         零件局部坐标矩形 `[xmin_mm, xmax_mm] × [ymin_mm, ymax_mm]` 的轨迹执行功率/速度
-         设定、倍率缩放或起止参数变更及反向/禁用；
-       - `LayerTemplateRule`（跨层模板广播规则）：将参考层通过 `vec_id` 列表、`zone` 分区名或
-         `bbox` 框选捕获的轨迹改动批量广播至目标层区间 `[target_layer_start, target_layer_end]`；
-    3. 暴露 `apply_batch_edit_to_vectors` 与 `apply_ruleset_to_project`，供 GUI Tab 2 表格编辑器、
-       `pipeline.py` 自动化构建及 `solidifyx apply-rules` 子命令统一调用。
+    1. 为科研人员提供“先单层交互/框选精调 -> 一键广播至其它层段或任意矩形/多点折线 ROI 区域”
+       的非破坏性规则层；
+    2. 统一承载三类持久化规则（`.json`）：
+       - `RoiOverrideRule`（空间 ROI 参数/方向覆盖规则，支持矩形与多点折线多边形）；
+       - `LayerTemplateRule`（跨层模板广播规则）；
+       - `RegionStrategyRule`（编译期与增量重编区域策略重规划规则：转点熔/转线扫/调角度）；
+    3. 暴露 `apply_batch_edit_to_vectors`、`apply_ruleset_to_layer` 与 `apply_ruleset_to_project`，
+       供 Web API、CLI 与 `pipeline.py` 统一调用。
 
 坐标系与安全约定：
-    - 全部 ROI 坐标均采用零件局部平面坐标系（单位：mm），与 `EditableVectors` 及 `laser_1_part_i_layer_j.txt` 一致；
-    - 本模块严禁引入 `tkinter`，确保纯 CLI / 服务端 / 自动化脚本可独立运行。
+    - 全部 ROI 坐标均采用零件局部平面坐标系（单位：mm），与 `EditableVectors` 及机器文件一致；
+    - 本模块严禁引入 `tkinter` 或 `matplotlib`。
 """
 
 from __future__ import annotations
@@ -23,10 +22,7 @@ import math
 import os
 import re
 import tempfile
-from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
-
-from shapely.geometry import LineString, Point, box as shapely_box
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .compiler import (
     _write_audit_reports,
@@ -42,6 +38,29 @@ from .models import (
     SUSPICIOUS_DWELL_MAX_S,
     ScanVector,
 )
+from .region_rules import (
+    ALLOWED_REGION_ZONES,
+    AngleMode,
+    DEFAULT_REGION_ZONES,
+    DirectionMode,
+    EditMode,
+    LayerParity,
+    LayerTemplateRule,
+    OverrideRuleSet,
+    RegionStrategyRule,
+    RegionStrategyTarget,
+    RoiMatchMode,
+    RoiOverrideRule,
+    STRATEGY_TARGET_TO_INT,
+    TemplateMatchBy,
+    VectorKindFilter,
+    apply_direction_and_order,
+    build_roi_multipolygon,
+    layer_matches_parity,
+    normalize_polygon_points,
+    resolve_effective_direction_mode,
+    vector_matches_roi,
+)
 from .vector_io import (
     export_layer_vectors_csv,
     import_machine_txt_to_vectors,
@@ -51,99 +70,7 @@ from .vector_io import (
     summarize_layer_vectors,
 )
 
-EditMode = Literal["keep", "set", "scale", "ramp"]
-RoiMatchMode = Literal["midpoint", "any_endpoint", "intersects_box"]
-TemplateMatchBy = Literal["vec_id", "zone", "bbox"]
-LayerParity = Literal["all", "odd", "even"]
-VectorKindFilter = Literal["all", "line", "spot"]
-
 _TXT_LAYER_RE = re.compile(r"^laser_1_part_(\d+)_layer_(\d+)\.txt$")
-
-
-@dataclass
-class RoiOverrideRule:
-    """空间 ROI 区域参数覆盖规则（作用域为零件局部坐标矩形与闭层区间）。"""
-
-    part_id: int
-    layer_start: int
-    layer_end: int
-    xmin_mm: float
-    xmax_mm: float
-    ymin_mm: float
-    ymax_mm: float
-    zones: List[str] = field(default_factory=list)
-    match_mode: RoiMatchMode = "midpoint"
-    layer_parity: LayerParity = "all"
-    vector_kind: VectorKindFilter = "all"
-    power_w: Optional[float] = None
-    speed_or_dwell: Optional[float] = None
-    power_scale: Optional[float] = None
-    speed_scale: Optional[float] = None
-    before_wait_s: Optional[float] = None
-    after_wait_s: Optional[float] = None
-    reverse_dir: bool = False
-    enabled: Optional[bool] = None
-    note: str = ""
-
-
-@dataclass
-class LayerTemplateRule:
-    """跨层模板广播规则（将参考层捕获的修改复用到目标层区间）。"""
-
-    part_id: int
-    source_layer: int
-    target_layer_start: int
-    target_layer_end: int
-    match_by: TemplateMatchBy = "vec_id"
-    match_vec_ids: List[int] = field(default_factory=list)
-    match_zone: Optional[str] = None
-    # 包围盒坐标固定为 (xmin_mm, ymin_mm, xmax_mm, ymax_mm)
-    bbox_mm: Optional[Tuple[float, float, float, float]] = None
-    layer_parity: LayerParity = "all"
-    vector_kind: VectorKindFilter = "all"
-    power_w: Optional[float] = None
-    speed_or_dwell: Optional[float] = None
-    power_scale: Optional[float] = None
-    speed_scale: Optional[float] = None
-    before_wait_s: Optional[float] = None
-    after_wait_s: Optional[float] = None
-    reverse_dir: bool = False
-    enabled: Optional[bool] = None
-    note: str = ""
-
-
-@dataclass
-class OverrideRuleSet:
-    """跨层模板与空间 ROI 规则集合（对应可版本化管理的 `override_rules.json`）。"""
-
-    schema_version: str = "2.0"
-    roi_rules: List[RoiOverrideRule] = field(default_factory=list)
-    template_rules: List[LayerTemplateRule] = field(default_factory=list)
-
-    def to_dict(self) -> Dict[str, Any]:
-        """序列化为可 JSON 落盘的字典结构。"""
-        return {
-            "schema_version": self.schema_version,
-            "roi_rules": [asdict(r) for r in self.roi_rules],
-            "template_rules": [asdict(r) for r in self.template_rules],
-        }
-
-    @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "OverrideRuleSet":
-        """从 JSON 字典恢复规则集对象。"""
-        roi_rules = [RoiOverrideRule(**dict(item)) for item in data.get("roi_rules", [])]
-        template_rules: List[LayerTemplateRule] = []
-        for item in data.get("template_rules", []):
-            d = dict(item)
-            if d.get("bbox_mm") is not None:
-                b = d["bbox_mm"]
-                d["bbox_mm"] = (float(b[0]), float(b[1]), float(b[2]), float(b[3]))
-            template_rules.append(LayerTemplateRule(**d))
-        return cls(
-            schema_version=str(data.get("schema_version", "2.0")),
-            roi_rules=roi_rules,
-            template_rules=template_rules,
-        )
 
 
 def save_override_ruleset(ruleset: OverrideRuleSet, json_path: str) -> str:
@@ -160,33 +87,6 @@ def load_override_ruleset(json_path: str) -> OverrideRuleSet:
     if not isinstance(data, dict):
         raise ValueError(f"非法规则文件格式（根节点必须为 JSON 对象）: {json_path}")
     return OverrideRuleSet.from_dict(data)
-
-
-def vector_matches_roi(
-    vec: ScanVector,
-    xmin_mm: float,
-    xmax_mm: float,
-    ymin_mm: float,
-    ymax_mm: float,
-    match_mode: RoiMatchMode = "midpoint",
-    roi_poly: Optional[Any] = None,
-) -> bool:
-    """判断单条向量是否命中局部坐标矩形 ROI `[xmin, xmax] × [ymin, ymax]`。"""
-    xlo, xhi = min(xmin_mm, xmax_mm), max(xmin_mm, xmax_mm)
-    ylo, yhi = min(ymin_mm, ymax_mm), max(ymin_mm, ymax_mm)
-    x1, y1, x2, y2 = vec.effective_endpoints()
-
-    if match_mode == "midpoint":
-        mx, my = (x1 + x2) / 2.0, (y1 + y2) / 2.0
-        return (xlo - 1e-6 <= mx <= xhi + 1e-6) and (ylo - 1e-6 <= my <= yhi + 1e-6)
-    if match_mode == "any_endpoint":
-        p1_in = (xlo - 1e-6 <= x1 <= xhi + 1e-6) and (ylo - 1e-6 <= y1 <= yhi + 1e-6)
-        p2_in = (xlo - 1e-6 <= x2 <= xhi + 1e-6) and (ylo - 1e-6 <= y2 <= yhi + 1e-6)
-        return p1_in or p2_in
-    poly = roi_poly if roi_poly is not None else shapely_box(xlo, ylo, xhi, yhi)
-    if vec.is_spot:
-        return poly.covers(Point(x1, y1))
-    return poly.intersects(LineString([(x1, y1), (x2, y2)]))
 
 
 def _clamp_vector_params(
@@ -226,11 +126,14 @@ def apply_batch_edit_to_vectors(
     before_wait_s: Optional[float] = None,
     after_wait_s: Optional[float] = None,
     reverse_dir: bool = False,
+    direction_mode: DirectionMode = "keep",
+    direction_angle_deg: float = 0.0,
+    reverse_order: bool = False,
     enabled: Optional[bool] = None,
     min_spot_dwell_s: float = 0.000050,
     time_decimals: int = DEFAULT_TIME_DECIMALS,
 ) -> int:
-    """对选中下标集合内的扫描向量执行批量参量改写（支持 set / scale / ramp）。"""
+    """对选中下标集合内的扫描向量执行批量参量、方向与执行序改写。"""
     valid_idx = [idx for idx in selected_indices if 0 <= idx < len(vectors)]
     n_sel = len(valid_idx)
     if n_sel == 0:
@@ -267,13 +170,19 @@ def apply_batch_edit_to_vectors(
             vec.before_wait_s = float(before_wait_s)
         if after_wait_s is not None:
             vec.after_wait_s = float(after_wait_s)
-        if reverse_dir and not vec.is_spot:
-            vec.reverse_dir = not vec.reverse_dir
         if enabled is not None:
             vec.enabled = bool(enabled)
 
         _clamp_vector_params(vec, min_spot_dwell_s=min_spot_dwell_s, time_decimals=time_decimals)
 
+    apply_direction_and_order(
+        vectors,
+        valid_idx,
+        direction_mode=direction_mode,
+        direction_angle_deg=direction_angle_deg,
+        reverse_dir=reverse_dir,
+        reverse_order=reverse_order,
+    )
     return n_sel
 
 
@@ -300,17 +209,13 @@ def _apply_rule_payload(
         vec.before_wait_s = float(rule.before_wait_s)
     if rule.after_wait_s is not None:
         vec.after_wait_s = float(rule.after_wait_s)
-    if rule.reverse_dir and not vec.is_spot:
-        vec.reverse_dir = not vec.reverse_dir
     if rule.enabled is not None:
         vec.enabled = bool(rule.enabled)
     _clamp_vector_params(vec, min_spot_dwell_s=min_spot_dwell_s, time_decimals=time_decimals)
 
 
 def _match_parity_and_kind(layer_num: int, parity: str, vec: ScanVector, kind: str) -> bool:
-    if parity == "odd" and layer_num % 2 == 0:
-        return False
-    if parity == "even" and layer_num % 2 == 1:
+    if not layer_matches_parity(layer_num, parity):
         return False
     if kind == "line" and vec.is_spot:
         return False
@@ -334,7 +239,8 @@ def apply_ruleset_to_layer(
             continue
         id_set = set(rule.match_vec_ids)
         bbox = rule.bbox_mm
-        for vec in vectors:
+        matched_idx: List[int] = []
+        for idx, vec in enumerate(vectors):
             if not _match_parity_and_kind(layer_num, rule.layer_parity, vec, rule.vector_kind):
                 continue
             matched = (
@@ -348,21 +254,56 @@ def apply_ruleset_to_layer(
             )
             if matched:
                 _apply_rule_payload(vec, rule, min_spot_dwell_s, time_decimals=time_decimals)
-                hits += 1
+                matched_idx.append(idx)
+        if matched_idx:
+            apply_direction_and_order(
+                vectors,
+                matched_idx,
+                direction_mode=rule.direction_mode,
+                direction_angle_deg=rule.direction_angle_deg,
+                reverse_dir=rule.reverse_dir,
+                reverse_order=rule.reverse_order,
+            )
+            hits += len(matched_idx)
 
     for rule in ruleset.roi_rules:
         if rule.part_id != part_id or not (rule.layer_start <= layer_num <= rule.layer_end):
             continue
         zone_set = set(rule.zones)
-        roi_poly = shapely_box(min(rule.xmin_mm, rule.xmax_mm), min(rule.ymin_mm, rule.ymax_mm), max(rule.xmin_mm, rule.xmax_mm), max(rule.ymin_mm, rule.ymax_mm)) if rule.match_mode == "intersects_box" else None
-        for vec in vectors:
+        need_poly = rule.polygon_xy_mm is not None or rule.match_mode == "intersects_box"
+        roi_poly = (
+            build_roi_multipolygon(rule.xmin_mm, rule.xmax_mm, rule.ymin_mm, rule.ymax_mm, rule.polygon_xy_mm)
+            if need_poly
+            else None
+        )
+        matched_idx = []
+        for idx, vec in enumerate(vectors):
             if zone_set and vec.zone not in zone_set:
                 continue
             if not _match_parity_and_kind(layer_num, rule.layer_parity, vec, rule.vector_kind):
                 continue
-            if vector_matches_roi(vec, rule.xmin_mm, rule.xmax_mm, rule.ymin_mm, rule.ymax_mm, match_mode=rule.match_mode, roi_poly=roi_poly):
+            if vector_matches_roi(
+                vec,
+                rule.xmin_mm,
+                rule.xmax_mm,
+                rule.ymin_mm,
+                rule.ymax_mm,
+                match_mode=rule.match_mode,
+                roi_poly=roi_poly,
+                polygon_xy_mm=rule.polygon_xy_mm,
+            ):
                 _apply_rule_payload(vec, rule, min_spot_dwell_s, time_decimals=time_decimals)
-                hits += 1
+                matched_idx.append(idx)
+        if matched_idx:
+            apply_direction_and_order(
+                vectors,
+                matched_idx,
+                direction_mode=rule.direction_mode,
+                direction_angle_deg=rule.direction_angle_deg,
+                reverse_dir=rule.reverse_dir,
+                reverse_order=rule.reverse_order,
+            )
+            hits += len(matched_idx)
 
     return hits
 
@@ -378,6 +319,26 @@ def apply_ruleset_to_project(
     edit_dir = os.path.join(laser1_dir, "EditableVectors")
     if not os.path.isdir(edit_dir) and os.path.isdir(os.path.join(abs_proj, "EditableVectors")):
         edit_dir = os.path.join(abs_proj, "EditableVectors")
+
+    replanned_keys: Set[Tuple[int, int]] = set()
+    updated_files: List[str] = []
+    warnings: List[str] = []
+    total_hits = 0
+    promoted_parts: List[int] = []
+
+    if ruleset.region_strategy_rules:
+        from .project_replan import replan_project_layers
+
+        replan_res = replan_project_layers(abs_proj, ruleset, refresh_csvs=refresh_csvs)
+        if not replan_res["audit_report"].passed:
+            return replan_res
+        replanned_keys = set(replan_res.get("replanned_keys", set()))
+        updated_files.extend(replan_res.get("updated_files", []))
+        warnings.extend(replan_res.get("warnings", []))
+        total_hits += int(replan_res.get("total_hits", 0))
+        promoted_parts.extend(replan_res.get("promoted_parts", []))
+        if not ruleset.roi_rules and not ruleset.template_rules:
+            return replan_res
 
     sidecar = load_project_meta_dict(abs_proj)
     global_cfg = GlobalConfig(
@@ -395,9 +356,7 @@ def apply_ruleset_to_project(
     }
 
     staged: List[Tuple[str, Optional[str], List[ScanVector], List[ScanVector], float, str, int, int]] = []
-    warnings: List[str] = []
     stage_errors: List[str] = []
-    total_hits = 0
     bp_hx = (global_cfg.base_plate_x_mm / 2.0) if global_cfg.base_plate_x_mm > 0 else None
     bp_hy = (global_cfg.base_plate_y_mm / 2.0) if global_cfg.base_plate_y_mm > 0 else None
 
@@ -407,6 +366,8 @@ def apply_ruleset_to_project(
             if not m:
                 continue
             pid, lyr = int(m.group(1)), int(m.group(2))
+            if (pid, lyr) in replanned_keys:
+                continue
             txt_path = os.path.join(laser1_dir, fname)
             csv_path = os.path.join(edit_dir, f"part_{pid}_layer_{lyr}_vectors.csv")
             has_csv = os.path.exists(csv_path)
@@ -428,7 +389,8 @@ def apply_ruleset_to_project(
             if hits <= 0:
                 continue
             total_hits += hits
-            active_vecs = [v.with_applied_direction() for v in vectors if v.enabled]
+            ordered = sorted([v for v in vectors if v.enabled], key=lambda item: (item.exec_order, item.vec_id))
+            active_vecs = [v.with_applied_direction() for v in ordered]
             p_meta = parts_meta.get(str(pid), {}) if isinstance(parts_meta.get(str(pid)), dict) else {}
             pure_mode = str(p_meta.get("pure_scan_mode", "adaptive"))
             tmp_txt = os.path.join(tmp_dir, fname)
@@ -443,9 +405,16 @@ def apply_ruleset_to_project(
 
     if stage_errors:
         failed_rep = AuditReport(passed=False, errors=stage_errors, warnings=warnings)
-        return {"project_dir": abs_proj, "total_hits": 0, "updated_files": [], "warnings": warnings, "audit_report": failed_rep}
+        return {
+            "project_dir": abs_proj,
+            "total_hits": 0,
+            "updated_files": [],
+            "warnings": warnings,
+            "promoted_parts": promoted_parts,
+            "audit_report": failed_rep,
+        }
 
-    updated_files, layer_updates = [], []
+    layer_updates = []
     for txt_path, csv_path_opt, vectors, active_vecs, min_dwell, pure_mode, pid, lyr in staged:
         write_layer_txt(txt_path, active_vecs, global_cfg=global_cfg, min_spot_dwell_s=min_dwell, pure_scan_mode=pure_mode)
         if csv_path_opt:
@@ -465,4 +434,41 @@ def apply_ruleset_to_project(
         abs_proj, vis_dir, audit_report.passed, audit_report.checked_files, audit_report.total_vectors,
         audit_report.line_vectors, audit_report.spot_vectors, audit_report.errors, audit_report.warnings,
     )
-    return {"project_dir": abs_proj, "total_hits": total_hits, "updated_files": updated_files, "warnings": warnings, "audit_report": audit_report}
+    return {
+        "project_dir": abs_proj,
+        "total_hits": total_hits,
+        "updated_files": updated_files,
+        "warnings": warnings,
+        "promoted_parts": promoted_parts,
+        "audit_report": audit_report,
+    }
+
+
+__all__ = [
+    "ALLOWED_REGION_ZONES",
+    "AngleMode",
+    "DEFAULT_REGION_ZONES",
+    "DirectionMode",
+    "EditMode",
+    "LayerParity",
+    "LayerTemplateRule",
+    "OverrideRuleSet",
+    "RegionStrategyRule",
+    "RegionStrategyTarget",
+    "RoiMatchMode",
+    "RoiOverrideRule",
+    "STRATEGY_TARGET_TO_INT",
+    "TemplateMatchBy",
+    "VectorKindFilter",
+    "apply_batch_edit_to_vectors",
+    "apply_direction_and_order",
+    "apply_ruleset_to_layer",
+    "apply_ruleset_to_project",
+    "build_roi_multipolygon",
+    "layer_matches_parity",
+    "load_override_ruleset",
+    "normalize_polygon_points",
+    "resolve_effective_direction_mode",
+    "save_override_ruleset",
+    "vector_matches_roi",
+]

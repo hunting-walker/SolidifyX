@@ -6,6 +6,7 @@ import csv
 import os
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from solidifyx.cli import main as cli_main
@@ -42,6 +43,7 @@ def _write_rect_cli(
     return path
 
 
+@pytest.mark.web
 def test_p1_cli_batch_inspect_and_init_from_cli_modes(tmp_path: Path) -> None:
     """P1 验收：批量 .cli 预检自动配对支撑、keep_magics/auto_grid/doe_grid 新建工程与便携拷贝编译。"""
     src_dir = tmp_path / "slices"
@@ -173,6 +175,7 @@ def test_p1_cli_init_subcommand_end_to_end(tmp_path: Path) -> None:
     assert compile_project_from_csv(str(out_csv), str(tmp_path / "cli_build"))["audit_report"].passed is True
 
 
+@pytest.mark.web
 def test_p2_csv_schema_completeness_and_api_endpoint(tmp_path: Path) -> None:
     """P2 验收：csv_schema.py 全部 csv_key 与 csv_serializer.py 写出键集合严格 1:1 相等，且覆盖全部模型字段。"""
     from dataclasses import fields

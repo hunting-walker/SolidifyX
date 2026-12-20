@@ -285,9 +285,13 @@ export function fetchProjectRules(projectDir: string): Promise<RulesResponse> {
 
 export function applyProjectRule(payload: {
   project_dir: string;
-  action: "add_roi" | "add_template" | "clear";
+  action: "add_roi" | "add_template" | "add_region_strategy" | "remove_rule" | "clear";
   roi_rule?: unknown;
   template_rule?: unknown;
+  region_strategy_rule?: unknown;
+  remove_kind?: "roi" | "template" | "region_strategy";
+  remove_index?: number;
+  restore_layers?: boolean;
 }): Promise<RulesResponse> {
   return postJson<RulesResponse>("/api/project/rules/apply", payload);
 }

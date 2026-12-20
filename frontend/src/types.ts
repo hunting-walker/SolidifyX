@@ -90,6 +90,7 @@ export interface ManifestPartMeta {
   layer_start: number;
   layer_end: number;
   geometry_source: string;
+  pure_scan_mode?: "adaptive" | "full_spot" | "full_line";
   min_spot_dwell_s: number;
   gas_flow_angle_deg?: number;
   switch_upwind_sort?: number;
@@ -112,6 +113,8 @@ export interface ProjectOpenResponse {
   layer_z_mm: Record<string, number>;
   available_layers_by_part: Record<string, number[]>;
   editable_csv_layers: Record<string, number[]>;
+  supports_region_replan?: boolean;
+  replan_unavailable_reason?: string;
 }
 
 /**
@@ -414,6 +417,17 @@ export interface ConfigSchemaResponse {
   total_count: number;
 }
 
+export type RoiDrawTool = "none" | "rect" | "polygon";
+export type DirectionMode = "keep" | "reverse" | "align_angle" | "serpentine";
+export type AngleMode = "inherit" | "absolute" | "delta";
+export type RegionStrategyTarget =
+  | "keep"
+  | "line"
+  | "spot_rect"
+  | "spot_hex"
+  | "spiral_in"
+  | "spiral_out";
+
 export interface RoiBoxLocal {
   part_id: number;
   layer_num: number;
@@ -421,6 +435,8 @@ export interface RoiBoxLocal {
   xmax_mm: number;
   ymin_mm: number;
   ymax_mm: number;
+  shape?: "rect" | "polygon";
+  polygon_xy_mm?: [number, number][];
 }
 
 export type EditMode = "keep" | "set" | "scale" | "ramp";
@@ -439,6 +455,9 @@ export interface LayerEditPayload {
   before_wait_s: number | null;
   after_wait_s: number | null;
   reverse_dir: boolean;
+  direction_mode?: DirectionMode;
+  direction_angle_deg?: number;
+  reverse_order?: boolean;
   enabled: boolean | null;
 }
 
@@ -456,6 +475,7 @@ export interface RoiOverrideRulePayload {
   xmax_mm: number;
   ymin_mm: number;
   ymax_mm: number;
+  polygon_xy_mm?: [number, number][] | null;
   zones: ZoneKey[];
   match_mode: "midpoint" | "any_endpoint" | "intersects_box";
   layer_parity: "all" | "odd" | "even";
@@ -467,6 +487,9 @@ export interface RoiOverrideRulePayload {
   before_wait_s: number | null;
   after_wait_s: number | null;
   reverse_dir: boolean;
+  direction_mode?: DirectionMode;
+  direction_angle_deg?: number;
+  reverse_order?: boolean;
   enabled: boolean | null;
   note: string;
 }
@@ -489,7 +512,39 @@ export interface LayerTemplateRulePayload {
   before_wait_s: number | null;
   after_wait_s: number | null;
   reverse_dir: boolean;
+  direction_mode?: DirectionMode;
+  direction_angle_deg?: number;
+  reverse_order?: boolean;
   enabled: boolean | null;
+  note: string;
+}
+
+export interface RegionStrategyRulePayload {
+  part_id: number;
+  layer_start: number;
+  layer_end: number;
+  xmin_mm: number;
+  xmax_mm: number;
+  ymin_mm: number;
+  ymax_mm: number;
+  polygon_xy_mm?: [number, number][] | null;
+  zones: ZoneKey[];
+  layer_parity: "all" | "odd" | "even";
+  target_strategy: RegionStrategyTarget;
+  angle_mode: AngleMode;
+  angle_deg: number;
+  direction_mode: DirectionMode;
+  direction_angle_deg: number;
+  reverse_order: boolean;
+  power_w: number | null;
+  speed_mm_s: number | null;
+  dwell_s: number | null;
+  line_offset_mm: number | null;
+  spot_offset_x_mm: number | null;
+  spot_offset_y_mm: number | null;
+  before_wait_s: number | null;
+  after_wait_s: number | null;
+  overlap_mm: number | null;
   note: string;
 }
 
@@ -498,6 +553,7 @@ export interface OverrideRuleSetPayload {
   schema_version: string;
   roi_rules: RoiOverrideRulePayload[];
   template_rules: LayerTemplateRulePayload[];
+  region_strategy_rules?: RegionStrategyRulePayload[];
 }
 
 export interface RulesResponse {
@@ -507,6 +563,7 @@ export interface RulesResponse {
   total_hits?: number;
   updated_files?: string[];
   warnings?: string[];
+  promoted_parts?: number[];
   audit_report?: AuditReport;
 }
 

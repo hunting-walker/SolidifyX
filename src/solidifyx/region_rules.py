@@ -1,0 +1,379 @@
+"""空间 ROI / 跨层模板 / 区域策略重规划规则模型、多边形匹配与方向/顺序算子。
+
+功能职责：
+    1. 集中定义 `RoiOverrideRule`、`LayerTemplateRule`、`RegionStrategyRule` 与 `OverrideRuleSet`；
+    2. 提供支持矩形与任意多点折线闭合多边形（`polygon_xy_mm`）的 Shapely 合法化构建与空间匹配；
+    3. 提供统一的线扫方向模式（`keep` / `reverse` / `align_angle` / `serpentine`）与选区执行序反转
+       （`reverse_order`）算子，供单层批量编辑、跨层规则与区域重规划共同调用。
+
+坐标系与安全约定：
+    - 全部 ROI / 多边形坐标均处于**零件局部坐标系（单位：mm）**；
+    - 本模块严禁导入 `tkinter` 或 `matplotlib`，保证纯编译内核零渲染/GUI 依赖。
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass, field
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
+
+from shapely import make_valid
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box as shapely_box
+
+from .cli_topology import _ensure_multipolygon
+from .models import ScanVector
+
+EditMode = Literal["keep", "set", "scale", "ramp"]
+RoiMatchMode = Literal["midpoint", "any_endpoint", "intersects_box"]
+TemplateMatchBy = Literal["vec_id", "zone", "bbox"]
+LayerParity = Literal["all", "odd", "even"]
+VectorKindFilter = Literal["all", "line", "spot"]
+DirectionMode = Literal["keep", "reverse", "align_angle", "serpentine"]
+AngleMode = Literal["inherit", "absolute", "delta"]
+RegionStrategyTarget = Literal[
+    "keep", "line", "spot_rect", "spot_hex", "spiral_in", "spiral_out"
+]
+
+STRATEGY_TARGET_TO_INT: Dict[str, int] = {
+    "line": 1,
+    "spot_rect": 2,
+    "spot_hex": 3,
+    "spiral_in": 4,
+    "spiral_out": 5,
+}
+ALLOWED_REGION_ZONES: Tuple[str, ...] = ("core", "downskin", "upskin", "thinwall")
+DEFAULT_REGION_ZONES: Tuple[str, ...] = ("core", "downskin", "upskin")
+
+
+def normalize_polygon_points(
+    pts: Optional[Sequence[Sequence[float]]],
+) -> Optional[List[Tuple[float, float]]]:
+    """清洗并校验用户绘制的多点折线闭合多边形顶点列表（零件局部坐标，mm）。"""
+    if pts is None:
+        return None
+    cleaned: List[Tuple[float, float]] = []
+    for raw_pt in pts:
+        if len(raw_pt) < 2:
+            raise ValueError("多边形顶点至少需要包含 (x, y) 两个坐标。")
+        x, y = float(raw_pt[0]), float(raw_pt[1])
+        if not (math.isfinite(x) and math.isfinite(y)):
+            raise ValueError(f"多边形顶点存在非有限坐标: ({x}, {y})。")
+        if cleaned and math.hypot(x - cleaned[-1][0], y - cleaned[-1][1]) < 1e-6:
+            continue
+        cleaned.append((x, y))
+    while (
+        len(cleaned) >= 2
+        and math.hypot(cleaned[-1][0] - cleaned[0][0], cleaned[-1][1] - cleaned[0][1]) < 1e-6
+    ):
+        cleaned.pop()
+    if len(cleaned) < 3:
+        raise ValueError(f"闭合多边形 ROI 至少需要 3 个不重合顶点，当前有效顶点数为 {len(cleaned)}。")
+    return cleaned
+
+
+def _parse_optional_polygon(raw: Any) -> Optional[List[Tuple[float, float]]]:
+    if raw is None:
+        return None
+    return normalize_polygon_points(raw)
+
+
+def build_roi_multipolygon(
+    xmin_mm: float,
+    xmax_mm: float,
+    ymin_mm: float,
+    ymax_mm: float,
+    polygon_xy_mm: Optional[Sequence[Sequence[float]]] = None,
+) -> MultiPolygon:
+    """将矩形或多点折线 ROI 规范化为合法非空的 Shapely `MultiPolygon`。"""
+    norm_pts = normalize_polygon_points(polygon_xy_mm)
+    if norm_pts is not None:
+        raw_poly = Polygon(norm_pts)
+        repaired = raw_poly if raw_poly.is_valid else make_valid(raw_poly)
+        mp = _ensure_multipolygon(repaired, min_area=1e-6)
+        if mp.is_empty or mp.area <= 1e-6:
+            raise ValueError("多点折线闭合区域无效或面积近零（共线/退化），请调整顶点后重试。")
+        return mp
+    xlo, xhi = min(float(xmin_mm), float(xmax_mm)), max(float(xmin_mm), float(xmax_mm))
+    ylo, yhi = min(float(ymin_mm), float(ymax_mm)), max(float(ymin_mm), float(ymax_mm))
+    if not all(math.isfinite(v) for v in (xlo, xhi, ylo, yhi)):
+        raise ValueError("矩形 ROI 坐标必须为有限数值。")
+    mp = _ensure_multipolygon(shapely_box(xlo, ylo, xhi, yhi), min_area=0.0)
+    if mp.is_empty or mp.area <= 1e-6:
+        raise ValueError("矩形 ROI 面积近零，请检查 xmin/xmax 与 ymin/ymax。")
+    return mp
+
+
+@dataclass
+class RoiOverrideRule:
+    """空间 ROI 区域参数/方向覆盖规则（支持矩形或任意多点折线闭合多边形）。"""
+
+    part_id: int
+    layer_start: int
+    layer_end: int
+    xmin_mm: float
+    xmax_mm: float
+    ymin_mm: float
+    ymax_mm: float
+    zones: List[str] = field(default_factory=list)
+    match_mode: RoiMatchMode = "midpoint"
+    layer_parity: LayerParity = "all"
+    vector_kind: VectorKindFilter = "all"
+    power_w: Optional[float] = None
+    speed_or_dwell: Optional[float] = None
+    power_scale: Optional[float] = None
+    speed_scale: Optional[float] = None
+    before_wait_s: Optional[float] = None
+    after_wait_s: Optional[float] = None
+    reverse_dir: bool = False
+    enabled: Optional[bool] = None
+    note: str = ""
+    polygon_xy_mm: Optional[List[Tuple[float, float]]] = None
+    direction_mode: DirectionMode = "keep"
+    direction_angle_deg: float = 0.0
+    reverse_order: bool = False
+
+
+@dataclass
+class LayerTemplateRule:
+    """跨层模板广播规则（将参考层捕获的修改复用到目标层区间）。"""
+
+    part_id: int
+    source_layer: int
+    target_layer_start: int
+    target_layer_end: int
+    match_by: TemplateMatchBy = "vec_id"
+    match_vec_ids: List[int] = field(default_factory=list)
+    match_zone: Optional[str] = None
+    # 包围盒坐标固定为 (xmin_mm, ymin_mm, xmax_mm, ymax_mm)
+    bbox_mm: Optional[Tuple[float, float, float, float]] = None
+    layer_parity: LayerParity = "all"
+    vector_kind: VectorKindFilter = "all"
+    power_w: Optional[float] = None
+    speed_or_dwell: Optional[float] = None
+    power_scale: Optional[float] = None
+    speed_scale: Optional[float] = None
+    before_wait_s: Optional[float] = None
+    after_wait_s: Optional[float] = None
+    reverse_dir: bool = False
+    enabled: Optional[bool] = None
+    note: str = ""
+    direction_mode: DirectionMode = "keep"
+    direction_angle_deg: float = 0.0
+    reverse_order: bool = False
+
+
+@dataclass
+class RegionStrategyRule:
+    """编译期与增量重编区域策略重规划规则（转点熔 / 转线扫 / 调线扫角度 / 控方向）。"""
+
+    part_id: int
+    layer_start: int
+    layer_end: int
+    xmin_mm: float = 0.0
+    xmax_mm: float = 0.0
+    ymin_mm: float = 0.0
+    ymax_mm: float = 0.0
+    polygon_xy_mm: Optional[List[Tuple[float, float]]] = None
+    zones: List[str] = field(default_factory=lambda: list(DEFAULT_REGION_ZONES))
+    layer_parity: LayerParity = "all"
+    target_strategy: RegionStrategyTarget = "keep"
+    angle_mode: AngleMode = "inherit"
+    angle_deg: float = 0.0
+    direction_mode: DirectionMode = "keep"
+    direction_angle_deg: float = 0.0
+    reverse_order: bool = False
+    power_w: Optional[float] = None
+    speed_mm_s: Optional[float] = None
+    dwell_s: Optional[float] = None
+    line_offset_mm: Optional[float] = None
+    spot_offset_x_mm: Optional[float] = None
+    spot_offset_y_mm: Optional[float] = None
+    before_wait_s: Optional[float] = None
+    after_wait_s: Optional[float] = None
+    overlap_mm: Optional[float] = None
+    note: str = ""
+
+    def effective_zones(self) -> Tuple[str, ...]:
+        """返回经白名单校验的有效目标内部填充区列表（默认保护轮廓与支撑）。"""
+        if not self.zones:
+            return DEFAULT_REGION_ZONES
+        invalid = [z for z in self.zones if z not in ALLOWED_REGION_ZONES]
+        if invalid:
+            raise ValueError(
+                f"区域策略重规划不支持分区 {invalid}，仅允许 {list(ALLOWED_REGION_ZONES)}。"
+            )
+        seen: List[str] = []
+        for z in self.zones:
+            if z not in seen:
+                seen.append(z)
+        return tuple(seen)
+
+
+@dataclass
+class OverrideRuleSet:
+    """跨层模板、空间 ROI 参数规则与区域策略重规划规则集合（`override_rules.json`）。"""
+
+    schema_version: str = "2.0"
+    roi_rules: List[RoiOverrideRule] = field(default_factory=list)
+    template_rules: List[LayerTemplateRule] = field(default_factory=list)
+    region_strategy_rules: List[RegionStrategyRule] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """序列化为可 JSON 落盘的字典结构。"""
+        return {
+            "schema_version": self.schema_version,
+            "roi_rules": [asdict(r) for r in self.roi_rules],
+            "template_rules": [asdict(r) for r in self.template_rules],
+            "region_strategy_rules": [asdict(r) for r in self.region_strategy_rules],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "OverrideRuleSet":
+        """从 JSON 字典恢复规则集对象（100% 兼容不含新增字段的旧版 JSON）。"""
+        roi_rules: List[RoiOverrideRule] = []
+        for item in data.get("roi_rules", []):
+            d = dict(item)
+            d["polygon_xy_mm"] = _parse_optional_polygon(d.get("polygon_xy_mm"))
+            roi_rules.append(RoiOverrideRule(**d))
+
+        template_rules: List[LayerTemplateRule] = []
+        for item in data.get("template_rules", []):
+            d = dict(item)
+            if d.get("bbox_mm") is not None:
+                b = d["bbox_mm"]
+                d["bbox_mm"] = (float(b[0]), float(b[1]), float(b[2]), float(b[3]))
+            template_rules.append(LayerTemplateRule(**d))
+
+        region_rules: List[RegionStrategyRule] = []
+        for item in data.get("region_strategy_rules", []):
+            d = dict(item)
+            d["polygon_xy_mm"] = _parse_optional_polygon(d.get("polygon_xy_mm"))
+            region_rules.append(RegionStrategyRule(**d))
+
+        return cls(
+            schema_version=str(data.get("schema_version", "2.0")),
+            roi_rules=roi_rules,
+            template_rules=template_rules,
+            region_strategy_rules=region_rules,
+        )
+
+
+def layer_matches_parity(layer_num: int, parity: str) -> bool:
+    """判断层号是否符合奇偶层筛选条件。"""
+    if parity == "odd" and layer_num % 2 == 0:
+        return False
+    if parity == "even" and layer_num % 2 == 1:
+        return False
+    return True
+
+
+def vector_matches_roi(
+    vec: ScanVector,
+    xmin_mm: float,
+    xmax_mm: float,
+    ymin_mm: float,
+    ymax_mm: float,
+    match_mode: RoiMatchMode = "midpoint",
+    roi_poly: Optional[Any] = None,
+    polygon_xy_mm: Optional[Sequence[Sequence[float]]] = None,
+) -> bool:
+    """判断单条向量是否命中局部坐标矩形或多点折线闭合多边形 ROI。"""
+    x1, y1, x2, y2 = vec.effective_endpoints()
+    if polygon_xy_mm is not None or (roi_poly is not None and match_mode != "intersects_box"):
+        poly = (
+            roi_poly
+            if roi_poly is not None
+            else build_roi_multipolygon(xmin_mm, xmax_mm, ymin_mm, ymax_mm, polygon_xy_mm)
+        )
+        poly_tol = poly.buffer(1e-6) if polygon_xy_mm is not None else poly
+        if match_mode == "midpoint":
+            mx, my = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+            return bool(poly_tol.covers(Point(mx, my)))
+        if match_mode == "any_endpoint":
+            return bool(poly_tol.covers(Point(x1, y1)) or poly_tol.covers(Point(x2, y2)))
+        if vec.is_spot:
+            return bool(poly_tol.covers(Point(x1, y1)))
+        return bool(poly_tol.intersects(LineString([(x1, y1), (x2, y2)])))
+
+    xlo, xhi = min(xmin_mm, xmax_mm), max(xmin_mm, xmax_mm)
+    ylo, yhi = min(ymin_mm, ymax_mm), max(ymin_mm, ymax_mm)
+    if match_mode == "midpoint":
+        mx, my = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        return (xlo - 1e-6 <= mx <= xhi + 1e-6) and (ylo - 1e-6 <= my <= yhi + 1e-6)
+    if match_mode == "any_endpoint":
+        p1_in = (xlo - 1e-6 <= x1 <= xhi + 1e-6) and (ylo - 1e-6 <= y1 <= yhi + 1e-6)
+        p2_in = (xlo - 1e-6 <= x2 <= xhi + 1e-6) and (ylo - 1e-6 <= y2 <= yhi + 1e-6)
+        return p1_in or p2_in
+    poly = roi_poly if roi_poly is not None else shapely_box(xlo, ylo, xhi, yhi)
+    if vec.is_spot:
+        return bool(poly.covers(Point(x1, y1)))
+    return bool(poly.intersects(LineString([(x1, y1), (x2, y2)])))
+
+
+def resolve_effective_direction_mode(
+    direction_mode: DirectionMode = "keep",
+    reverse_dir: bool = False,
+) -> DirectionMode:
+    """兼容旧版 `reverse_dir` 布尔标志，解析最终生效的方向调整模式。"""
+    if direction_mode != "keep":
+        return direction_mode
+    return "reverse" if reverse_dir else "keep"
+
+
+def apply_direction_and_order(
+    vectors: Sequence[ScanVector],
+    indices: Sequence[int],
+    *,
+    direction_mode: DirectionMode = "keep",
+    direction_angle_deg: float = 0.0,
+    reverse_dir: bool = False,
+    reverse_order: bool = False,
+) -> None:
+    """对选中向量集合执行线扫方向调整（反向/统一单向/蛇形往返）及执行序整体倒置。"""
+    valid_idx = [i for i in dict.fromkeys(indices) if 0 <= i < len(vectors)]
+    if not valid_idx:
+        return
+    ordered_idx = sorted(valid_idx, key=lambda i: (vectors[i].exec_order, vectors[i].vec_id))
+    eff_mode = resolve_effective_direction_mode(direction_mode, reverse_dir)
+
+    if eff_mode == "reverse":
+        for i in ordered_idx:
+            vec = vectors[i]
+            if not vec.is_spot:
+                vec.reverse_dir = not vec.reverse_dir
+    elif eff_mode == "align_angle":
+        rad = math.radians(float(direction_angle_deg))
+        ux, uy = math.cos(rad), math.sin(rad)
+        for i in ordered_idx:
+            vec = vectors[i]
+            if vec.is_spot:
+                continue
+            x1, y1, x2, y2 = vec.effective_endpoints()
+            dx, dy = x2 - x1, y2 - y1
+            dot = dx * ux + dy * uy
+            cross = ux * dy - uy * dx
+            if dot < -1e-9 or (abs(dot) <= 1e-9 and cross < 0.0):
+                vec.reverse_dir = not vec.reverse_dir
+    elif eff_mode == "serpentine":
+        prev_d: Optional[Tuple[float, float]] = None
+        for i in ordered_idx:
+            vec = vectors[i]
+            if vec.is_spot:
+                continue
+            x1, y1, x2, y2 = vec.effective_endpoints()
+            dx, dy = x2 - x1, y2 - y1
+            if math.hypot(dx, dy) <= 1e-9:
+                continue
+            if prev_d is not None and (dx * prev_d[0] + dy * prev_d[1]) > 1e-9:
+                vec.reverse_dir = not vec.reverse_dir
+                dx, dy = -dx, -dy
+            prev_d = (dx, dy)
+
+    if reverse_order and len(ordered_idx) >= 2:
+        slots = [vectors[i].exec_order for i in ordered_idx]
+        for idx_pos, new_slot in zip(ordered_idx, reversed(slots)):
+            vectors[idx_pos].exec_order = new_slot
+        if isinstance(vectors, list):
+            vectors.sort(key=lambda v: (v.exec_order, v.vec_id))
+            for seq_no, vec in enumerate(vectors, start=1):
+                vec.exec_order = seq_no

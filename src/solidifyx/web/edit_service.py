@@ -1,7 +1,8 @@
-"""SolidifyX v2.0 Web 端逐向量批量精调、跨层 ROI/模板规则广播与五维指标评测服务。"""
+"""SolidifyX v2.0 Web 端逐向量批量精调、跨层 ROI/模板/区域策略重规划与五维指标评测服务。"""
 
 from __future__ import annotations
 
+import copy
 import os
 from dataclasses import asdict
 from typing import Any, Dict, List, Optional, Sequence
@@ -10,15 +11,21 @@ from ..io_utils import validate_local_path_safe
 from ..metrics import evaluate_compiled_project
 from ..models import AuditReport
 from ..override_rules import (
+    DirectionMode,
     EditMode,
     LayerTemplateRule,
     OverrideRuleSet,
+    RegionStrategyRule,
     RoiOverrideRule,
     apply_batch_edit_to_vectors,
     apply_ruleset_to_project,
+    build_roi_multipolygon,
+    layer_matches_parity,
     load_override_ruleset,
+    normalize_polygon_points,
     save_override_ruleset,
 )
+from ..project_replan import check_project_replan_capability, replan_project_layers
 from ..vector_io import (
     export_layer_vectors_csv,
     import_machine_txt_to_vectors,
@@ -55,6 +62,9 @@ def batch_edit_layer_vectors(
     before_wait_s: Optional[float] = None,
     after_wait_s: Optional[float] = None,
     reverse_dir: bool = False,
+    direction_mode: DirectionMode = "keep",
+    direction_angle_deg: float = 0.0,
+    reverse_order: bool = False,
     enabled: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """批量修改指定 `(part_id, layer_num)` 的选中向量，按需物化 CSV 并重编审计。"""
@@ -91,6 +101,9 @@ def batch_edit_layer_vectors(
         before_wait_s=before_wait_s,
         after_wait_s=after_wait_s,
         reverse_dir=reverse_dir,
+        direction_mode=direction_mode,
+        direction_angle_deg=direction_angle_deg,
+        reverse_order=reverse_order,
         enabled=enabled,
         min_spot_dwell_s=min_dwell,
         time_decimals=gcfg.time_decimal_places,
@@ -134,13 +147,50 @@ def get_project_rules_payload(project_dir: str) -> Dict[str, Any]:
     }
 
 
+def _sync_bounds_from_polygon(d: Dict[str, Any]) -> Dict[str, Any]:
+    poly = normalize_polygon_points(d.get("polygon_xy_mm"))
+    d["polygon_xy_mm"] = poly
+    if poly is not None:
+        xs = [p[0] for p in poly]
+        ys = [p[1] for p in poly]
+        d["xmin_mm"] = min(xs)
+        d["xmax_mm"] = max(xs)
+        d["ymin_mm"] = min(ys)
+        d["ymax_mm"] = max(ys)
+    build_roi_multipolygon(
+        float(d.get("xmin_mm", 0.0)),
+        float(d.get("xmax_mm", 0.0)),
+        float(d.get("ymin_mm", 0.0)),
+        float(d.get("ymax_mm", 0.0)),
+        poly,
+    )
+    return d
+
+
+def _collect_region_layers(rules: Sequence[RegionStrategyRule]) -> Dict[int, List[int]]:
+    by_part: Dict[int, set[int]] = {}
+    for r in rules:
+        lyrs = [
+            lyr
+            for lyr in range(r.layer_start, r.layer_end + 1)
+            if layer_matches_parity(lyr, r.layer_parity)
+        ]
+        if lyrs:
+            by_part.setdefault(r.part_id, set()).update(lyrs)
+    return {pid: sorted(s) for pid, s in by_part.items()}
+
+
 def apply_project_rule_payload(
     project_dir: str,
     action: str,
     roi_rule: Optional[Dict[str, Any]] = None,
     template_rule: Optional[Dict[str, Any]] = None,
+    region_strategy_rule: Optional[Dict[str, Any]] = None,
+    remove_kind: Optional[str] = None,
+    remove_index: Optional[int] = None,
+    restore_layers: bool = False,
 ) -> Dict[str, Any]:
-    """追加单条 ROI/跨层模板规则、对既有工程执行增量广播重审计并保存记录。"""
+    """追加/移除/清空 ROI、跨层模板与区域策略重规划规则，执行增量重编审计并持久化。"""
     abs_proj = os.path.abspath(validate_local_path_safe(project_dir))
     if not os.path.isdir(os.path.join(abs_proj, "laser1")):
         raise FileNotFoundError(f"无效的 SolidifyX 工程目录: {abs_proj}")
@@ -149,14 +199,113 @@ def apply_project_rule_payload(
     persisted = load_override_ruleset(rules_path) if os.path.isfile(rules_path) else OverrideRuleSet()
 
     if action == "clear":
-        persisted = OverrideRuleSet()
-        save_override_ruleset(persisted, rules_path)
+        old_regions = list(persisted.region_strategy_rules)
+        empty_set = OverrideRuleSet()
+        if restore_layers and old_regions:
+            ok, reason = check_project_replan_capability(abs_proj)
+            if not ok:
+                raise ValueError(reason)
+            res = replan_project_layers(
+                abs_proj,
+                empty_set,
+                target_layers_by_part=_collect_region_layers(old_regions),
+                refresh_csvs=True,
+            )
+            if res["audit_report"].passed:
+                save_override_ruleset(empty_set, rules_path)
+            return {
+                "project_dir": res["project_dir"],
+                "rules_path": rules_path,
+                "ruleset": (empty_set if res["audit_report"].passed else persisted).to_dict(),
+                "total_hits": res["total_hits"],
+                "updated_files": res["updated_files"],
+                "warnings": res["warnings"],
+                "promoted_parts": res.get("promoted_parts", []),
+                "audit_report": _audit_to_dict(res["audit_report"]),
+            }
+        save_override_ruleset(empty_set, rules_path)
         return {
             "rules_path": rules_path,
-            "ruleset": persisted.to_dict(),
+            "ruleset": empty_set.to_dict(),
             "total_hits": 0,
             "updated_files": [],
             "warnings": [],
+            "promoted_parts": [],
+        }
+
+    if action == "remove_rule":
+        if remove_kind not in ("roi", "template", "region_strategy") or remove_index is None:
+            raise ValueError("remove_rule 需要提供合法的 remove_kind 与 remove_index。")
+        idx = int(remove_index)
+        candidate = copy.deepcopy(persisted)
+        if remove_kind == "region_strategy":
+            if not (0 <= idx < len(candidate.region_strategy_rules)):
+                raise ValueError(f"region_strategy 规则索引越界: {idx}")
+            removed = candidate.region_strategy_rules.pop(idx)
+            ok, reason = check_project_replan_capability(abs_proj)
+            if not ok:
+                raise ValueError(reason)
+            res = replan_project_layers(
+                abs_proj,
+                candidate,
+                target_layers_by_part=_collect_region_layers([removed]),
+                refresh_csvs=True,
+            )
+            if res["audit_report"].passed:
+                save_override_ruleset(candidate, rules_path)
+            return {
+                "project_dir": res["project_dir"],
+                "rules_path": rules_path,
+                "ruleset": (candidate if res["audit_report"].passed else persisted).to_dict(),
+                "total_hits": res["total_hits"],
+                "updated_files": res["updated_files"],
+                "warnings": res["warnings"],
+                "promoted_parts": res.get("promoted_parts", []),
+                "audit_report": _audit_to_dict(res["audit_report"]),
+            }
+        if remove_kind == "roi":
+            if not (0 <= idx < len(candidate.roi_rules)):
+                raise ValueError(f"roi 规则索引越界: {idx}")
+            candidate.roi_rules.pop(idx)
+        else:
+            if not (0 <= idx < len(candidate.template_rules)):
+                raise ValueError(f"template 规则索引越界: {idx}")
+            candidate.template_rules.pop(idx)
+        save_override_ruleset(candidate, rules_path)
+        return {
+            "rules_path": rules_path,
+            "ruleset": candidate.to_dict(),
+            "total_hits": 0,
+            "updated_files": [],
+            "warnings": ["已从规则记录移除；该类规则不会自动回滚磁盘上已改写的层文件。"],
+            "promoted_parts": [],
+        }
+
+    if action == "add_region_strategy":
+        if not region_strategy_rule:
+            raise ValueError("缺少 region_strategy_rule 参数。")
+        d = _sync_bounds_from_polygon(dict(region_strategy_rule))
+        new_reg = RegionStrategyRule(**d)
+        new_reg.effective_zones()
+        candidate = copy.deepcopy(persisted)
+        candidate.region_strategy_rules.append(new_reg)
+        res = replan_project_layers(
+            abs_proj,
+            candidate,
+            target_layers_by_part=_collect_region_layers([new_reg]),
+            refresh_csvs=True,
+        )
+        if res["audit_report"].passed:
+            save_override_ruleset(candidate, rules_path)
+        return {
+            "project_dir": res["project_dir"],
+            "total_hits": res["total_hits"],
+            "updated_files": res["updated_files"],
+            "warnings": res["warnings"],
+            "promoted_parts": res.get("promoted_parts", []),
+            "audit_report": _audit_to_dict(res["audit_report"]),
+            "rules_path": rules_path,
+            "ruleset": (candidate if res["audit_report"].passed else persisted).to_dict(),
         }
 
     delta_set: OverrideRuleSet
@@ -165,7 +314,8 @@ def apply_project_rule_payload(
     if action == "add_roi":
         if not roi_rule:
             raise ValueError("缺少 roi_rule 参数。")
-        new_roi = RoiOverrideRule(**dict(roi_rule))
+        d = _sync_bounds_from_polygon(dict(roi_rule))
+        new_roi = RoiOverrideRule(**d)
         delta_set = OverrideRuleSet(roi_rules=[new_roi])
     elif action == "add_template":
         if not template_rule:
@@ -177,7 +327,9 @@ def apply_project_rule_payload(
         new_tpl = LayerTemplateRule(**d)
         delta_set = OverrideRuleSet(template_rules=[new_tpl])
     else:
-        raise ValueError(f"不支持的规则操作 '{action}'，仅支持 add_roi / add_template / clear。")
+        raise ValueError(
+            f"不支持的规则操作 '{action}'，仅支持 add_roi / add_template / add_region_strategy / remove_rule / clear。"
+        )
 
     res = apply_ruleset_to_project(abs_proj, delta_set, refresh_csvs=True)
     if res["audit_report"].passed:
@@ -191,6 +343,7 @@ def apply_project_rule_payload(
         "total_hits": res["total_hits"],
         "updated_files": res["updated_files"],
         "warnings": res["warnings"],
+        "promoted_parts": res.get("promoted_parts", []),
         "audit_report": _audit_to_dict(res["audit_report"]),
         "rules_path": rules_path,
         "ruleset": persisted.to_dict(),

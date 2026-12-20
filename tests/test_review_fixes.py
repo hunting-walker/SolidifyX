@@ -229,6 +229,7 @@ def test_multipart_audit_threshold_and_manifest_gas_flow(tmp_path: Path) -> None
     assert rule_res["audit_report"].passed is False
 
 
+@pytest.mark.web
 def test_web_api_origin_fs_txt_cutaway_relative_cli_doe_and_preview_init(tmp_path: Path) -> None:
     """校验 IPv6 ::1 与跨端口 Origin 防护、FS 坏符号链接、纯 TXT 剖切、相对路径 CLI、支撑 DoE 与 preview-init。"""
     app = create_app()
@@ -360,6 +361,7 @@ def test_web_api_origin_fs_txt_cutaway_relative_cli_doe_and_preview_init(tmp_pat
     assert len(cli_parts) == 4 and cli_parts[1].spot_dwell_time_s[0] == 0.0025
 
 
+@pytest.mark.web
 def test_fs_warning_preset_is_spot_and_sse_last_event_id(tmp_path: Path) -> None:
     """验证 /api/fs/list 不存在路径告警、/api/presets is_spot 字段与 SSE Last-Event-ID 断点续传。"""
     from solidifyx.web.jobs import BuildJob, iter_sse_events

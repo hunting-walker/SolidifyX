@@ -5,6 +5,7 @@ import type {
   PickedVectorInfo,
   ProjectOpenResponse,
   RoiBoxLocal,
+  RoiDrawTool,
   SchemeMetrics,
 } from "../types";
 import { IconClose } from "./Icons";
@@ -21,7 +22,9 @@ interface RightWorkbenchDrawerProps {
   layerData: LayerQueryResponse | null;
   selectedVectors: PickedVectorInfo[];
   roiBox: RoiBoxLocal | null;
-  roiToolActive: boolean;
+  roiTool: RoiDrawTool;
+  selectedVertexIdx: number | null;
+  gasFlowAngleDeg?: number;
   includeDisabled: boolean;
   csvPath: string;
   activeTab: RightDrawerTab;
@@ -31,9 +34,14 @@ interface RightWorkbenchDrawerProps {
   onClose: () => void;
   onToggleIncludeDisabled: (v: boolean) => void;
   onQuickSelectVectors: (vecs: PickedVectorInfo[]) => void;
-  onToggleRoiTool: () => void;
+  onRoiToolChange: (tool: RoiDrawTool) => void;
+  onSelectVertex: (idx: number | null) => void;
   onRoiBoxChange: (roi: RoiBoxLocal) => void;
-  onProjectMutated: (newAudit: AuditReport | undefined, logMsg: string) => void;
+  onProjectMutated: (
+    newAudit: AuditReport | undefined,
+    logMsg: string,
+    promotedParts?: number[]
+  ) => void;
   onBenchmarkStarted: (jobId: string) => void;
   onLog: (level: "INFO" | "WARN" | "ERROR", msg: string) => void;
 }
@@ -45,7 +53,9 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
   layerData,
   selectedVectors,
   roiBox,
-  roiToolActive,
+  roiTool,
+  selectedVertexIdx,
+  gasFlowAngleDeg = 0,
   includeDisabled,
   csvPath,
   activeTab,
@@ -55,7 +65,8 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
   onClose,
   onToggleIncludeDisabled,
   onQuickSelectVectors,
-  onToggleRoiTool,
+  onRoiToolChange,
+  onSelectVertex,
   onRoiBoxChange,
   onProjectMutated,
   onBenchmarkStarted,
@@ -110,6 +121,7 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
             targetPartId={targetPartId}
             targetLayer={targetLayer}
             includeDisabled={includeDisabled}
+            gasFlowAngleDeg={gasFlowAngleDeg}
             busy={busy}
             onBusyChange={setBusy}
             onToggleIncludeDisabled={onToggleIncludeDisabled}
@@ -127,10 +139,13 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
             defaultPartId={defaultPartId}
             selectedVectors={selectedVectors}
             roiBox={roiBox}
-            roiToolActive={roiToolActive}
+            roiTool={roiTool}
+            selectedVertexIdx={selectedVertexIdx}
+            gasFlowAngleDeg={gasFlowAngleDeg}
             busy={busy}
             onBusyChange={setBusy}
-            onToggleRoiTool={onToggleRoiTool}
+            onRoiToolChange={onRoiToolChange}
+            onSelectVertex={onSelectVertex}
             onRoiBoxChange={onRoiBoxChange}
             onProjectMutated={onProjectMutated}
             onLog={onLog}

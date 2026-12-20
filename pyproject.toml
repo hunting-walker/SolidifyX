@@ -30,3 +30,8 @@ dev = [
     "pyinstaller>=6.0",
     "pytest>=8.0",
 ]
+
+[tool.pytest.ini_options]
+markers = [
+    "web: tests requiring local loopback sockets (FastAPI TestClient / Windows asyncio event loop)",
+]

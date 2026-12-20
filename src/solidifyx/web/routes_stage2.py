@@ -8,12 +8,11 @@ from contextlib import nullcontext
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from ..csv_presets import DEFAULT_PRESET_KEY
 from ..csv_schema import get_config_schema
 from ..io_utils import validate_local_path_safe, validate_project_name
-from ..override_rules import EditMode, LayerParity, RoiMatchMode, TemplateMatchBy, VectorKindFilter
 from ..project_init import (
     create_project_from_cli_specs,
     inspect_cli_batch,
@@ -35,15 +34,10 @@ from .edit_service import (
     get_project_rules_payload,
 )
 from .jobs import BuildJobManager, TooManyJobsError
+from .rules_schemas import LayerBatchEditReq, RulesApplyReq, ensure_finite_opt as _ensure_finite
 from .security import ProjectLockManager
 
 MAX_DOE_CELLS = 100
-
-
-def _ensure_finite(v: Optional[float]) -> Optional[float]:
-    if v is not None and not math.isfinite(float(v)):
-        raise ValueError("数值必须为有限浮点数。")
-    return v
 
 
 class CliInspectReq(BaseModel):
@@ -113,107 +107,6 @@ class DoeGridReq(BaseModel):
         for fv in (self.gap_x_mm, self.gap_y_mm, self.delta_power_row_w, self.delta_speed_col):
             _ensure_finite(fv)
         return self
-
-
-class LayerBatchEditReq(BaseModel):
-    project_dir: str
-    part_id: int = Field(ge=1)
-    layer_num: int = Field(ge=1)
-    vec_ids: List[int] = Field(min_length=1)
-    power_mode: EditMode = "keep"
-    power_val: float = 0.0
-    power_end_val: float = 0.0
-    speed_mode: EditMode = "keep"
-    speed_val: float = 0.0
-    speed_end_val: float = 0.0
-    before_wait_s: Optional[float] = Field(default=None, ge=0.0)
-    after_wait_s: Optional[float] = Field(default=None, ge=0.0)
-    reverse_dir: bool = False
-    enabled: Optional[bool] = None
-
-    @model_validator(mode="after")
-    def _check_finite(self) -> "LayerBatchEditReq":
-        for fv in (self.power_val, self.power_end_val, self.speed_val, self.speed_end_val, self.before_wait_s, self.after_wait_s):
-            _ensure_finite(fv)
-        return self
-
-
-class RoiOverrideRuleReq(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    part_id: int = Field(ge=1)
-    layer_start: int = Field(ge=1)
-    layer_end: int = Field(ge=1)
-    xmin_mm: float
-    xmax_mm: float
-    ymin_mm: float
-    ymax_mm: float
-    zones: List[str] = []
-    match_mode: RoiMatchMode = "midpoint"
-    layer_parity: LayerParity = "all"
-    vector_kind: VectorKindFilter = "all"
-    power_w: Optional[float] = Field(default=None, ge=0.0)
-    speed_or_dwell: Optional[float] = Field(default=None, gt=0.0)
-    power_scale: Optional[float] = Field(default=None, ge=0.0)
-    speed_scale: Optional[float] = Field(default=None, gt=0.0)
-    before_wait_s: Optional[float] = Field(default=None, ge=0.0)
-    after_wait_s: Optional[float] = Field(default=None, ge=0.0)
-    reverse_dir: bool = False
-    enabled: Optional[bool] = None
-    note: str = ""
-
-    @model_validator(mode="after")
-    def _check_roi(self) -> "RoiOverrideRuleReq":
-        if self.layer_start > self.layer_end:
-            raise ValueError(f"ROI 层区间非法: layer_start={self.layer_start} > layer_end={self.layer_end}")
-        for fv in (self.xmin_mm, self.xmax_mm, self.ymin_mm, self.ymax_mm, self.power_w, self.speed_or_dwell, self.power_scale, self.speed_scale, self.before_wait_s, self.after_wait_s):
-            _ensure_finite(fv)
-        return self
-
-
-class LayerTemplateRuleReq(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    part_id: int = Field(ge=1)
-    source_layer: int = Field(ge=1)
-    target_layer_start: int = Field(ge=1)
-    target_layer_end: int = Field(ge=1)
-    match_by: TemplateMatchBy = "vec_id"
-    match_vec_ids: List[int] = []
-    match_zone: Optional[str] = None
-    bbox_mm: Optional[Tuple[float, float, float, float]] = None
-    layer_parity: LayerParity = "all"
-    vector_kind: VectorKindFilter = "all"
-    power_w: Optional[float] = Field(default=None, ge=0.0)
-    speed_or_dwell: Optional[float] = Field(default=None, gt=0.0)
-    power_scale: Optional[float] = Field(default=None, ge=0.0)
-    speed_scale: Optional[float] = Field(default=None, gt=0.0)
-    before_wait_s: Optional[float] = Field(default=None, ge=0.0)
-    after_wait_s: Optional[float] = Field(default=None, ge=0.0)
-    reverse_dir: bool = False
-    enabled: Optional[bool] = None
-    note: str = ""
-
-    @field_validator("bbox_mm")
-    @classmethod
-    def _check_bbox(cls, v: Optional[Tuple[float, float, float, float]]) -> Optional[Tuple[float, float, float, float]]:
-        if v is not None:
-            for c in v:
-                _ensure_finite(c)
-        return v
-
-    @model_validator(mode="after")
-    def _check_tpl(self) -> "LayerTemplateRuleReq":
-        if self.target_layer_start > self.target_layer_end:
-            raise ValueError(f"模板层区间非法: {self.target_layer_start} > {self.target_layer_end}")
-        for fv in (self.power_w, self.speed_or_dwell, self.power_scale, self.speed_scale, self.before_wait_s, self.after_wait_s):
-            _ensure_finite(fv)
-        return self
-
-
-class RulesApplyReq(BaseModel):
-    project_dir: str
-    action: Literal["add_roi", "add_template", "clear"]
-    roi_rule: Optional[RoiOverrideRuleReq] = None
-    template_rule: Optional[LayerTemplateRuleReq] = None
 
 
 class ProjectEvalReq(BaseModel):
@@ -399,6 +292,9 @@ def build_stage2_router(
                     before_wait_s=req.before_wait_s,
                     after_wait_s=req.after_wait_s,
                     reverse_dir=req.reverse_dir,
+                    direction_mode=req.direction_mode,
+                    direction_angle_deg=req.direction_angle_deg,
+                    reverse_order=req.reverse_order,
                     enabled=req.enabled,
                 )
         except FileNotFoundError as exc:
@@ -427,6 +323,14 @@ def build_stage2_router(
                     action=req.action,
                     roi_rule=req.roi_rule.model_dump() if req.roi_rule is not None else None,
                     template_rule=req.template_rule.model_dump() if req.template_rule is not None else None,
+                    region_strategy_rule=(
+                        req.region_strategy_rule.model_dump()
+                        if req.region_strategy_rule is not None
+                        else None
+                    ),
+                    remove_kind=req.remove_kind,
+                    remove_index=req.remove_index,
+                    restore_layers=req.restore_layers,
                 )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc

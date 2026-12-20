@@ -8,6 +8,7 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from solidifyx.csv_serializer import serialize_project_csv
@@ -38,6 +39,7 @@ def _write_demo_cli(path: Path) -> str:
     return str(path)
 
 
+@pytest.mark.web
 def test_web_api_end_to_end_sse_build_open_and_layer_fallback(tmp_path: Path) -> None:
     """全面验证 Web API：健康检查、文件浏览、排布预览、SSE 编译、工程打开、CSV/TXT 零抽稀读取及离线静态资源。"""
     app = create_app()
@@ -185,6 +187,7 @@ def test_version_info_release_hash_and_dirty_matrix(tmp_path: Path) -> None:
     assert resolve_display_version(repo_dir=str(repo)) == "2.0.0+dirty"
 
 
+@pytest.mark.web
 def test_web_api_stage2_config_crud_cli_inspect_presets_and_doe(tmp_path: Path) -> None:
     """验证 Stage 2：默认配置、CLI 预检与自动配对支撑、预设切换、DoE 阵列及 CSV 双向保存重读。"""
     app = create_app()
@@ -252,6 +255,7 @@ def test_web_api_stage2_config_crud_cli_inspect_presets_and_doe(tmp_path: Path) 
     assert len(load_res.json()["parts"]) == 4
 
 
+@pytest.mark.web
 def test_web_api_stage2_layer_vector_edit_roi_rules_metrics_and_benchmark(tmp_path: Path) -> None:
     """验证 Stage 2：TXT 自动物化 CSV、逐向量改参启禁、跨层 ROI 增量规则、五维评估与 SSE 消融对比。"""
     app = create_app()
@@ -367,6 +371,7 @@ def test_web_api_stage2_layer_vector_edit_roi_rules_metrics_and_benchmark(tmp_pa
     assert all(r["audit_passed"] for r in done_b[0]["records"])
 
 
+@pytest.mark.web
 def test_web_api_lower_contour_only_origin_guard_shutdown_and_job_eviction(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -502,6 +507,7 @@ def test_web_api_lower_contour_only_origin_guard_shutdown_and_job_eviction(
         assert mgr.get(f"done_{idx}") is not None
 
 
+@pytest.mark.web
 def test_web_api_p0_preview_layout_bool_coerce_and_relative_path_save(tmp_path: Path) -> None:
     """P0 验收：_coerce_value bool 解析、无落盘内存排布预览（含碰撞与非法参数 200）、相对路径保存。"""
     import csv as _csv

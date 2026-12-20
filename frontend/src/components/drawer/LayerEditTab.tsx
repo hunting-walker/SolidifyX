@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { editLayerVectors } from "../../api";
 import type {
   AuditReport,
+  DirectionMode,
   EditMode,
   LayerQueryResponse,
   PickedVectorInfo,
@@ -21,6 +22,7 @@ interface LayerEditTabProps {
   targetPartId: number;
   targetLayer: number;
   includeDisabled: boolean;
+  gasFlowAngleDeg?: number;
   busy: boolean;
   onBusyChange: (b: boolean) => void;
   onToggleIncludeDisabled: (v: boolean) => void;
@@ -38,6 +40,7 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
   targetPartId,
   targetLayer,
   includeDisabled,
+  gasFlowAngleDeg = 0,
   busy,
   onBusyChange,
   onToggleIncludeDisabled,
@@ -53,7 +56,9 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
   const [speedEndVal, setSpeedEndVal] = useState(800);
   const [beforeWaitStr, setBeforeWaitStr] = useState("");
   const [afterWaitStr, setAfterWaitStr] = useState("");
-  const [reverseDir, setReverseDir] = useState(false);
+  const [directionMode, setDirectionMode] = useState<DirectionMode>("keep");
+  const [directionAngleDeg, setDirectionAngleDeg] = useState(0);
+  const [reverseOrder, setReverseOrder] = useState(false);
   const [enabledOpt, setEnabledOpt] = useState<"keep" | "enable" | "disable">("keep");
   const [shortThreshMm, setShortThreshMm] = useState(0.4);
   const [quickZone, setQuickZone] = useState<ZoneKey>("contour");
@@ -151,6 +156,40 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
     }
   };
 
+  const runQuickDirectionOrOrder = async (mode: "reverse" | "flip_order") => {
+    if (!project || selectedVectors.length === 0) return;
+    onBusyChange(true);
+    try {
+      const res = await editLayerVectors({
+        project_dir: project.project_dir,
+        part_id: targetPartId,
+        layer_num: targetLayer,
+        vec_ids: selectedVectors.map((v) => v.vec_id),
+        power_mode: "keep",
+        power_val: 0,
+        power_end_val: 0,
+        speed_mode: "keep",
+        speed_val: 0,
+        speed_end_val: 0,
+        before_wait_s: null,
+        after_wait_s: null,
+        reverse_dir: mode === "reverse",
+        direction_mode: mode === "reverse" ? "reverse" : "keep",
+        direction_angle_deg: 0,
+        reverse_order: mode === "flip_order",
+        enabled: null,
+      });
+      onProjectMutated(
+        res.audit_report,
+        `已${mode === "reverse" ? "翻转线扫方向" : "反转执行顺序"} P${targetPartId}/L${targetLayer} 共 ${res.edited_count} 条 -> 审计 ${res.audit_report.passed ? "PASS" : "FAIL"}`
+      );
+    } catch (e) {
+      onLog("ERROR", `快捷调整失败: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      onBusyChange(false);
+    }
+  };
+
   const handleSaveLayerEdit = async () => {
     if (!project || selectedVectors.length === 0) return;
     if (powerMode !== "keep" && (!Number.isFinite(powerVal) || powerVal < 0)) {
@@ -204,9 +243,14 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
         speed_end_val: speedEndVal,
         before_wait_s: bw.value,
         after_wait_s: aw.value,
-        reverse_dir: reverseDir,
+        reverse_dir: directionMode === "reverse",
+        direction_mode: directionMode,
+        direction_angle_deg: directionAngleDeg,
+        reverse_order: reverseOrder,
         enabled: enabledOpt === "keep" ? null : enabledOpt === "enable",
       });
+      setDirectionMode("keep");
+      setReverseOrder(false);
       onProjectMutated(
         res.audit_report,
         `已改写 Part ${targetPartId} Layer ${targetLayer} 共 ${res.edited_count} 条轨迹 -> 审计 ${res.audit_report.passed ? "PASS" : "FAIL"}`
@@ -253,6 +297,22 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
           <DraftNumberInput value={shortThreshMm} fallback={0.4} min={0.01} onCommit={setShortThreshMm} />
           <button className="btn" style={{ whiteSpace: "nowrap" }} onClick={() => selectByFilter("short")}>
             筛选短线
+          </button>
+        </div>
+        <div className="grid-2">
+          <button
+            className="btn"
+            disabled={busy || !project || selectedVectors.length === 0}
+            onClick={() => void runQuickDirectionOrOrder("reverse")}
+          >
+            一键翻转方向
+          </button>
+          <button
+            className="btn"
+            disabled={busy || !project || selectedVectors.length < 2}
+            onClick={() => void runQuickDirectionOrOrder("flip_order")}
+          >
+            一键反转顺序
           </button>
         </div>
         <label className="check-label">
@@ -369,9 +429,38 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
               <option value="disable">全部禁用</option>
             </select>
           </div>
-          <label className="check-label" style={{ alignSelf: "end", paddingBottom: 6 }}>
-            <input type="checkbox" checked={reverseDir} onChange={(e) => setReverseDir(e.target.checked)} />
-            翻转线扫方向
+          <div className="field-row">
+            <label>线扫方向调整</label>
+            <select value={directionMode} onChange={(e) => setDirectionMode(e.target.value as DirectionMode)}>
+              <option value="keep">保持不变</option>
+              <option value="reverse">逐条反向</option>
+              <option value="align_angle">统一单向</option>
+              <option value="serpentine">蛇形往返</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid-2" style={{ alignItems: "end" }}>
+          {directionMode === "align_angle" ? (
+            <div className="field-row">
+              <label>
+                目标方位角 (°){" "}
+                <button
+                  className="chip-btn"
+                  style={{ padding: "0 4px", marginLeft: 4 }}
+                  onClick={() => setDirectionAngleDeg((Math.round(gasFlowAngleDeg) + 180) % 360)}
+                >
+                  逆风
+                </button>
+              </label>
+              <DraftNumberInput value={directionAngleDeg} fallback={0} onCommit={setDirectionAngleDeg} />
+            </div>
+          ) : (
+            <div />
+          )}
+          <label className="check-label" style={{ paddingBottom: 6 }}>
+            <input type="checkbox" checked={reverseOrder} onChange={(e) => setReverseOrder(e.target.checked)} />
+            反转选区执行顺序
           </label>
         </div>
 

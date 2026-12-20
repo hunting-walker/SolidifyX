@@ -29,6 +29,7 @@ import type {
   PickedVectorInfo,
   ProjectOpenResponse,
   RoiBoxLocal,
+  RoiDrawTool,
   SchemeMetrics,
   StackMode,
   ViewMode,
@@ -120,7 +121,8 @@ export const App: React.FC = () => {
   const [rightTab, setRightTab] = useState<RightDrawerTab>("edit");
   const [selectedVectors, setSelectedVectors] = useState<PickedVectorInfo[]>([]);
   const [roiBox, setRoiBox] = useState<RoiBoxLocal | null>(null);
-  const [roiToolActive, setRoiToolActive] = useState(false);
+  const [roiTool, setRoiTool] = useState<RoiDrawTool>("none");
+  const [selectedRoiVertexIdx, setSelectedRoiVertexIdx] = useState<number | null>(null);
   const [includeDisabled, setIncludeDisabled] = useState(false);
   const [layerReloadSeq, setLayerReloadSeq] = useState(0);
   const [benchmarkRecords, setBenchmarkRecords] = useState<SchemeMetrics[]>([]);
@@ -145,7 +147,8 @@ export const App: React.FC = () => {
       setLeftCollapsed(false);
       setSelectedVectors([]);
       setRoiBox(null);
-      setRoiToolActive(false);
+      setRoiTool("none");
+      setSelectedRoiVertexIdx(null);
       setBenchmarkRecords([]);
       setLayerData(null);
       const maxLyr = Math.max(1, res.manifest.total_layers || 1);
@@ -718,8 +721,10 @@ export const App: React.FC = () => {
           layoutPreview={layoutPreview}
           displayMode={displayMode}
           selectedVecKeys={selectedVecKeys}
-          roiToolActive={roiToolActive}
+          roiTool={roiTool}
           activeRoi={roiBox}
+          selectedRoiVertexIdx={selectedRoiVertexIdx}
+          onSelectRoiVertex={setSelectedRoiVertexIdx}
           selectedLayoutPartId={selectedLayoutPartId}
           onLayoutPartSelect={(pid) => {
             setSelectedLayoutPartId(pid);
@@ -738,14 +743,24 @@ export const App: React.FC = () => {
           }}
           onRoiSelected={(roi, matched) => {
             setRoiBox(roi);
+            setSelectedRoiVertexIdx(null);
             setSelectedVectors(matched);
             setRightOpen(true);
-            setRightTab(matched.length > 0 ? "edit" : "rules");
-            pushLog("INFO", `2D ROI 框选 Part ${roi.part_id} [${roi.xmin_mm}, ${roi.xmax_mm}]×[${roi.ymin_mm}, ${roi.ymax_mm}]：命中 ${matched.length} 条轨迹`);
+            setRightTab(roi.shape === "polygon" ? "rules" : matched.length > 0 ? "edit" : "rules");
+            const desc =
+              roi.shape === "polygon" && roi.polygon_xy_mm
+                ? `${roi.polygon_xy_mm.length} 边形`
+                : `[${roi.xmin_mm}, ${roi.xmax_mm}]×[${roi.ymin_mm}, ${roi.ymax_mm}]`;
+            pushLog("INFO", `2D ROI 区域 Part ${roi.part_id} ${desc}：命中 ${matched.length} 条轨迹`);
           }}
-          onRoiToolChange={(act) => {
-            setRoiToolActive(act);
-            if (act) {
+          onRoiChange={(nextRoi, matched) => {
+            setRoiBox(nextRoi);
+            setSelectedVectors(matched);
+          }}
+          onRoiToolChange={(tool) => {
+            setRoiTool(tool);
+            if (tool !== "none") {
+              setSelectedRoiVertexIdx(null);
               setDisplayMode("toolpath");
               setViewMode("2d");
             }
@@ -799,7 +814,9 @@ export const App: React.FC = () => {
             layerData={layerData}
             selectedVectors={selectedVectors}
             roiBox={roiBox}
-            roiToolActive={roiToolActive}
+            roiTool={roiTool}
+            selectedVertexIdx={selectedRoiVertexIdx}
+            gasFlowAngleDeg={activeGasAngle}
             includeDisabled={includeDisabled}
             csvPath={csvPath}
             activeTab={rightTab}
@@ -809,17 +826,38 @@ export const App: React.FC = () => {
             onClose={() => setRightOpen(false)}
             onToggleIncludeDisabled={setIncludeDisabled}
             onQuickSelectVectors={setSelectedVectors}
-            onToggleRoiTool={() => {
-              const next = !roiToolActive;
-              setRoiToolActive(next);
-              if (next) {
+            onRoiToolChange={(tool) => {
+              setRoiTool(tool);
+              if (tool !== "none") {
+                setSelectedRoiVertexIdx(null);
                 setDisplayMode("toolpath");
                 setViewMode("2d");
               }
             }}
-            onRoiBoxChange={setRoiBox}
-            onProjectMutated={(newAudit, msg) => {
-              if (newAudit) setProject((prev) => (prev ? { ...prev, audit_report: newAudit } : prev));
+            onSelectVertex={setSelectedRoiVertexIdx}
+            onRoiBoxChange={(nextRoi) => setRoiBox(nextRoi)}
+            onProjectMutated={(newAudit, msg, promotedParts) => {
+              if (newAudit || (promotedParts && promotedParts.length > 0)) {
+                setProject((prev) => {
+                  if (!prev) return prev;
+                  let nextManifest = prev.manifest;
+                  if (promotedParts && promotedParts.length > 0) {
+                    const nextParts = { ...prev.manifest.parts };
+                    for (const pid of promotedParts) {
+                      const key = String(pid);
+                      if (nextParts[key]) {
+                        nextParts[key] = { ...nextParts[key], pure_scan_mode: "adaptive" };
+                      }
+                    }
+                    nextManifest = { ...prev.manifest, parts: nextParts };
+                  }
+                  return {
+                    ...prev,
+                    manifest: nextManifest,
+                    audit_report: newAudit || prev.audit_report,
+                  };
+                });
+              }
               setLayerReloadSeq((s) => s + 1);
               pushLog(newAudit && !newAudit.passed ? "ERROR" : "INFO", msg);
             }}
