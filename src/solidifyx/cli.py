@@ -161,7 +161,11 @@ def _handle_init(args: argparse.Namespace) -> int:
         doe_params=doe_params,
         preset_key=args.preset,
         plate_xy_mm=(px, py),
-        layer_thickness_um=args.thickness or batch["recommended_layer_thickness_um"],
+        layer_thickness_um=(
+            args.thickness
+            if args.thickness is not None
+            else batch["recommended_layer_thickness_um"]
+        ),
         copy_cli_into_project=bool(args.copy_cli),
         path_mode=args.path_mode,
         gap_x_mm=float(args.gap),

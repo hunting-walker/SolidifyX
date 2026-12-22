@@ -21,6 +21,7 @@ import { WizardStepSave } from "./wizard/WizardStepSave";
 
 interface NewProjectWizardModalProps {
   defaultOutputDir: string;
+  samplesDir?: string;
   onClose: () => void;
   onCreatedForEdit: (res: InitFromCliResponse) => void;
   onCreatedForBuild: (res: InitFromCliResponse) => void;
@@ -36,6 +37,7 @@ const STEP_TITLES = [
 
 export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
   defaultOutputDir,
+  samplesDir,
   onClose,
   onCreatedForEdit,
   onCreatedForBuild,
@@ -315,7 +317,7 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
               quickThickness={quickThickness}
               onPickMultiCli={() => setPickerTarget({ kind: "cli_multi" })}
               onScanDir={() => setPickerTarget({ kind: "scan_dir" })}
-              onImportSamples={() => void handleInspectBatch(undefined, "templates/samples")}
+              onImportSamples={() => void handleInspectBatch(undefined, samplesDir || "templates/samples")}
               onAdaptPlate={(px, py) => {
                 setPlateX(px);
                 setPlateY(py);

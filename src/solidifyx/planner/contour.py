@@ -107,13 +107,20 @@ def _merge_safe_pts(
                 break
             merged.pop()
         return merged if len(merged) >= 3 else []
-    if len(merged) == 1 or (len(merged) >= 2 and merged[-1] != pts[-1]):
-        lx, ly = merged[-1]
+    if len(merged) == 1:
+        lx, ly = merged[0]
         ex, ey = pts[-1]
         if math.hypot(ex - lx, ey - ly) >= min_seg_len and (
             quantize_coord_mm(lx) != quantize_coord_mm(ex) or quantize_coord_mm(ly) != quantize_coord_mm(ey)
         ):
             merged.append((ex, ey))
+    elif len(merged) >= 2 and merged[-1] != pts[-1]:
+        px, py = merged[-2]
+        ex, ey = pts[-1]
+        if math.hypot(ex - px, ey - py) >= min_seg_len and (
+            quantize_coord_mm(px) != quantize_coord_mm(ex) or quantize_coord_mm(py) != quantize_coord_mm(ey)
+        ):
+            merged[-1] = (ex, ey)
     return merged if len(merged) >= 2 else []
 
 

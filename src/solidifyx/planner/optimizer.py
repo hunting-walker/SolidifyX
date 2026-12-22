@@ -275,6 +275,7 @@ def _zone_effective_strategy(zone: str, part_cfg: PartConfig) -> int:
 def optimize_scan_path(
     vectors: Sequence[ScanVector],
     part_cfg: PartConfig,
+    force_lock_sequence: bool = False,
 ) -> List[ScanVector]:
     """对单层填充与薄壁向量执行逆风带分层、TSP 区域排序与 4 状态方向优化。
 
@@ -320,14 +321,15 @@ def optimize_scan_path(
     for key in group_order:
         grp = grouped[key]
         z_strat = _zone_effective_strategy(key[0], part_cfg)
-        is_spiral = (not grp[0].is_spot) and (z_strat in (4, 5))
+        is_spiral = force_lock_sequence or ((not grp[0].is_spot) and (z_strat in (4, 5)))
         has_tail_wait = grp[-1].after_wait_s > grp[0].after_wait_s + 1e-9
         lock_spot = grp[0].is_spot and (multi_round_spot or has_tail_wait)
+        lock_line = (not grp[0].is_spot) and (is_spiral or has_tail_wait)
         blocks.append(
             _ScanBlock.from_vectors(
                 grp,
-                lock_sequence=(is_spiral or lock_spot),
-                lock_row_order=(multi_round_line and not grp[0].is_spot and not is_spiral),
+                lock_sequence=(lock_line or lock_spot),
+                lock_row_order=(multi_round_line and not grp[0].is_spot and not lock_line),
                 round_id=key[2],
             )
         )
@@ -416,16 +418,16 @@ def optimize_scan_path(
                 anchor = sub_non[-1].state_ends[0]
 
             round_buckets: Dict[Tuple[str, int], List[_ScanBlock]] = {}
-            round_order: List[Tuple[str, int]] = []
+            zone_first_idx: Dict[str, int] = {}
             for blk in blocks:
                 if blk.round_id <= 0:
                     continue
+                if blk.zone not in zone_first_idx:
+                    zone_first_idx[blk.zone] = len(zone_first_idx)
                 rkey = (blk.zone, blk.round_id)
-                if rkey not in round_buckets:
-                    round_buckets[rkey] = []
-                    round_order.append(rkey)
-                round_buckets[rkey].append(blk)
+                round_buckets.setdefault(rkey, []).append(blk)
 
+            round_order = sorted(round_buckets.keys(), key=lambda rk: (zone_first_idx[rk[0]], rk[1]))
             for rkey in round_order:
                 orig_bucket = round_buckets[rkey]
                 sub_ordered = _order_band_group(orig_bucket, anchor)

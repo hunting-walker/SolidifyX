@@ -138,7 +138,7 @@ def _prune_voronoi_spurs(
             break
 
         leaves = [u for u, nbrs in adj.items() if len(nbrs) == 1]
-        prune_candidates: List[List[int]] = []
+        prune_candidates: List[Tuple[float, int, List[int]]] = []
         for leaf in leaves:
             if leaf not in adj or len(adj[leaf]) != 1:
                 continue
@@ -154,16 +154,19 @@ def _prune_voronoi_spurs(
                 chain_len += float(np.linalg.norm(verts[nxt] - verts[curr_node]))
                 prev_node, curr_node = curr_node, nxt
 
-            # 仅当链路确实汇聚到分叉枢纽（deg >= 3）且长度低于阈值时判定为毛刺并剪除（同轮对称评估）
             if curr_node in adj and len(adj[curr_node]) >= 3:
                 thresh = max(1.6 * _radius(curr_node), 2.5 * delta_s, 1.1 * w_thin_mm)
                 if chain_len < thresh:
-                    prune_candidates.append(chain)
+                    prune_candidates.append((chain_len, curr_node, chain))
 
-        for chain in prune_candidates:
+        prune_candidates.sort(key=lambda item: item[0])
+        for _, hub, chain in prune_candidates:
+            # 贪心按最短优先删除，删除前重查枢纽度数 >= 3，避免把紧凑 Y/T 型薄壁全部剪空
+            if hub not in adj or len(adj[hub]) < 3:
+                continue
+            if any(rm_v not in adj for rm_v in chain):
+                continue
             for rm_v in chain:
-                if rm_v not in adj:
-                    continue
                 for nbr in list(adj.get(rm_v, ())):
                     adj[nbr].discard(rm_v)
                 adj.pop(rm_v, None)
@@ -308,6 +311,14 @@ def _chain_to_safe_vectors(
             or quantize_coord_mm(sy) != quantize_coord_mm(ey)
         ):
             merged.append((ex, ey))
+    elif len(merged) >= 2 and merged[-1] != simp[-1]:
+        px, py = merged[-2]
+        ex, ey = simp[-1]
+        if math.hypot(ex - px, ey - py) >= min_len and (
+            quantize_coord_mm(px) != quantize_coord_mm(ex)
+            or quantize_coord_mm(py) != quantize_coord_mm(ey)
+        ):
+            merged[-1] = (ex, ey)
 
     vectors: List[ScanVector] = []
     for i in range(len(merged) - 1):
@@ -394,7 +405,9 @@ def plan_thin_wall_zone(
         else:
             # 中等偏薄壁或宽底楔块：逐圈多道偏置环 + 夹断窄枝/中心核 Voronoi 中轴收口
             cur = _ensure_multipolygon(poly.buffer(-d_first, join_style="mitre", mitre_limit=2.2))
-            for _ in range(32):
+            bxmin, bymin, bxmax, bymax = poly.bounds
+            max_steps = min(256, max(32, int(math.ceil(max(bxmax - bxmin, bymax - bymin) / max(tw_pitch, 0.02))) + 4))
+            for _ in range(max_steps):
                 if cur.is_empty:
                     break
                 if cur.buffer(-0.45 * tw_pitch, join_style="mitre", mitre_limit=2.2).is_empty:

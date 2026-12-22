@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .compiler import audit_project_directory, audit_single_layer_file, write_layer_txt
 from .io_utils import atomic_write_csv_rows, atomic_write_json
+from .tx_utils import FileRollbackGuard
 from .models import (
     AuditReport,
     COORD_DECIMALS,
@@ -138,9 +139,10 @@ def load_project_meta_dict(project_dir: str) -> Dict[str, Any]:
 def refresh_manifest_layer_summaries(
     project_dir: str,
     updates: Sequence[Dict[str, Any]],
+    exported_vector_csvs: Optional[Sequence[str]] = None,
 ) -> None:
-    """原子更新 `manifest.json` 中受 Stage 2 修改影响的单层汇总条目。"""
-    if not updates:
+    """原子更新 `manifest.json` 中受 Stage 2 修改影响的单层汇总条目（保留原有 `zone_counts` 并合并导出 CSV 列表）。"""
+    if not updates and not exported_vector_csvs:
         return
     manifest_path = os.path.join(os.path.abspath(project_dir), "manifest.json")
     if not os.path.exists(manifest_path):
@@ -154,9 +156,36 @@ def refresh_manifest_layer_summaries(
         if isinstance(item, dict) and "part_id" in item and "layer_num" in item:
             by_key[(int(item["part_id"]), int(item["layer_num"]))] = item
     for upd in updates:
-        by_key[(int(upd["part_id"]), int(upd["layer_num"]))] = upd
+        key = (int(upd["part_id"]), int(upd["layer_num"]))
+        prev = by_key.get(key)
+        if prev and upd.get("_preserve_zone_counts_if_fallback") and prev.get("zone_counts"):
+            merged = dict(upd)
+            merged.pop("_preserve_zone_counts_if_fallback", None)
+            merged["zone_counts"] = dict(prev["zone_counts"])
+            by_key[key] = merged
+        else:
+            cleaned = dict(upd)
+            cleaned.pop("_preserve_zone_counts_if_fallback", None)
+            by_key[key] = cleaned
     manifest["layers"] = [by_key[k] for k in sorted(by_key.keys())]
+    if exported_vector_csvs:
+        existing_csvs = [os.path.abspath(p) for p in manifest.get("exported_vector_csvs", []) if isinstance(p, str)]
+        seen = {os.path.normcase(p) for p in existing_csvs}
+        for cp in exported_vector_csvs:
+            ap = os.path.abspath(cp)
+            nk = os.path.normcase(ap)
+            if nk not in seen:
+                seen.add(nk)
+                existing_csvs.append(ap)
+        manifest["exported_vector_csvs"] = sorted(existing_csvs)
     atomic_write_json(manifest_path, manifest)
+
+
+def _clean_float(val: float, decimals: int, field_name: str) -> str:
+    fv = _check_finite(val, field_name)
+    if abs(fv) < 0.5 * (10.0 ** (-decimals)):
+        fv = 0.0
+    return f"{fv:.{decimals}f}"
 
 
 def export_layer_vectors_csv(
@@ -170,33 +199,21 @@ def export_layer_vectors_csv(
     for idx, vec in enumerate(vectors, start=1):
         vid = vec.vec_id if vec.vec_id > 0 else idx
         order = vec.exec_order if vec.exec_order > 0 else idx
-        col6 = (
-            f"{_check_finite(vec.speed_or_dwell, 'speed_or_dwell'):.{time_decimals}f}"
-            if vec.is_spot
-            else f"{_check_finite(vec.speed_or_dwell, 'speed_or_dwell'):.{SPEED_DECIMALS}f}"
-        )
-        rows.append(
-            [
-                vid,
-                order,
-                1 if vec.enabled else 0,
-                1 if vec.reverse_dir else 0,
-                vec.zone,
-                1 if vec.is_spot else 0,
-                f"{_clean_coord(vec.x1, 'x1'):.{COORD_DECIMALS}f}",
-                f"{_clean_coord(vec.y1, 'y1'):.{COORD_DECIMALS}f}",
-                f"{_clean_coord(vec.x2, 'x2'):.{COORD_DECIMALS}f}",
-                f"{_clean_coord(vec.y2, 'y2'):.{COORD_DECIMALS}f}",
-                f"{_check_finite(vec.length_mm, 'length_mm'):.4f}",
-                f"{_check_finite(vec.angle_deg, 'angle_deg'):.2f}",
-                f"{_check_finite(vec.power_w, 'power_w'):.{POWER_DECIMALS}f}",
-                col6,
-                f"{_check_finite(vec.before_wait_s, 'before_wait_s'):.{time_decimals}f}",
-                f"{_check_finite(vec.after_wait_s, 'after_wait_s'):.{time_decimals}f}",
-                vec.island_id,
-                vec.round_id,
-            ]
-        )
+        col6 = _clean_float(vec.speed_or_dwell, time_decimals if vec.is_spot else SPEED_DECIMALS, "speed_or_dwell")
+        rows.append([
+            vid, order, 1 if vec.enabled else 0, 1 if vec.reverse_dir else 0,
+            vec.zone, 1 if vec.is_spot else 0,
+            f"{_clean_coord(vec.x1, 'x1'):.{COORD_DECIMALS}f}",
+            f"{_clean_coord(vec.y1, 'y1'):.{COORD_DECIMALS}f}",
+            f"{_clean_coord(vec.x2, 'x2'):.{COORD_DECIMALS}f}",
+            f"{_clean_coord(vec.y2, 'y2'):.{COORD_DECIMALS}f}",
+            _clean_float(vec.length_mm, 4, "length_mm"),
+            _clean_float(vec.angle_deg, 2, "angle_deg"),
+            _clean_float(vec.power_w, POWER_DECIMALS, "power_w"), col6,
+            _clean_float(vec.before_wait_s, time_decimals, "before_wait_s"),
+            _clean_float(vec.after_wait_s, time_decimals, "after_wait_s"),
+            vec.island_id, vec.round_id,
+        ])
     return atomic_write_csv_rows(abs_path, rows)
 
 
@@ -217,24 +234,16 @@ def load_edited_vectors_csv(
         raise FileNotFoundError(f"找不到可编辑轨迹 CSV: {csv_path}")
 
     loaded: List[ScanVector] = []
+    sort_keys: List[Tuple[float, int, ScanVector]] = []
     with open(csv_path, "r", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
         if not reader.fieldnames:
             raise ValueError(f"轨迹 CSV '{csv_path}' 为空或缺少表头。")
 
         required = {
-            "exec_order",
-            "enabled",
-            "reverse_dir",
-            "is_spot",
-            "x1_mm",
-            "y1_mm",
-            "x2_mm",
-            "y2_mm",
-            "power_w",
-            "speed_or_dwell",
-            "before_wait_s",
-            "after_wait_s",
+            "exec_order", "enabled", "reverse_dir", "is_spot",
+            "x1_mm", "y1_mm", "x2_mm", "y2_mm",
+            "power_w", "speed_or_dwell", "before_wait_s", "after_wait_s",
         }
         missing = required - set(reader.fieldnames)
         if missing:
@@ -250,6 +259,8 @@ def load_edited_vectors_csv(
             raw_zone = (row.get("zone") or "core").strip().lower()
             zone: ZoneType = raw_zone if raw_zone in _VALID_ZONES else "core"  # type: ignore[assignment]
 
+            raw_order = _check_finite(float(row["exec_order"]), "exec_order")
+            vid = int(float(row.get("vec_id") or row_idx))
             vec = ScanVector(
                 x1=_clean_coord(float(row["x1_mm"]), "x1_mm"),
                 y1=_clean_coord(float(row["y1_mm"]), "y1_mm"),
@@ -261,16 +272,17 @@ def load_edited_vectors_csv(
                 after_wait_s=_check_finite(float(row["after_wait_s"]), "after_wait_s"),
                 is_spot=is_spot,
                 zone=zone,
-                vec_id=int(float(row.get("vec_id") or row_idx)),
-                exec_order=int(float(row["exec_order"])),
+                vec_id=vid,
+                exec_order=int(round(raw_order)),
                 enabled=enabled,
                 reverse_dir=reverse_dir,
                 island_id=int(float(row.get("island_id") or 0)),
                 round_id=int(float(row.get("round_id") or 0)),
             )
-            loaded.append(vec if keep_disabled else vec.with_applied_direction())
+            sort_keys.append((raw_order, vid, vec if keep_disabled else vec.with_applied_direction()))
 
-    loaded.sort(key=lambda v: (v.exec_order, v.vec_id))
+    sort_keys.sort(key=lambda item: (item[0], item[1]))
+    loaded = [item[2] for item in sort_keys]
     for seq_idx, vec in enumerate(loaded, start=1):
         vec.exec_order = seq_idx
     return loaded
@@ -292,31 +304,23 @@ def import_machine_txt_to_vectors(txt_path: str) -> List[ScanVector]:
             if not s:
                 continue
             parts = s.split()
-            if len(parts) < 8:
+            if len(parts) != 8:
                 raise ValueError(
-                    f"机器文件 '{txt_path}' 第 {line_no} 行仅有 {len(parts)} 列，协议要求严格 8 列。"
+                    f"机器文件 '{txt_path}' 第 {line_no} 行有 {len(parts)} 列，协议要求严格 8 列。"
                 )
             x1 = _clean_coord(float(parts[0]), "x1")
             y1 = _clean_coord(float(parts[1]), "y1")
             x2 = _clean_coord(float(parts[2]), "x2")
             y2 = _clean_coord(float(parts[3]), "y2")
             is_spot = (round(x1, 3) == round(x2, 3)) and (round(y1, 3) == round(y2, 3))
-            vectors.append(
-                ScanVector(
-                    x1=x1,
-                    y1=y1,
-                    x2=x2,
-                    y2=y2,
-                    power_w=_check_finite(float(parts[4]), "power_w"),
-                    speed_or_dwell=_check_finite(float(parts[5]), "speed_or_dwell"),
-                    before_wait_s=_check_finite(float(parts[6]), "before_wait_s"),
-                    after_wait_s=_check_finite(float(parts[7]), "after_wait_s"),
-                    is_spot=is_spot,
-                    zone="core",
-                    vec_id=line_no,
-                    exec_order=line_no,
-                )
-            )
+            vectors.append(ScanVector(
+                x1=x1, y1=y1, x2=x2, y2=y2,
+                power_w=_check_finite(float(parts[4]), "power_w"),
+                speed_or_dwell=_check_finite(float(parts[5]), "speed_or_dwell"),
+                before_wait_s=_check_finite(float(parts[6]), "before_wait_s"),
+                after_wait_s=_check_finite(float(parts[7]), "after_wait_s"),
+                is_spot=is_spot, zone="core", vec_id=line_no, exec_order=line_no,
+            ))
     return vectors
 
 
@@ -332,11 +336,11 @@ def scan_project_metadata(project_dir: str) -> Tuple[GlobalConfig, Dict[int, flo
     sc = load_project_meta_dict(abs_proj)
     if sc:
         gcfg = GlobalConfig(
-            base_plate_x_mm=float(sc.get("base_plate_x_mm") or 100.0),
-            base_plate_y_mm=float(sc.get("base_plate_y_mm") or 100.0),
-            time_decimal_places=int(sc.get("time_decimal_places") or DEFAULT_TIME_DECIMALS),
-            empty_layer_policy=sc.get("empty_layer_policy") or "placeholder",
-            visualize_max_dpi=int(sc.get("visualize_max_dpi") or 300),
+            base_plate_x_mm=float(sc["base_plate_x_mm"] if sc.get("base_plate_x_mm") is not None else 100.0),
+            base_plate_y_mm=float(sc["base_plate_y_mm"] if sc.get("base_plate_y_mm") is not None else 100.0),
+            time_decimal_places=int(sc["time_decimal_places"] if sc.get("time_decimal_places") is not None else DEFAULT_TIME_DECIMALS),
+            empty_layer_policy=sc["empty_layer_policy"] if sc.get("empty_layer_policy") is not None else "placeholder",
+            visualize_max_dpi=int(sc["visualize_max_dpi"] if sc.get("visualize_max_dpi") is not None else 300),
         )
         min_dwell_by_part = {
             int(k): float(v.get("min_spot_dwell_s", 0.000050))
@@ -391,9 +395,15 @@ def save_and_audit_editor_layer(
             pre_rep = audit_single_layer_file(tmp_txt, min_spot_dwell_s=0.000050)
             if not pre_rep.passed:
                 return pre_rep
-        write_layer_txt(standalone_txt_path, active, global_cfg=global_cfg, min_spot_dwell_s=0.000050)
-        export_layer_vectors_csv(standalone_csv_path, vectors, time_decimals=global_cfg.time_decimal_places)
-        return audit_single_layer_file(standalone_txt_path, min_spot_dwell_s=0.000050)
+        with FileRollbackGuard("standalone_edit") as guard:
+            guard.backup(standalone_txt_path)
+            guard.backup(standalone_csv_path)
+            write_layer_txt(standalone_txt_path, active, global_cfg=global_cfg, min_spot_dwell_s=0.000050)
+            export_layer_vectors_csv(standalone_csv_path, vectors, time_decimals=global_cfg.time_decimal_places)
+            rep = audit_single_layer_file(standalone_txt_path, min_spot_dwell_s=0.000050)
+            if rep.passed:
+                guard.commit()
+            return rep
 
     if not project_dir:
         raise ValueError("尚未加载工程或单层文件。")
@@ -430,23 +440,27 @@ def save_and_audit_editor_layer(
         if not pre_rep.passed:
             return pre_rep
 
-    write_layer_txt(
-        txt_path,
-        active,
-        global_cfg=global_cfg,
-        min_spot_dwell_s=min_dwell,
-        pure_scan_mode=pure_mode,
-    )
-    if os.path.exists(csv_path):
-        export_layer_vectors_csv(csv_path, vectors, time_decimals=global_cfg.time_decimal_places)
-    refresh_manifest_layer_summaries(
-        project_dir,
-        [summarize_layer_vectors(part_id, layer_num, vectors, active)],
-    )
-    return audit_project_directory(
-        project_dir,
-        global_cfg.base_plate_x_mm,
-        global_cfg.base_plate_y_mm,
-        min_spot_dwell_s=min_dwell,
-        min_spot_dwell_by_part=min_dwell_by_part,
-    )
+    manifest_path = os.path.join(os.path.abspath(project_dir), "manifest.json")
+    with FileRollbackGuard("project_edit") as guard:
+        guard.backup(txt_path)
+        if os.path.exists(csv_path):
+            guard.backup(csv_path)
+        if os.path.exists(manifest_path):
+            guard.backup(manifest_path)
+        write_layer_txt(
+            txt_path, active, global_cfg=global_cfg,
+            min_spot_dwell_s=min_dwell, pure_scan_mode=pure_mode,
+        )
+        if os.path.exists(csv_path):
+            export_layer_vectors_csv(csv_path, vectors, time_decimals=global_cfg.time_decimal_places)
+        refresh_manifest_layer_summaries(
+            project_dir,
+            [summarize_layer_vectors(part_id, layer_num, vectors, active)],
+        )
+        rep = audit_project_directory(
+            project_dir, global_cfg.base_plate_x_mm, global_cfg.base_plate_y_mm,
+            min_spot_dwell_s=min_dwell, min_spot_dwell_by_part=min_dwell_by_part,
+        )
+        if rep.passed:
+            guard.commit()
+        return rep

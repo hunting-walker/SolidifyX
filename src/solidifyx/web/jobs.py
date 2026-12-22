@@ -26,6 +26,10 @@ def _now_ts() -> str:
     return datetime.now().strftime("%H:%M:%S.%f")[:-3]
 
 
+MAX_JOB_EVENTS = 2000
+MAX_SSE_WAITERS_PER_JOB = 16
+
+
 # 运行期可回放 SSE 任务对象：事件按追加顺序编号，支持前端断线后按 Last-Event-ID 续传
 @dataclass
 class BuildJob:
@@ -38,6 +42,8 @@ class BuildJob:
     allow_collision: bool
     force_export_all_vectors: bool
     events: List[Dict[str, Any]] = field(default_factory=list)
+    _sse_lines: List[str] = field(default_factory=list)
+    _dropped_events: int = 0
     done: bool = False
     _cond: threading.Condition = field(default_factory=threading.Condition)
     _async_waiters: List[Tuple[asyncio.AbstractEventLoop, asyncio.Event]] = field(default_factory=list)
@@ -52,7 +58,14 @@ class BuildJob:
     def push(self, payload: Dict[str, Any]) -> None:
         item = {"ts": _now_ts(), **payload}
         with self._cond:
+            event_id = self._dropped_events + len(self.events) + 1
+            if len(self.events) >= MAX_JOB_EVENTS and payload.get("event") not in ("done", "error", "benchmark_done"):
+                self.events.pop(0)
+                self._sse_lines.pop(0)
+                self._dropped_events += 1
+            sse_frame = f"id: {event_id}\ndata: {json.dumps(item, ensure_ascii=False)}\n\n"
             self.events.append(item)
+            self._sse_lines.append(sse_frame)
             self._cond.notify_all()
             self._notify_async_locked()
 
@@ -136,7 +149,13 @@ class BuildJobManager:
 
         job.log("INFO", f"已启动纯内核编译任务: {csv_path}")
         thread = threading.Thread(target=self._worker, args=(job,), daemon=True)
-        thread.start()
+        try:
+            thread.start()
+        except Exception as exc:
+            job.push({"event": "error", "message": f"启动编译线程失败: {exc}"})
+            job.finish()
+            self._on_job_finished(job_id)
+            raise
         return job
 
     def _worker(self, job: BuildJob) -> None:
@@ -171,12 +190,17 @@ class BuildJobManager:
         try:
             proj_name = job.project_name or os.path.splitext(os.path.basename(job.csv_path))[0]
             target_dir = os.path.abspath(os.path.join(job.output_root, proj_name))
+            csv_lock = (
+                self._project_locks.lock_for(job.csv_path)
+                if self._project_locks is not None
+                else nullcontext()
+            )
             lock_ctx = (
                 self._project_locks.lock_for(target_dir)
                 if self._project_locks is not None
                 else nullcontext()
             )
-            with lock_ctx:
+            with csv_lock, lock_ctx:
                 res = compile_project_from_csv(
                     csv_path=job.csv_path,
                     output_root=job.output_root,
@@ -197,16 +221,10 @@ class BuildJobManager:
                 return
 
             rep = res["audit_report"]
-            manifest_data: Dict[str, Any] = {}
-            manifest_path = res.get("manifest_path")
-            if manifest_path:
-                with open(manifest_path, "r", encoding="utf-8") as mf:
-                    manifest_data = json.load(mf)
             job.push({
                 "event": "done",
                 "aborted": False,
                 "project_dir": res["project_dir"],
-                "manifest": manifest_data,
                 "audit_report": {
                     "passed": rep.passed,
                     "checked_files": rep.checked_files,
@@ -253,16 +271,28 @@ class BuildJobManager:
         src_desc = csv_path if csv_path else "内置标准测试件"
         job.log("INFO", f"已启动多策略对比评测: 数据源={src_desc}, 方案={list(target_schemes)}")
         thread = threading.Thread(target=self._benchmark_worker, args=(job, target_schemes), daemon=True)
-        thread.start()
+        try:
+            thread.start()
+        except Exception as exc:
+            job.push({"event": "error", "message": f"启动评测线程失败: {exc}"})
+            job.finish()
+            self._on_job_finished(job_id)
+            raise
         return job
 
     def _benchmark_worker(self, job: BuildJob, schemes: Tuple[str, ...]) -> None:
         try:
-            res = run_ablation_benchmark(
-                output_dir=job.output_root,
-                csv_path=job.csv_path or None,
-                schemes=schemes,
+            out_lock = (
+                self._project_locks.lock_for(job.output_root)
+                if self._project_locks is not None
+                else nullcontext()
             )
+            with out_lock:
+                res = run_ablation_benchmark(
+                    output_dir=job.output_root,
+                    csv_path=job.csv_path or None,
+                    schemes=schemes,
+                )
             for rec in res.get("records", []):
                 job.log(
                     "INFO" if rec.get("audit_passed") else "ERROR",
@@ -292,24 +322,28 @@ def iter_sse_events(job: BuildJob, start_cursor: int = 0) -> Generator[str, None
     """将 `BuildJob` 事件序列按 `text/event-stream` 格式流式输出至前端。"""
     cursor = max(0, int(start_cursor))
     while True:
-        batch: List[Dict[str, Any]] = []
-        batch_start = cursor
+        frames: List[str] = []
         is_done = False
         with job._cond:
-            while cursor >= len(job.events) and not job.done:
+            if cursor < job._dropped_events:
+                cursor = job._dropped_events
+            total_id = job._dropped_events + len(job.events)
+            while cursor >= total_id and not job.done:
                 job._cond.wait(timeout=1.0)
-                if cursor >= len(job.events) and not job.done:
+                total_id = job._dropped_events + len(job.events)
+                if cursor >= total_id and not job.done:
                     break
-            if cursor < len(job.events):
-                batch_start = cursor
-                batch = job.events[cursor:]
-                cursor = len(job.events)
-            is_done = job.done and cursor >= len(job.events)
+            if cursor < job._dropped_events:
+                cursor = job._dropped_events
+            local_start = cursor - job._dropped_events
+            if local_start < len(job._sse_lines):
+                frames = job._sse_lines[local_start:]
+                cursor = job._dropped_events + len(job._sse_lines)
+            is_done = job.done and cursor >= (job._dropped_events + len(job._sse_lines))
 
-        if batch:
-            for offset, item in enumerate(batch):
-                event_id = batch_start + offset + 1
-                yield f"id: {event_id}\ndata: {json.dumps(item, ensure_ascii=False)}\n\n"
+        if frames:
+            for frame in frames:
+                yield frame
         elif not is_done:
             yield f"data: {json.dumps({'event': 'ping', 'ts': _now_ts()})}\n\n"
 
@@ -321,36 +355,44 @@ def iter_sse_events(job: BuildJob, start_cursor: int = 0) -> Generator[str, None
 async def iter_sse_events_async(
     job: BuildJob,
     start_cursor: int = 0,
+    shutdown_event: Optional[threading.Event] = None,
 ) -> AsyncGenerator[str, None]:
     """异步非阻塞地将 `BuildJob` 事件序列按 `text/event-stream` 格式流式输出至 FastAPI。"""
     loop = asyncio.get_running_loop()
     wake_ev = asyncio.Event()
     waiter = (loop, wake_ev)
     with job._cond:
+        if len(job._async_waiters) >= MAX_SSE_WAITERS_PER_JOB:
+            yield f"data: {json.dumps({'event': 'error', 'message': '当前任务 SSE 订阅数已达上限'}, ensure_ascii=False)}\n\n"
+            return
         job._async_waiters.append(waiter)
 
     cursor = max(0, int(start_cursor))
     try:
         while True:
-            batch: List[Dict[str, Any]] = []
-            batch_start = cursor
+            if shutdown_event is not None and shutdown_event.is_set():
+                break
+            frames: List[str] = []
             is_done = False
             with job._cond:
                 wake_ev.clear()
-                if cursor < len(job.events):
-                    batch_start = cursor
-                    batch = job.events[cursor:]
-                    cursor = len(job.events)
-                is_done = job.done and cursor >= len(job.events)
+                if cursor < job._dropped_events:
+                    cursor = job._dropped_events
+                local_start = cursor - job._dropped_events
+                if local_start < len(job._sse_lines):
+                    frames = job._sse_lines[local_start:]
+                    cursor = job._dropped_events + len(job._sse_lines)
+                is_done = job.done and cursor >= (job._dropped_events + len(job._sse_lines))
 
-            if batch:
-                for offset, item in enumerate(batch):
-                    event_id = batch_start + offset + 1
-                    yield f"id: {event_id}\ndata: {json.dumps(item, ensure_ascii=False)}\n\n"
+            if frames:
+                for frame in frames:
+                    yield frame
             elif not is_done:
                 try:
                     await asyncio.wait_for(wake_ev.wait(), timeout=1.0)
                 except asyncio.TimeoutError:
+                    if shutdown_event is not None and shutdown_event.is_set():
+                        break
                     yield f"data: {json.dumps({'event': 'ping', 'ts': _now_ts()})}\n\n"
                 continue
 

@@ -253,11 +253,13 @@ export function previewConfigLayout(params: {
 
 export function applyPresetToPartConfig(
   part: PartConfigForm,
-  presetKey: string
+  presetKey: string,
+  timeDecimalPlaces?: number
 ): Promise<{ part: PartConfigForm }> {
   return postJson<{ part: PartConfigForm }>("/api/config/apply-preset", {
     part,
     preset_key: presetKey,
+    ...(timeDecimalPlaces !== undefined ? { time_decimal_places: timeDecimalPlaces } : {}),
   });
 }
 

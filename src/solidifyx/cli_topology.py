@@ -57,8 +57,8 @@ def parse_header_bytes(raw_bytes: bytes) -> Tuple[bool, float, int]:
                 units_mm = float(val_str)
             except ValueError as exc:
                 raise ValueError(f"CLI $$UNITS 值非法: '{val_str}'") from exc
-            if units_mm <= 0.0:
-                raise ValueError(f"CLI $$UNITS 必须 > 0（当前为 {units_mm}）。")
+            if not math.isfinite(units_mm) or units_mm <= 0.0:
+                raise ValueError(f"CLI $$UNITS 必须为大于 0 的有限数值（当前为 {units_mm}）。")
 
     # 跳过 $$HEADEREND 紧随的换行符，确保二进制流指针准确对齐首条 CI 记录
     geom_start = idx + len(end_marker)
@@ -92,6 +92,16 @@ def _route_polyline(
         closed_rings.append(pts)
 
 
+def _parse_strict_cli_int(tok: str, label: str) -> int:
+    try:
+        fv = float(tok)
+    except ValueError as exc:
+        raise ValueError(f"ASCII CLI {label} 非法整数: '{tok}'") from exc
+    if not math.isfinite(fv) or not fv.is_integer():
+        raise ValueError(f"ASCII CLI {label} 必须为有限整数: '{tok}'")
+    return int(fv)
+
+
 def parse_ascii_layer_payload(
     text: str,
     units_mm: float,
@@ -122,11 +132,11 @@ def parse_ascii_layer_payload(
             nums = [tok.strip() for tok in line.split("/", 1)[1].split(",") if tok.strip()]
             if len(nums) < 5:
                 continue
-            poly_id = int(float(nums[0]))
-            direction = int(float(nums[1]))
-            n_pts = int(float(nums[2]))
-            if n_pts < 0:
-                raise ValueError(f"ASCII CLI $$POLYLINE 顶点数非法: n_pts={n_pts}")
+            poly_id = _parse_strict_cli_int(nums[0], "$$POLYLINE poly_id")
+            direction = _parse_strict_cli_int(nums[1], "$$POLYLINE direction")
+            n_pts = _parse_strict_cli_int(nums[2], "$$POLYLINE n_pts")
+            if n_pts < 0 or len(nums) < 3 + 2 * n_pts:
+                raise ValueError(f"ASCII CLI $$POLYLINE 顶点数/坐标长度非法: n_pts={n_pts}, tokens={len(nums)}")
             coord_vals = [float(v) * units_mm for v in nums[3 : 3 + 2 * n_pts]]
             if not all(math.isfinite(v) for v in coord_vals):
                 raise ValueError("ASCII CLI $$POLYLINE 包含 NaN 或 Inf 坐标。")
@@ -142,9 +152,9 @@ def parse_ascii_layer_payload(
             nums = [tok.strip() for tok in line.split("/", 1)[1].split(",") if tok.strip()]
             if len(nums) < 6:
                 continue
-            n_hatches = int(float(nums[1]))
-            if n_hatches < 0:
-                raise ValueError(f"ASCII CLI $$HATCHES 线段数非法: n_hatches={n_hatches}")
+            n_hatches = _parse_strict_cli_int(nums[1], "$$HATCHES n_hatches")
+            if n_hatches < 0 or len(nums) < 2 + 4 * n_hatches:
+                raise ValueError(f"ASCII CLI $$HATCHES 线段数/坐标长度非法: n_hatches={n_hatches}, tokens={len(nums)}")
             coord_vals = [float(v) * units_mm for v in nums[2 : 2 + 4 * n_hatches]]
             if not all(math.isfinite(v) for v in coord_vals):
                 raise ValueError("ASCII CLI $$HATCHES 包含 NaN 或 Inf 坐标。")
@@ -268,17 +278,6 @@ def clean_polyline_points(
     return dedup
 
 
-def _signed_area(pts: Sequence[Tuple[float, float]]) -> float:
-    """使用鞋带公式计算闭合多边形有向面积（mm²）。"""
-    area = 0.0
-    n = len(pts)
-    for i in range(n):
-        x1, y1 = pts[i]
-        x2, y2 = pts[(i + 1) % n]
-        area += x1 * y2 - x2 * y1
-    return 0.5 * area
-
-
 def _collect_valid_polygons(geom, min_area: float, out: List[Polygon]) -> None:
     if geom is None or geom.is_empty:
         return
@@ -345,6 +344,29 @@ def reconstruct_multipolygon(rings: Sequence[Sequence[Tuple[float, float]]]) -> 
         return MultiPolygon()
 
     valid_rings.sort(key=lambda item: item[0], reverse=True)
+    # 剔除完全重合或近重合的重复环，防止奇偶嵌套深度把实体误翻成孔洞
+    dedup_rings: List[Tuple[float, List[Tuple[float, float]], Polygon]] = []
+    for cand in valid_rings:
+        ca, _, cp = cand
+        cb = cp.bounds
+        is_dup = False
+        for ka, _, kp in dedup_rings:
+            if ca < 0.999 * ka:
+                break
+            kb = kp.bounds
+            if (
+                abs(cb[0] - kb[0]) > 1e-2 or abs(cb[1] - kb[1]) > 1e-2
+                or abs(cb[2] - kb[2]) > 1e-2 or abs(cb[3] - kb[3]) > 1e-2
+            ):
+                continue
+            inter = kp.intersection(cp)
+            if not inter.is_empty and inter.area >= 0.999 * max(ca, ka):
+                is_dup = True
+                break
+        if not is_dup:
+            dedup_rings.append(cand)
+    valid_rings = dedup_rings
+
     n = len(valid_rings)
     depths: List[int] = [0] * n
     parents: List[Optional[int]] = [None] * n

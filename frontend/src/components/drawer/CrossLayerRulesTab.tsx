@@ -114,9 +114,15 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
       setRulesHistory(null);
       return;
     }
+    let cancelled = false;
     void fetchProjectRules(project.project_dir)
-      .then(setRulesHistory)
+      .then((res) => {
+        if (!cancelled) setRulesHistory(res);
+      })
       .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, [project?.project_dir]);
 
   const activeBox: RoiBoxLocal = roiBox || {
@@ -213,12 +219,19 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
         });
       }
       setRulesHistory(res);
-      setRuleDirMode("keep");
-      setRuleReverseOrder(false);
-      onProjectMutated(
-        res.audit_report,
-        `跨层规则已命中 ${res.total_hits ?? 0} 条轨迹（更新 ${(res.updated_files || []).length} 个层文件），审计 ${res.audit_report?.passed ? "PASS" : "FAIL"}`
-      );
+      if (res.applied === false) {
+        onLog(
+          "ERROR",
+          `跨层规则预审计未通过（未写入磁盘）：${(res.audit_report?.errors || []).join("; ")}`
+        );
+      } else {
+        setRuleDirMode("keep");
+        setRuleReverseOrder(false);
+        onProjectMutated(
+          res.audit_report,
+          `跨层规则已命中 ${res.total_hits ?? 0} 条轨迹（更新 ${(res.updated_files || []).length} 个层文件），审计 ${res.audit_report?.passed ? "PASS" : "FAIL"}`
+        );
+      }
       if (res.warnings?.length) res.warnings.forEach((w) => onLog("WARN", w));
     } catch (e) {
       onLog("ERROR", `应用跨层规则失败: ${e instanceof Error ? e.message : String(e)}`);

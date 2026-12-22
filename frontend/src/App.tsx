@@ -64,6 +64,7 @@ export const App: React.FC = () => {
   const [confirmExitOpen, setConfirmExitOpen] = useState(false);
 
   const [version, setVersion] = useState("2.0.0");
+  const [samplesDir, setSamplesDir] = useState("");
   const [csvPath, setCsvPath] = useState("templates/SolidifyX_v2.0_Template.csv");
   const [outputRoot, setOutputRoot] = useState("output");
   const [projectName, setProjectName] = useState("");
@@ -182,6 +183,12 @@ export const App: React.FC = () => {
       try {
         const h = await fetchHealth();
         setVersion(h.version);
+        if (h.samples_dir) setSamplesDir(h.samples_dir);
+        if (h.default_template_csv) {
+          setCsvPath((prev) =>
+            prev === "templates/SolidifyX_v2.0_Template.csv" ? h.default_template_csv! : prev
+          );
+        }
         const qp = new URLSearchParams(window.location.search).get("project");
         const initProj = qp || h.initial_project_dir;
         if (initProj) await loadOpenedProject(initProj);
@@ -929,6 +936,7 @@ export const App: React.FC = () => {
       {wizardOpen && (
         <NewProjectWizardModal
           defaultOutputDir={outputRoot}
+          samplesDir={samplesDir}
           onClose={() => setWizardOpen(false)}
           onLog={pushLog}
           onCreatedForEdit={(res) => {

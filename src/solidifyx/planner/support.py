@@ -49,13 +49,13 @@ def _merge_polyline_points(
         ):
             merged.append((ex, ey))
     elif len(merged) >= 2 and merged[-1] != pl[-1]:
-        lx, ly = merged[-1]
+        px, py = merged[-2]
         ex, ey = pl[-1]
-        if math.hypot(ex - lx, ey - ly) >= min_len and (
-            quantize_coord_mm(lx) != quantize_coord_mm(ex)
-            or quantize_coord_mm(ly) != quantize_coord_mm(ey)
+        if math.hypot(ex - px, ey - py) >= min_len and (
+            quantize_coord_mm(px) != quantize_coord_mm(ex)
+            or quantize_coord_mm(py) != quantize_coord_mm(ey)
         ):
-            merged.append((ex, ey))
+            merged[-1] = (ex, ey)
     return merged
 
 

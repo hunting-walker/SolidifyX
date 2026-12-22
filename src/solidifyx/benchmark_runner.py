@@ -18,7 +18,7 @@ from dataclasses import asdict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .csv_parser import parse_csv_config, serialize_project_csv
-from .io_utils import atomic_write_csv_rows, atomic_write_json
+from .io_utils import atomic_write_csv_rows, atomic_write_json, validate_project_name
 from .metrics import evaluate_compiled_project
 from .models import GlobalConfig, PartConfig
 from .pipeline import compile_project_from_csv
@@ -151,10 +151,21 @@ def _clone_csv_with_scheme(src_csv: str, out_csv: str, scheme: str) -> str:
                 row[idx] = val
             out_rows.append(row)
 
-    os.makedirs(os.path.dirname(os.path.abspath(out_csv)), exist_ok=True)
-    with open(out_csv, "w", encoding="utf-8-sig", newline="") as f:
-        csv.writer(f).writerows(out_rows)
-    return out_csv
+    # 若原 CSV 为 full_spot 且本次基准开启自适应分区，同步对齐 Thinwall_strategy='spot' 防冲突
+    row_by_key = {r[0].strip(): r for r in out_rows if r}
+    pure_row = row_by_key.get("Pure_scan_mode")
+    if switches["zone"] == "1" and pure_row is not None:
+        tw_row = row_by_key.get("Thinwall_strategy")
+        if tw_row is None:
+            tw_row = ["Thinwall_strategy", "# Benchmark reconcile"] + [""] * max(1, n_cols - 2)
+            out_rows.append(tw_row)
+        while len(tw_row) < max(3, n_cols):
+            tw_row.append("")
+        for idx in valid_part_cols:
+            if idx < len(pure_row) and pure_row[idx].strip().lower() == "full_spot":
+                tw_row[idx] = "spot"
+
+    return atomic_write_csv_rows(os.path.abspath(out_csv), out_rows)
 
 
 def _discover_default_archetypes(repo_root: Optional[str] = None) -> List[Tuple[str, str, str]]:
@@ -197,6 +208,8 @@ def run_ablation_benchmark(
 
     返回包含 `output_dir`、`records`、`summary_csv`、`report_json` 与 `chart_path` 的汇总字典。
     """
+    if not schemes:
+        raise ValueError("schemes 不能为空，请至少选择一个对比策略。")
     canonical_schemes = [resolve_scheme_name(s) for s in schemes]
     abs_out = os.path.abspath(output_dir)
     cfg_dir = os.path.join(abs_out, "configs")
@@ -206,7 +219,7 @@ def run_ablation_benchmark(
 
     tasks: List[Tuple[str, str, str]] = []
     if csv_path is not None:
-        arch_name = os.path.splitext(os.path.basename(csv_path))[0]
+        arch_name = validate_project_name(os.path.splitext(os.path.basename(csv_path))[0])
         tasks.append((arch_name, os.path.abspath(csv_path), "custom_csv"))
     else:
         tasks.extend(_discover_default_archetypes())

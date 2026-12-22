@@ -31,6 +31,7 @@ from .compiler import (
     write_layer_txt,
 )
 from .io_utils import atomic_write_json, ceil_to_decimals
+from .tx_utils import FileRollbackGuard
 from .models import (
     AuditReport,
     DEFAULT_TIME_DECIMALS,
@@ -58,6 +59,7 @@ from .region_rules import (
     build_roi_multipolygon,
     layer_matches_parity,
     normalize_polygon_points,
+    prepare_roi_geometry,
     resolve_effective_direction_mode,
     vector_matches_roi,
 )
@@ -134,7 +136,7 @@ def apply_batch_edit_to_vectors(
     time_decimals: int = DEFAULT_TIME_DECIMALS,
 ) -> int:
     """对选中下标集合内的扫描向量执行批量参量、方向与执行序改写。"""
-    valid_idx = [idx for idx in selected_indices if 0 <= idx < len(vectors)]
+    valid_idx = [idx for idx in dict.fromkeys(selected_indices) if 0 <= idx < len(vectors)]
     n_sel = len(valid_idx)
     if n_sel == 0:
         return 0
@@ -174,6 +176,8 @@ def apply_batch_edit_to_vectors(
             vec.enabled = bool(enabled)
 
         _clamp_vector_params(vec, min_spot_dwell_s=min_spot_dwell_s, time_decimals=time_decimals)
+        if vec.is_spot and vec.speed_or_dwell > SUSPICIOUS_DWELL_MAX_S:
+            raise ValueError(f"选区点熔向量缩放后驻留时间超限 ({vec.speed_or_dwell:g} s > {SUSPICIOUS_DWELL_MAX_S:g} s)。")
 
     apply_direction_and_order(
         vectors,
@@ -272,7 +276,7 @@ def apply_ruleset_to_layer(
         zone_set = set(rule.zones)
         need_poly = rule.polygon_xy_mm is not None or rule.match_mode == "intersects_box"
         roi_poly = (
-            build_roi_multipolygon(rule.xmin_mm, rule.xmax_mm, rule.ymin_mm, rule.ymax_mm, rule.polygon_xy_mm)
+            prepare_roi_geometry(rule.xmin_mm, rule.xmax_mm, rule.ymin_mm, rule.ymax_mm, rule.polygon_xy_mm)
             if need_poly
             else None
         )
@@ -283,14 +287,9 @@ def apply_ruleset_to_layer(
             if not _match_parity_and_kind(layer_num, rule.layer_parity, vec, rule.vector_kind):
                 continue
             if vector_matches_roi(
-                vec,
-                rule.xmin_mm,
-                rule.xmax_mm,
-                rule.ymin_mm,
-                rule.ymax_mm,
-                match_mode=rule.match_mode,
-                roi_poly=roi_poly,
-                polygon_xy_mm=rule.polygon_xy_mm,
+                vec, rule.xmin_mm, rule.xmax_mm, rule.ymin_mm, rule.ymax_mm,
+                match_mode=rule.match_mode, roi_poly=roi_poly,
+                polygon_xy_mm=rule.polygon_xy_mm, prebuffered=bool(roi_poly is not None),
             ):
                 _apply_rule_payload(vec, rule, min_spot_dwell_s, time_decimals=time_decimals)
                 matched_idx.append(idx)
@@ -326,122 +325,103 @@ def apply_ruleset_to_project(
     total_hits = 0
     promoted_parts: List[int] = []
 
-    if ruleset.region_strategy_rules:
-        from .project_replan import replan_project_layers
+    with FileRollbackGuard("apply_rules") as guard:
+        if ruleset.region_strategy_rules:
+            from .project_replan import replan_project_layers
 
-        replan_res = replan_project_layers(abs_proj, ruleset, refresh_csvs=refresh_csvs)
-        if not replan_res["audit_report"].passed:
-            return replan_res
-        replanned_keys = set(replan_res.get("replanned_keys", set()))
-        updated_files.extend(replan_res.get("updated_files", []))
-        warnings.extend(replan_res.get("warnings", []))
-        total_hits += int(replan_res.get("total_hits", 0))
-        promoted_parts.extend(replan_res.get("promoted_parts", []))
-        if not ruleset.roi_rules and not ruleset.template_rules:
-            return replan_res
+            replan_res = replan_project_layers(abs_proj, ruleset, refresh_csvs=refresh_csvs, tx_guard=guard)
+            if not replan_res["audit_report"].passed:
+                return replan_res
+            replanned_keys = set(replan_res.get("replanned_keys", set()))
+            updated_files.extend(replan_res.get("updated_files", []))
+            warnings.extend(replan_res.get("warnings", []))
+            total_hits += int(replan_res.get("total_hits", 0))
+            promoted_parts.extend(replan_res.get("promoted_parts", []))
+            if not ruleset.roi_rules and not ruleset.template_rules:
+                guard.commit()
+                return replan_res
 
-    sidecar = load_project_meta_dict(abs_proj)
-    global_cfg = GlobalConfig(
-        base_plate_x_mm=float(sidecar.get("base_plate_x_mm") or 100.0),
-        base_plate_y_mm=float(sidecar.get("base_plate_y_mm") or 100.0),
-        time_decimal_places=int(sidecar.get("time_decimal_places") or DEFAULT_TIME_DECIMALS),
-        empty_layer_policy=sidecar.get("empty_layer_policy") or "placeholder",
-        visualize_max_dpi=int(sidecar.get("visualize_max_dpi") or 300),
-    )
-    parts_meta = sidecar.get("parts", {}) if isinstance(sidecar.get("parts"), dict) else {}
-    min_dwell_map: Dict[int, float] = {
-        int(k): float(v.get("min_spot_dwell_s", 0.000050))
-        for k, v in parts_meta.items()
-        if isinstance(v, dict)
-    }
+        sidecar = load_project_meta_dict(abs_proj)
+        global_cfg = GlobalConfig(
+            base_plate_x_mm=float(sidecar.get("base_plate_x_mm") if sidecar.get("base_plate_x_mm") is not None else 100.0),
+            base_plate_y_mm=float(sidecar.get("base_plate_y_mm") if sidecar.get("base_plate_y_mm") is not None else 100.0),
+            time_decimal_places=int(sidecar.get("time_decimal_places") if sidecar.get("time_decimal_places") is not None else DEFAULT_TIME_DECIMALS),
+            empty_layer_policy=sidecar.get("empty_layer_policy") or "placeholder",
+            visualize_max_dpi=int(sidecar.get("visualize_max_dpi") if sidecar.get("visualize_max_dpi") is not None else 300),
+        )
+        parts_meta = sidecar.get("parts", {}) if isinstance(sidecar.get("parts"), dict) else {}
+        min_dwell_map: Dict[int, float] = {int(k): float(v.get("min_spot_dwell_s", 0.000050)) for k, v in parts_meta.items() if isinstance(v, dict)}
+        staged: List[Tuple[str, Optional[str], List[ScanVector], List[ScanVector], float, str, int, int, bool]] = []
+        stage_errors: List[str] = []
+        bp_hx = (global_cfg.base_plate_x_mm / 2.0) if global_cfg.base_plate_x_mm > 0 else None
+        bp_hy = (global_cfg.base_plate_y_mm / 2.0) if global_cfg.base_plate_y_mm > 0 else None
 
-    staged: List[Tuple[str, Optional[str], List[ScanVector], List[ScanVector], float, str, int, int]] = []
-    stage_errors: List[str] = []
-    bp_hx = (global_cfg.base_plate_x_mm / 2.0) if global_cfg.base_plate_x_mm > 0 else None
-    bp_hy = (global_cfg.base_plate_y_mm / 2.0) if global_cfg.base_plate_y_mm > 0 else None
+        with tempfile.TemporaryDirectory(prefix="sfx_rules_") as tmp_dir:
+            for fname in sorted(os.listdir(laser1_dir)):
+                m = _TXT_LAYER_RE.match(fname)
+                if not m:
+                    continue
+                pid, lyr = int(m.group(1)), int(m.group(2))
+                if (pid, lyr) in replanned_keys:
+                    continue
+                txt_path = os.path.join(laser1_dir, fname)
+                csv_path = os.path.join(edit_dir, f"part_{pid}_layer_{lyr}_vectors.csv")
+                has_csv = os.path.exists(csv_path)
+                if not has_csv:
+                    non_core = sorted(
+                        {z for r in ruleset.roi_rules if r.part_id == pid and r.layer_start <= lyr <= r.layer_end for z in r.zones if z != "core"}
+                        | {r.match_zone for r in ruleset.template_rules if r.part_id == pid and r.target_layer_start <= lyr <= r.target_layer_end and r.match_by == "zone" and r.match_zone and r.match_zone != "core"}
+                    )
+                    if non_core:
+                        warnings.append(f"Part {pid} Layer {lyr} 缺少 '{os.path.basename(csv_path)}'，回退 .txt 时全为 'core'，{non_core} 可能未命中。")
+                vectors = load_edited_vectors_csv(csv_path, keep_disabled=True) if has_csv else import_machine_txt_to_vectors(txt_path)
+                if not vectors:
+                    continue
+                min_dwell = min_dwell_map.get(pid, 0.000050)
+                hits = apply_ruleset_to_layer(vectors, pid, lyr, ruleset, min_spot_dwell_s=min_dwell, time_decimals=global_cfg.time_decimal_places)
+                if hits <= 0:
+                    continue
+                total_hits += hits
+                active_vecs = [v.with_applied_direction() for v in sorted([v for v in vectors if v.enabled], key=lambda item: (item.exec_order, item.vec_id))]
+                p_meta = parts_meta.get(str(pid), {}) if isinstance(parts_meta.get(str(pid)), dict) else {}
+                pure_mode = str(p_meta.get("pure_scan_mode", "adaptive"))
+                tmp_txt = os.path.join(tmp_dir, fname)
+                write_layer_txt(tmp_txt, active_vecs, global_cfg=global_cfg, min_spot_dwell_s=min_dwell, pure_scan_mode=pure_mode)
+                pre_rep = audit_single_layer_file(tmp_txt, min_spot_dwell_s=min_dwell, cx_mm=float(p_meta.get("cx_mm", 0.0)), cy_mm=float(p_meta.get("cy_mm", 0.0)), bp_hx_mm=bp_hx, bp_hy_mm=bp_hy, pure_scan_mode=pure_mode)
+                if not pre_rep.passed:
+                    stage_errors.extend(pre_rep.errors)
+                staged.append((txt_path, csv_path if (has_csv and refresh_csvs) else None, vectors, active_vecs, min_dwell, pure_mode, pid, lyr, not has_csv))
 
-    with tempfile.TemporaryDirectory(prefix="sfx_rules_") as tmp_dir:
-        for fname in sorted(os.listdir(laser1_dir)):
-            m = _TXT_LAYER_RE.match(fname)
-            if not m:
-                continue
-            pid, lyr = int(m.group(1)), int(m.group(2))
-            if (pid, lyr) in replanned_keys:
-                continue
-            txt_path = os.path.join(laser1_dir, fname)
-            csv_path = os.path.join(edit_dir, f"part_{pid}_layer_{lyr}_vectors.csv")
-            has_csv = os.path.exists(csv_path)
-            if not has_csv:
-                non_core_zones = sorted(
-                    {z for r in ruleset.roi_rules if r.part_id == pid and r.layer_start <= lyr <= r.layer_end for z in r.zones if z != "core"}
-                    | {r.match_zone for r in ruleset.template_rules if r.part_id == pid and r.target_layer_start <= lyr <= r.target_layer_end and r.match_by == "zone" and r.match_zone and r.match_zone != "core"}
-                )
-                if non_core_zones:
-                    warnings.append(f"Part {pid} Layer {lyr} 缺少 '{os.path.basename(csv_path)}'，回退 8 列 .txt 时全为 'core'，{non_core_zones} 可能未命中。")
+        if stage_errors:
+            failed_rep = AuditReport(passed=False, errors=stage_errors, warnings=warnings)
+            return {"project_dir": abs_proj, "total_hits": 0, "updated_files": [], "warnings": warnings, "promoted_parts": [], "audit_report": failed_rep}
 
-            vectors = load_edited_vectors_csv(csv_path, keep_disabled=True) if has_csv else import_machine_txt_to_vectors(txt_path)
-            if not vectors:
-                continue
-            min_dwell = min_dwell_map.get(pid, 0.000050)
-            hits = apply_ruleset_to_layer(
-                vectors, pid, lyr, ruleset, min_spot_dwell_s=min_dwell, time_decimals=global_cfg.time_decimal_places
-            )
-            if hits <= 0:
-                continue
-            total_hits += hits
-            ordered = sorted([v for v in vectors if v.enabled], key=lambda item: (item.exec_order, item.vec_id))
-            active_vecs = [v.with_applied_direction() for v in ordered]
-            p_meta = parts_meta.get(str(pid), {}) if isinstance(parts_meta.get(str(pid)), dict) else {}
-            pure_mode = str(p_meta.get("pure_scan_mode", "adaptive"))
-            tmp_txt = os.path.join(tmp_dir, fname)
-            write_layer_txt(tmp_txt, active_vecs, global_cfg=global_cfg, min_spot_dwell_s=min_dwell, pure_scan_mode=pure_mode)
-            pre_rep = audit_single_layer_file(
-                tmp_txt, min_spot_dwell_s=min_dwell, cx_mm=float(p_meta.get("cx_mm", 0.0)),
-                cy_mm=float(p_meta.get("cy_mm", 0.0)), bp_hx_mm=bp_hx, bp_hy_mm=bp_hy, pure_scan_mode=pure_mode,
-            )
-            if not pre_rep.passed:
-                stage_errors.extend(pre_rep.errors)
-            staged.append((txt_path, csv_path if (has_csv and refresh_csvs) else None, vectors, active_vecs, min_dwell, pure_mode, pid, lyr))
+        manifest_path = os.path.join(abs_proj, "manifest.json")
+        guard.backup(manifest_path)
+        layer_updates = []
+        for txt_path, csv_path_opt, vectors, active_vecs, min_dwell, pure_mode, pid, lyr, is_fb in staged:
+            guard.backup(txt_path)
+            write_layer_txt(txt_path, active_vecs, global_cfg=global_cfg, min_spot_dwell_s=min_dwell, pure_scan_mode=pure_mode)
+            if csv_path_opt:
+                guard.backup(csv_path_opt)
+                export_layer_vectors_csv(csv_path_opt, vectors, time_decimals=global_cfg.time_decimal_places)
+            updated_files.append(txt_path)
+            s_item = summarize_layer_vectors(pid, lyr, vectors, active_vecs)
+            if is_fb:
+                s_item["_preserve_zone_counts_if_fallback"] = True
+            layer_updates.append(s_item)
 
-    if stage_errors:
-        failed_rep = AuditReport(passed=False, errors=stage_errors, warnings=warnings)
-        return {
-            "project_dir": abs_proj,
-            "total_hits": 0,
-            "updated_files": [],
-            "warnings": warnings,
-            "promoted_parts": promoted_parts,
-            "audit_report": failed_rep,
-        }
-
-    layer_updates = []
-    for txt_path, csv_path_opt, vectors, active_vecs, min_dwell, pure_mode, pid, lyr in staged:
-        write_layer_txt(txt_path, active_vecs, global_cfg=global_cfg, min_spot_dwell_s=min_dwell, pure_scan_mode=pure_mode)
-        if csv_path_opt:
-            export_layer_vectors_csv(csv_path_opt, vectors, time_decimals=global_cfg.time_decimal_places)
-        updated_files.append(txt_path)
-        layer_updates.append(summarize_layer_vectors(pid, lyr, vectors, active_vecs))
-
-    refresh_manifest_layer_summaries(abs_proj, layer_updates)
-    audit_report = audit_project_directory(
-        abs_proj, global_cfg.base_plate_x_mm, global_cfg.base_plate_y_mm,
-        min_spot_dwell_by_part=min_dwell_map, write_report=False,
-    )
-    if warnings:
-        audit_report.warnings.extend(warnings)
-    vis_dir = os.path.join(laser1_dir, "VisualOutput")
-    audit_report.report_path = _write_audit_reports(
-        abs_proj, vis_dir, audit_report.passed, audit_report.checked_files, audit_report.total_vectors,
-        audit_report.line_vectors, audit_report.spot_vectors, audit_report.errors, audit_report.warnings,
-    )
-    return {
-        "project_dir": abs_proj,
-        "total_hits": total_hits,
-        "updated_files": updated_files,
-        "warnings": warnings,
-        "promoted_parts": promoted_parts,
-        "audit_report": audit_report,
-    }
+        refresh_manifest_layer_summaries(abs_proj, layer_updates)
+        audit_report = audit_project_directory(abs_proj, global_cfg.base_plate_x_mm, global_cfg.base_plate_y_mm, min_spot_dwell_by_part=min_dwell_map, write_report=False)
+        if warnings:
+            audit_report.warnings.extend(warnings)
+        vis_dir = os.path.join(laser1_dir, "VisualOutput")
+        for rp in (os.path.join(abs_proj, "audit_report.json"), os.path.join(vis_dir, "audit_report.json")):
+            guard.backup(rp)
+        audit_report.report_path = _write_audit_reports(abs_proj, vis_dir, audit_report.passed, audit_report.checked_files, audit_report.total_vectors, audit_report.line_vectors, audit_report.spot_vectors, audit_report.errors, audit_report.warnings)
+        if audit_report.passed:
+            guard.commit()
+    return {"project_dir": abs_proj, "total_hits": total_hits, "updated_files": updated_files, "warnings": warnings, "promoted_parts": promoted_parts, "audit_report": audit_report}
 
 
 __all__ = [

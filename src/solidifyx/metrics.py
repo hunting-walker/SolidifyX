@@ -143,10 +143,11 @@ def evaluate_compiled_project(
     )
 
     layer_files: List[Tuple[int, int, str]] = []
-    for fname in sorted(os.listdir(laser1_dir)):
-        m = _TXT_LAYER_RE.match(fname)
-        if m:
-            layer_files.append((int(m.group(1)), int(m.group(2)), os.path.join(laser1_dir, fname)))
+    if os.path.isdir(laser1_dir):
+        for fname in sorted(os.listdir(laser1_dir)):
+            m = _TXT_LAYER_RE.match(fname)
+            if m:
+                layer_files.append((int(m.group(1)), int(m.group(2)), os.path.join(laser1_dir, fname)))
 
     part_ids = {pid for pid, _, _ in layer_files}
     layer_nums = {lyr for _, lyr, _ in layer_files}
@@ -221,8 +222,13 @@ def evaluate_compiled_project(
                     turn_gap = math.hypot(sx - px2, sy - py2)
                     dot = (v.x2 - v.x1) * (prev.x2 - prev.x1) + (v.y2 - v.y1) * (prev.y2 - prev.y1)
                     if turn_gap < 0.25 and dot < 0.0:
+                        prev_melt_s = (
+                            prev.speed_or_dwell
+                            if prev.is_spot
+                            else (prev.length_mm / max(prev.speed_or_dwell, 1e-6))
+                        )
                         dt_eff = (
-                            _estimate_vector_exec_time_s(prev)
+                            prev_melt_s
                             + turn_gap / max(jump_speed_estimate_mm_s, 1.0)
                             + max(prev.after_wait_s, 0.0)
                             + max(v.before_wait_s, 0.0)

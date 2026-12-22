@@ -11,7 +11,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from ..io_utils import ceil_to_decimals
-from ..models import DEFAULT_TIME_DECIMALS, PartConfig, ScanVector
+from ..models import DEFAULT_TIME_DECIMALS, SUSPICIOUS_DWELL_MAX_S, PartConfig, ScanVector
 
 
 def _point_to_seg_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
@@ -131,7 +131,7 @@ def apply_short_vector_and_thermal_control(
                 t_raw = max(seg_len, 0.001) / max(v.speed_or_dwell, 1e-6)
                 t_dwell = ceil_to_decimals(max(t_raw, min_dwell), td)
                 p_spot = v.power_w * (t_raw / t_dwell)
-                if p_spot >= 5.0:
+                if p_spot >= 5.0 and t_dwell <= SUSPICIOUS_DWELL_MAX_S:
                     mx, my = float(mids[idx, 0]), float(mids[idx, 1])
                     v.x1, v.y1, v.x2, v.y2 = mx, my, mx, my
                     v.power_w = p_spot

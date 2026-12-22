@@ -26,6 +26,7 @@ from .csv_serializer import (
     validate_part_config,
     write_template_csv,
 )
+from .path_utils import resolve_path_against_csv
 from .models import (
     ContourOrder, CoordinateMode, DEFAULT_TIME_DECIMALS, EmptyLayerPolicy,
     GeometrySource, GlobalConfig, LineInterlaceMode, PartConfig, PureScanMode,
@@ -116,14 +117,9 @@ def _parse_int_list(raw_data: Dict[str, List[str]], key: str, idx: int) -> List[
     return out
 
 
-def _resolve_optional_path(raw_path: str, base_dir: str) -> str:
-    """将 CSV 中的相对路径按 CSV 所在目录解析为绝对路径；空字符串保持为空。"""
-    cleaned = raw_path.replace('"', "").strip()
-    if not cleaned:
-        return ""
-    if os.path.isabs(cleaned):
-        return os.path.normpath(cleaned)
-    return os.path.normpath(os.path.join(base_dir, cleaned))
+def _resolve_optional_path(raw_path: str, csv_path: str) -> str:
+    """将 CSV 中的相对路径按 CSV 所在目录解析为安全绝对路径；空字符串保持为空。"""
+    return resolve_path_against_csv(raw_path, csv_path)
 
 
 def _normalize_geometry_source(raw: str, part_id: int) -> GeometrySource:
@@ -227,7 +223,6 @@ def parse_csv_config(csv_path: str) -> Tuple[GlobalConfig, List[PartConfig]]:
     if not os.path.exists(csv_path):
         raise FileNotFoundError(f"未找到 CSV 配置文件: {csv_path}")
 
-    csv_dir = os.path.dirname(os.path.abspath(csv_path))
     raw_data: Dict[str, List[str]] = {}
 
     try:
@@ -295,8 +290,8 @@ def parse_csv_config(csv_path: str) -> Tuple[GlobalConfig, List[PartConfig]]:
             part_id=pid,
             laser_no=_get_int(raw_data, "Laser_No", col_idx, 1),
             geometry_source=geom_src,
-            cli_file_path=_resolve_optional_path(_get_val(raw_data, "Cli_file_path", col_idx, ""), csv_dir),
-            support_cli_file_path=_resolve_optional_path(_get_val(raw_data, "Support_cli_file_path", col_idx, ""), csv_dir),
+            cli_file_path=_resolve_optional_path(_get_val(raw_data, "Cli_file_path", col_idx, ""), csv_path),
+            support_cli_file_path=_resolve_optional_path(_get_val(raw_data, "Support_cli_file_path", col_idx, ""), csv_path),
             support_entity_ids=_parse_int_list(raw_data, "Support_entity_ids", col_idx),
             coordinate_mode=_normalize_coord_mode(_get_val(raw_data, "Coordinate_mode", col_idx, "keep_magics"), pid),
             cx_mm=_get_float(raw_data, "Part_coordinate_x", col_idx, 0.0),
@@ -375,7 +370,7 @@ def parse_csv_config(csv_path: str) -> Tuple[GlobalConfig, List[PartConfig]]:
             short_vec_min_power_ratio=_get_float(raw_data, "Short_vec_min_power_ratio", col_idx, 0.55),
             thermal_relax_time_s=_get_float(raw_data, "Thermal_relax_time", col_idx, 0.002),
             export_editable_vectors=_get_val(raw_data, "Export_editable_vectors", col_idx, "0"),
-            override_rules_path=_resolve_optional_path(_get_val(raw_data, "Override_rules_path", col_idx, ""), csv_dir),
+            override_rules_path=_resolve_optional_path(_get_val(raw_data, "Override_rules_path", col_idx, ""), csv_path),
             switch_create_animation=_get_int(raw_data, "Switch_create_animation", col_idx, 0),
             scan_offset_visualize_mm=_get_float(raw_data, "Scan_offset_visualize", col_idx, 0.0),
             spot_per_frame_visualize=_get_int(raw_data, "Spot_per_frame_visualize", col_idx, 100),

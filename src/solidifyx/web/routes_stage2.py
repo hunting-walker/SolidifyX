@@ -17,6 +17,7 @@ from ..project_init import (
     create_project_from_cli_specs,
     inspect_cli_batch,
     preview_project_from_cli_specs,
+    sanitize_project_stem,
 )
 from .config_service import (
     apply_preset_payload,
@@ -87,6 +88,7 @@ class PreviewLayoutReq(BaseModel):
 class ApplyPresetReq(BaseModel):
     part: Dict[str, Any]
     preset_key: str
+    time_decimal_places: Optional[int] = Field(default=None, ge=3, le=6)
 
 
 class DoeGridReq(BaseModel):
@@ -127,29 +129,46 @@ def build_stage2_router(
     router = APIRouter()
 
     def _lock(target: str) -> Any:
-        return project_locks.lock_for(target) if project_locks is not None else nullcontext()
+        return project_locks.acquire_for(target, timeout=2.0) if project_locks is not None else nullcontext()
+
+    def _http_err(exc: Exception) -> HTTPException:
+        if isinstance(exc, FileNotFoundError):
+            return HTTPException(status_code=404, detail=str(exc))
+        if isinstance(exc, PermissionError):
+            return HTTPException(status_code=403, detail=str(exc))
+        if isinstance(exc, TimeoutError):
+            return HTTPException(status_code=409, detail=str(exc))
+        return HTTPException(status_code=400, detail=str(exc))
+
+    def _validate_specs_paths(specs: List[Dict[str, Any]]) -> None:
+        for spec in specs:
+            raw_cli = str(spec.get("cli_file_path", "") or "").strip()
+            if raw_cli:
+                validate_local_path_safe(raw_cli, required_exts=(".cli",))
+            raw_sup = str(spec.get("support_cli_file_path", "") or "").strip()
+            if raw_sup:
+                validate_local_path_safe(raw_sup, required_exts=(".cli",))
 
     @router.post("/api/cli/inspect")
     def api_cli_inspect(req: CliInspectReq) -> Dict[str, Any]:
         try:
             return inspect_cli_payload(req.cli_path, csv_path=req.csv_path)
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _http_err(exc) from exc
 
     @router.post("/api/cli/inspect-batch")
     def api_cli_inspect_batch(req: CliBatchInspectReq) -> Dict[str, Any]:
         try:
-            return inspect_cli_batch(cli_paths=req.cli_paths, directory=req.directory)
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            safe_clis = [validate_local_path_safe(p, required_exts=(".cli",)) for p in req.cli_paths if str(p).strip()]
+            safe_dir = validate_local_path_safe(req.directory) if (req.directory and req.directory.strip()) else None
+            return inspect_cli_batch(cli_paths=safe_clis, directory=safe_dir)
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _http_err(exc) from exc
 
     @router.post("/api/project/preview-init")
     def api_project_preview_init(req: InitFromCliReq) -> Dict[str, Any]:
         try:
+            _validate_specs_paths(req.parts_specs)
             px = float(req.plate_xy_mm[0]) if len(req.plate_xy_mm) >= 1 else 100.0
             py = float(req.plate_xy_mm[1]) if len(req.plate_xy_mm) >= 2 else px
             if req.layout_mode == "doe_grid" and isinstance(req.doe_params, dict):
@@ -168,15 +187,14 @@ def build_stage2_router(
                 gap_x_mm=req.gap_x_mm,
                 gap_y_mm=req.gap_y_mm,
             )
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _http_err(exc) from exc
 
     @router.post("/api/project/init-from-cli")
     def api_project_init_from_cli(req: InitFromCliReq) -> Dict[str, Any]:
         try:
-            safe_name = validate_project_name(req.project_name)
+            _validate_specs_paths(req.parts_specs)
+            safe_name = sanitize_project_stem(validate_project_name(req.project_name))
             safe_dir = validate_local_path_safe(req.save_dir or "output")
             px = float(req.plate_xy_mm[0]) if len(req.plate_xy_mm) >= 1 else 100.0
             py = float(req.plate_xy_mm[1]) if len(req.plate_xy_mm) >= 2 else px
@@ -201,10 +219,8 @@ def build_stage2_router(
                     gap_x_mm=req.gap_x_mm,
                     gap_y_mm=req.gap_y_mm,
                 )
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _http_err(exc) from exc
 
     @router.get("/api/config/default")
     def api_config_default() -> Dict[str, Any]:
@@ -217,11 +233,11 @@ def build_stage2_router(
     @router.post("/api/config/load")
     def api_config_load(req: CsvPathOnlyReq) -> Dict[str, Any]:
         try:
-            return load_csv_config_payload(req.csv_path)
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            safe_csv = validate_local_path_safe(req.csv_path, required_exts=(".csv",))
+            with _lock(safe_csv):
+                return load_csv_config_payload(safe_csv)
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _http_err(exc) from exc
 
     @router.post("/api/config/save")
     def api_config_save(req: SaveCsvConfigReq) -> Dict[str, Any]:
@@ -252,9 +268,9 @@ def build_stage2_router(
     @router.post("/api/config/apply-preset")
     def api_config_apply_preset(req: ApplyPresetReq) -> Dict[str, Any]:
         try:
-            return apply_preset_payload(req.part, req.preset_key)
+            return apply_preset_payload(req.part, req.preset_key, time_decimal_places=req.time_decimal_places)
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _http_err(exc) from exc
 
     @router.post("/api/config/doe-grid")
     def api_config_doe_grid(req: DoeGridReq) -> Dict[str, Any]:
@@ -297,10 +313,8 @@ def build_stage2_router(
                     reverse_order=req.reverse_order,
                     enabled=req.enabled,
                 )
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _http_err(exc) from exc
 
     @router.get("/api/project/rules")
     def api_project_rules(project_dir: str = Query(...)) -> Dict[str, Any]:
@@ -308,10 +322,8 @@ def build_stage2_router(
             safe_proj = validate_local_path_safe(project_dir)
             with _lock(safe_proj):
                 return get_project_rules_payload(safe_proj)
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _http_err(exc) from exc
 
     @router.post("/api/project/rules/apply")
     def api_project_rules_apply(req: RulesApplyReq) -> Dict[str, Any]:

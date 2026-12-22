@@ -21,13 +21,16 @@ from .csv_serializer import (
 from .layout_preview import preview_layout_from_configs
 from .models import LINE_MELT_STRATEGIES, GlobalConfig, PartConfig
 from .path_utils import (
-    compute_combined_cli_footprint,
     find_suggested_support,
     match_support_target,
     normalize_path_for_csv,
     recommend_plate_xy_mm,
     select_mode_thickness_um,
 )
+
+
+def sanitize_project_stem(project_name: str) -> str:
+    return re.sub(r'[\\/:*?"<>|]+', "_", (project_name or "").strip()).strip("._ ") or "solidifyx_project"
 
 
 def _inspect_single_cli_dict(cli_path: str) -> Dict[str, Any]:
@@ -95,7 +98,7 @@ def inspect_cli_batch(
             orphan_supports.append(sp)
 
     draft_paths = solid_paths + ([p for p in orphan_supports] if not solid_paths else [])
-    claimed_supports: Set[str] = {
+    claimed_supports: set[str] = {
         os.path.normcase(os.path.abspath(sp)) for sp in paired_supports.values()
     }
     parts: List[Dict[str, Any]] = []
@@ -295,9 +298,20 @@ def build_project_draft_from_cli_specs(
             raise FileNotFoundError(f"零件 {idx} 找不到支撑 CLI 文件: {raw_sup}")
 
         sup_ids = [int(x) for x in (spec.get("support_entity_ids", []) or [])]
-        ent_info = inspect_cli_summary(raw_cli)
-        inferred_thicks.append(float(ent_info.inferred_thickness_um))
-        footprints_xy.append(compute_combined_cli_footprint(raw_cli, raw_sup))
+        raw_bounds = spec.get("xy_bounds_mm")
+        if raw_bounds and len(raw_bounds) == 4 and spec.get("inferred_thickness_um") is not None and not raw_sup:
+            b = tuple(float(c) for c in raw_bounds)
+            inferred_thicks.append(float(spec["inferred_thickness_um"]))
+            footprints_xy.append((max(b[2] - b[0], 0.5), max(b[3] - b[1], 0.5)))
+        else:
+            ent_info = inspect_cli_summary(raw_cli)
+            inferred_thicks.append(float(ent_info.inferred_thickness_um))
+            b = ent_info.xy_bounds_mm
+            if raw_sup:
+                sup_info = inspect_cli_summary(raw_sup)
+                sb = sup_info.xy_bounds_mm
+                b = (min(b[0], sb[0]), min(b[1], sb[1]), max(b[2], sb[2]), max(b[3], sb[3]))
+            footprints_xy.append((max(b[2] - b[0], 0.5), max(b[3] - b[1], 0.5)))
 
         p = PartConfig(
             part_id=idx,
@@ -332,18 +346,13 @@ def build_project_draft_from_cli_specs(
     elif layout_mode == "doe_grid":
         dp = doe_params or {}
         src = built_parts[0]
-        default_col_step = 100.0 if src.melt_strategy in LINE_MELT_STRATEGIES else 0.0005
-        raw_col_step = dp.get("delta_speed_col")
+        def_step = 100.0 if src.melt_strategy in LINE_MELT_STRATEGIES else 0.0005
         final_parts = clone_part_as_doe_grid(
-            source_part=src,
-            rows=int(dp.get("rows", 2)),
-            cols=int(dp.get("cols", 2)),
-            gap_x_mm=float(dp.get("gap_x_mm", gap_x_mm)),
-            gap_y_mm=float(dp.get("gap_y_mm", gap_y_mm)),
+            source_part=src, rows=int(dp.get("rows", 2)), cols=int(dp.get("cols", 2)),
+            gap_x_mm=float(dp.get("gap_x_mm", gap_x_mm)), gap_y_mm=float(dp.get("gap_y_mm", gap_y_mm)),
             delta_power_row_w=float(dp.get("delta_power_row_w", 15.0)),
-            delta_speed_col=default_col_step if raw_col_step is None else float(raw_col_step),
-            start_part_id=1,
-            footprint_size_xy_mm=footprints_xy[0],
+            delta_speed_col=def_step if dp.get("delta_speed_col") is None else float(dp["delta_speed_col"]),
+            start_part_id=1, footprint_size_xy_mm=footprints_xy[0],
         )
     else:
         final_parts = built_parts
@@ -401,27 +410,17 @@ def create_project_from_cli_specs(
 ) -> Dict[str, Any]:
     """从 `.cli` 规格列表原子化创建工程配置 CSV（先全量校验再拷贝写盘，失败零残留）。"""
     gcfg, final_parts = build_project_draft_from_cli_specs(
-        parts_specs=parts_specs,
-        layout_mode=layout_mode,
-        doe_params=doe_params,
-        preset_key=preset_key,
-        plate_xy_mm=plate_xy_mm,
-        layer_thickness_um=layer_thickness_um,
-        quick_overrides=quick_overrides,
-        gap_x_mm=gap_x_mm,
-        gap_y_mm=gap_y_mm,
+        parts_specs=parts_specs, layout_mode=layout_mode, doe_params=doe_params,
+        preset_key=preset_key, plate_xy_mm=plate_xy_mm, layer_thickness_um=layer_thickness_um,
+        quick_overrides=quick_overrides, gap_x_mm=gap_x_mm, gap_y_mm=gap_y_mm,
     )
-
-    safe_name = re.sub(r'[\\/:*?"<>|]+', "_", (project_name or "").strip()).strip("._ ") or "solidifyx_project"
+    safe_name = sanitize_project_stem(project_name)
     target_csv = (
-        os.path.abspath(out_csv_path)
-        if (out_csv_path and out_csv_path.strip())
+        os.path.abspath(out_csv_path) if (out_csv_path and out_csv_path.strip())
         else os.path.abspath(os.path.join(save_dir or "output", f"{safe_name}_config.csv"))
     )
-    csv_dir = os.path.dirname(target_csv)
-    slices_dir = os.path.join(csv_dir, f"{safe_name}_slices")
+    slices_dir = os.path.join(os.path.dirname(target_csv), f"{safe_name}_slices")
     eff_path_mode: Literal["relative", "absolute"] = "relative" if copy_cli_into_project else path_mode
-
     copied_map: Dict[str, str] = {}
     created_files: List[str] = []
     disk_parts: List[PartConfig] = []
@@ -432,37 +431,26 @@ def create_project_from_cli_specs(
             if copy_cli_into_project:
                 p.cli_file_path = _copy_cli_unique(p.cli_file_path, slices_dir, copied_map, created_files)
                 if p.support_cli_file_path:
-                    p.support_cli_file_path = _copy_cli_unique(
-                        p.support_cli_file_path, slices_dir, copied_map, created_files
-                    )
+                    p.support_cli_file_path = _copy_cli_unique(p.support_cli_file_path, slices_dir, copied_map, created_files)
             dp_copy = copy.deepcopy(p)
             dp_copy.cli_file_path = normalize_path_for_csv(p.cli_file_path, target_csv, path_mode=eff_path_mode)
-            dp_copy.support_cli_file_path = normalize_path_for_csv(
-                p.support_cli_file_path, target_csv, path_mode=eff_path_mode
-            )
-            dp_copy.override_rules_path = normalize_path_for_csv(
-                p.override_rules_path, target_csv, path_mode=eff_path_mode
-            )
+            dp_copy.support_cli_file_path = normalize_path_for_csv(p.support_cli_file_path, target_csv, path_mode=eff_path_mode)
+            dp_copy.override_rules_path = normalize_path_for_csv(p.override_rules_path, target_csv, path_mode=eff_path_mode)
             disk_parts.append(dp_copy)
-
         saved_csv = serialize_project_csv(gcfg, disk_parts, target_csv)
     except Exception:
-        if not existed_csv and os.path.isfile(target_csv):
-            try:
-                os.remove(target_csv)
-            except OSError:
-                pass
-        for fp in created_files:
-            try:
-                if os.path.isfile(fp):
+        for fp in ([target_csv] if not existed_csv else []) + created_files:
+            if os.path.isfile(fp):
+                try:
                     os.remove(fp)
+                except OSError:
+                    pass
+        if os.path.isdir(slices_dir):
+            try:
+                if not os.listdir(slices_dir):
+                    os.rmdir(slices_dir)
             except OSError:
                 pass
-        try:
-            if os.path.isdir(slices_dir) and not os.listdir(slices_dir):
-                os.rmdir(slices_dir)
-        except OSError:
-            pass
         raise
 
     return {

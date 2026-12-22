@@ -133,16 +133,16 @@ def discretize_vectors_to_spots(
                 prev_end = (x2, y2)
                 continue
             s_dist = next_sample_dist
+            seg_pts: List[Tuple[float, float]] = []
             while s_dist <= seg_len + 1e-9:
                 t = min(1.0, max(0.0, s_dist / seg_len))
-                _try_push(
-                    x1 + (x2 - x1) * t,
-                    y1 + (y2 - y1) * t,
-                    v.power_w,
-                    v.before_wait_s,
-                    v.after_wait_s,
-                )
+                seg_pts.append((x1 + (x2 - x1) * t, y1 + (y2 - y1) * t))
                 s_dist += pitch
+            n_sp = len(seg_pts)
+            for s_i, (spx, spy) in enumerate(seg_pts):
+                bw_i = v.before_wait_s if s_i == 0 else part_cfg.wait_before_melt_s
+                aw_i = v.after_wait_s if s_i == n_sp - 1 else part_cfg.wait_after_melt_s
+                _try_push(spx, spy, v.power_w, bw_i, aw_i)
             next_sample_dist = s_dist - seg_len
             prev_end = (x2, y2)
 
@@ -273,11 +273,13 @@ def plan_rect_spiral_hatch(
         right -= h
         bottom += h
 
-    if right - left > 1.2 * h and top - bottom > -h:
+    if right - left > 1.2 * h and top - bottom > 0.5 * h:
         mid_y = 0.5 * (top + bottom)
         if abs(pts[-1][1] - mid_y) > 0.25 * h:
             pts.append((pts[-1][0], mid_y))
-        pts.append((right if abs(pts[-1][0] - left) < abs(pts[-1][0] - right) else left, mid_y))
+        target_x = right if abs(pts[-1][0] - left) < abs(pts[-1][0] - right) else left
+        if len(pts) < 2 or abs(pts[-2][1] - mid_y) > 0.1 * h or (target_x - pts[-1][0]) * (pts[-1][0] - pts[-2][0]) >= -EPSILON:
+            pts.append((target_x, mid_y))
 
     d_layer = layer_num - part_cfg.layer_start
     mode = (d_layer % 4) if part_cfg.switch_interlayer_rotate == 1 else 0
@@ -326,6 +328,47 @@ def _rotate_ring_coords(
     return rotated
 
 
+def _reverse_vectors(vecs: Sequence[ScanVector]) -> List[ScanVector]:
+    """按相反顺序并翻转起止方向返回扫描矢量副本。"""
+    return [
+        ScanVector(
+            x1=v.x2, y1=v.y2, x2=v.x1, y2=v.y1,
+            power_w=v.power_w, speed_or_dwell=v.speed_or_dwell,
+            before_wait_s=v.before_wait_s, after_wait_s=v.after_wait_s,
+            is_spot=v.is_spot, zone=v.zone, island_id=v.island_id, round_id=v.round_id,
+        )
+        for v in reversed(vecs)
+    ]
+
+
+def _orient_spine_chains(spine_vecs: List[ScanVector], anchor_xy: Optional[Tuple[float, float]]) -> List[ScanVector]:
+    """将中轴折线按连通段拆分，基于锚点做最近端起扫与段序重排，减少跨颈空跳。"""
+    if not spine_vecs or anchor_xy is None:
+        return spine_vecs
+    chains: List[List[ScanVector]] = [[spine_vecs[0]]]
+    for sv in spine_vecs[1:]:
+        prev = chains[-1][-1]
+        if math.hypot(sv.x1 - prev.x2, sv.y1 - prev.y2) <= 0.05:
+            chains[-1].append(sv)
+        else:
+            chains.append([sv])
+    ordered: List[ScanVector] = []
+    cur, remaining = anchor_xy, list(chains)
+    while remaining:
+        best_i, best_rev, best_d2 = 0, False, float("inf")
+        for i, ch in enumerate(remaining):
+            d_s = (ch[0].x1 - cur[0]) ** 2 + (ch[0].y1 - cur[1]) ** 2
+            d_e = (ch[-1].x2 - cur[0]) ** 2 + (ch[-1].y2 - cur[1]) ** 2
+            if d_s < best_d2:
+                best_i, best_rev, best_d2 = i, False, d_s
+            if d_e < best_d2:
+                best_i, best_rev, best_d2 = i, True, d_e
+        chosen = _reverse_vectors(remaining.pop(best_i)) if best_rev else remaining.pop(best_i)
+        ordered.extend(chosen)
+        cur = (chosen[-1].x2, chosen[-1].y2)
+    return ordered
+
+
 def plan_polygon_spiral_hatch(
     infill_poly: MultiPolygon,
     part_cfg: PartConfig,
@@ -366,13 +409,7 @@ def plan_polygon_spiral_hatch(
 
     all_vectors: List[ScanVector] = []
     for isl_id, dom in domains:
-        if part_cfg.switch_contour == 1 and part_cfg.contour_loops > 0 and zone == "core":
-            first_off = max(h - part_cfg.contour_hatch_overlap_mm, 0.35 * h)
-            cur = _ensure_multipolygon(dom.buffer(-first_off, join_style="mitre", mitre_limit=2.5))
-            if cur.is_empty:
-                cur = dom
-        else:
-            cur = dom
+        cur = dom
 
         dom_vecs: List[ScanVector] = []
         anchor_xy: Optional[Tuple[float, float]] = None
@@ -413,7 +450,11 @@ def plan_polygon_spiral_hatch(
             else:
                 spine_area = _ensure_multipolygon(poly_mp.buffer(-0.45 * h).difference(nxt.buffer(h)))
             if not spine_area.is_empty:
-                for sv in plan_thin_wall_zone(spine_area, thin_cfg, layer_num=layer_num):
+                spine_vecs = _orient_spine_chains(
+                    plan_thin_wall_zone(spine_area, thin_cfg, layer_num=layer_num),
+                    anchor_xy,
+                )
+                for sv in spine_vecs:
                     sv.zone = zone
                     sv.island_id = isl_id
                     sv.round_id = 1
@@ -431,15 +472,7 @@ def plan_polygon_spiral_hatch(
                 stack.append((child, step + 1))
 
         if outward and dom_vecs:
-            dom_vecs = [
-                ScanVector(
-                    x1=v.x2, y1=v.y2, x2=v.x1, y2=v.y1,
-                    power_w=v.power_w, speed_or_dwell=v.speed_or_dwell,
-                    before_wait_s=v.before_wait_s, after_wait_s=v.after_wait_s,
-                    is_spot=v.is_spot, zone=v.zone, island_id=v.island_id, round_id=v.round_id,
-                )
-                for v in reversed(dom_vecs)
-            ]
+            dom_vecs = _reverse_vectors(dom_vecs)
         all_vectors.extend(dom_vecs)
 
     return all_vectors

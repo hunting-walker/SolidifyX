@@ -82,35 +82,30 @@ def list_local_fs(target_path: Optional[str] = None) -> Dict[str, Any]:
 
     parent = os.path.dirname(cur)
     entries: List[Dict[str, Any]] = []
+    total_kept = 0
     try:
         with os.scandir(cur) as it:
-            items = sorted(it, key=lambda e: (not e.is_dir(follow_symlinks=False), e.name.lower()))
-            for entry in items:
-                if entry.name.startswith("."):
-                    continue
+            raw_items = [e for e in it if not e.name.startswith(".")]
+            raw_items.sort(key=lambda e: (not e.is_dir(follow_symlinks=False), e.name.lower()))
+            for entry in raw_items:
                 is_dir = entry.is_dir(follow_symlinks=False)
+                if not is_dir and os.path.splitext(entry.name)[1].lower() not in (".csv", ".cli", ".json", ".txt"):
+                    continue
+                total_kept += 1
+                if len(entries) >= 300:
+                    continue
                 full_p = os.path.abspath(entry.path)
                 if is_dir:
-                    entries.append({
-                        "name": entry.name,
-                        "path": full_p,
-                        "kind": "dir",
-                        "is_project": _is_compiled_project_dir(full_p),
-                    })
+                    entries.append({"name": entry.name, "path": full_p, "kind": "dir", "is_project": _is_compiled_project_dir(full_p)})
                 else:
-                    ext = os.path.splitext(entry.name)[1].lower()
-                    if ext in (".csv", ".cli", ".json", ".txt"):
-                        try:
-                            size_bytes = entry.stat().st_size
-                        except OSError:
-                            size_bytes = 0
-                        entries.append({
-                            "name": entry.name,
-                            "path": full_p,
-                            "kind": "file",
-                            "ext": ext,
-                            "size_bytes": size_bytes,
-                        })
+                    try:
+                        size_bytes = entry.stat().st_size
+                    except OSError:
+                        size_bytes = 0
+                    entries.append({
+                        "name": entry.name, "path": full_p, "kind": "file",
+                        "ext": os.path.splitext(entry.name)[1].lower(), "size_bytes": size_bytes,
+                    })
     except (PermissionError, OSError) as exc:
         warning = warning or f"目录读取受限: {exc}"
 
@@ -120,9 +115,9 @@ def list_local_fs(target_path: Optional[str] = None) -> Dict[str, Any]:
         "is_current_project": _is_compiled_project_dir(cur),
         "warning": warning,
         "bookmarks": bookmarks,
-        "entries": entries[:300],
-        "truncated": len(entries) > 300,
-        "total_entries": len(entries),
+        "entries": entries,
+        "truncated": total_kept > 300,
+        "total_entries": total_kept,
     }
 
 

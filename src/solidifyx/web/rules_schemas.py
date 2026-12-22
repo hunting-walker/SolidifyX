@@ -78,8 +78,8 @@ class LayerBatchEditReq(BaseModel):
 class RoiOverrideRuleReq(BaseModel):
     model_config = ConfigDict(extra="forbid")
     part_id: int = Field(ge=1)
-    layer_start: int = Field(ge=1)
-    layer_end: int = Field(ge=1)
+    layer_start: int = Field(ge=1, le=1_000_000)
+    layer_end: int = Field(ge=1, le=1_000_000)
     xmin_mm: float
     xmax_mm: float
     ymin_mm: float
@@ -132,8 +132,8 @@ class LayerTemplateRuleReq(BaseModel):
     model_config = ConfigDict(extra="forbid")
     part_id: int = Field(ge=1)
     source_layer: int = Field(ge=1)
-    target_layer_start: int = Field(ge=1)
-    target_layer_end: int = Field(ge=1)
+    target_layer_start: int = Field(ge=1, le=1_000_000)
+    target_layer_end: int = Field(ge=1, le=1_000_000)
     match_by: TemplateMatchBy = "vec_id"
     match_vec_ids: List[int] = []
     match_zone: Optional[str] = None
@@ -183,8 +183,8 @@ class LayerTemplateRuleReq(BaseModel):
 class RegionStrategyRuleReq(BaseModel):
     model_config = ConfigDict(extra="forbid")
     part_id: int = Field(ge=1)
-    layer_start: int = Field(ge=1)
-    layer_end: int = Field(ge=1)
+    layer_start: int = Field(ge=1, le=1_000_000)
+    layer_end: int = Field(ge=1, le=1_000_000)
     xmin_mm: float = 0.0
     xmax_mm: float = 0.0
     ymin_mm: float = 0.0

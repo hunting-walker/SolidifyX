@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import mimetypes
 import os
 import socket
@@ -38,6 +39,21 @@ from .serializers import (
 )
 
 MAX_LAYER_QUERY_SPAN = 50
+MAX_LAYER_SLICE_BUDGET = 200
+_logger = logging.getLogger(__name__)
+
+
+def _to_http_exception(exc: Exception) -> HTTPException:
+    if isinstance(exc, FileNotFoundError):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, PermissionError):
+        return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, TimeoutError):
+        return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, ValueError):
+        return HTTPException(status_code=400, detail=str(exc))
+    _logger.exception("Unhandled Web API error")
+    return HTTPException(status_code=500, detail="内部服务错误，请查看服务端日志。")
 
 
 class CsvPathReq(BaseModel):
@@ -103,12 +119,20 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
     cached_title = get_app_title()
     app = FastAPI(title=cached_title, version=cached_version)
     app.state.uvicorn_server = None
+    shutdown_event = threading.Event()
+    app.state.shutdown_event = shutdown_event
     app.add_middleware(MaxBodySizeMiddleware, max_bytes=10 * 1024 * 1024)
     app.add_middleware(_LocalOriginGuardMiddleware)
     project_locks = ProjectLockManager()
     app.state.project_locks = project_locks
     job_mgr = BuildJobManager(project_locks=project_locks)
     init_proj = os.path.abspath(initial_project_dir) if (initial_project_dir and os.path.isdir(initial_project_dir)) else None
+    res_root = get_resource_root()
+    samples_dir = os.path.join(res_root, "templates", "samples")
+    default_tpl_csv = os.path.join(res_root, "templates", "SolidifyX_v2.0_Template.csv")
+    if not os.path.isfile(default_tpl_csv):
+        alt_csv = os.path.join(res_root, "templates", "SolidifyX_v2_template.csv")
+        default_tpl_csv = alt_csv if os.path.isfile(alt_csv) else ""
 
     @app.get("/api/health")
     def api_health() -> Dict[str, Any]:
@@ -118,6 +142,8 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
             "title": cached_title,
             "initial_project_dir": init_proj,
             "cwd": os.path.abspath(os.getcwd()),
+            "default_template_csv": os.path.abspath(default_tpl_csv) if default_tpl_csv else "",
+            "samples_dir": os.path.abspath(samples_dir) if os.path.isdir(samples_dir) else "",
         }
 
     @app.get("/api/fs/list")
@@ -142,26 +168,31 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
     def api_export_template(req: ExportTemplateReq) -> Dict[str, Any]:
         try:
             safe_out = validate_local_path_safe(req.out_path, required_exts=(".csv",))
-            with project_locks.lock_for(safe_out):
+            with project_locks.acquire_for(safe_out):
                 saved = write_template_csv(safe_out)
             return {"csv_path": saved}
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _to_http_exception(exc) from exc
 
     @app.post("/api/layout/preview")
     def api_layout_preview(req: CsvPathReq) -> Dict[str, Any]:
         try:
             safe_csv = validate_local_path_safe(req.csv_path, required_exts=(".csv",))
-            return preview_csv_layout(safe_csv)
+            with project_locks.acquire_for(safe_csv):
+                return preview_csv_layout(safe_csv)
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _to_http_exception(exc) from exc
 
     @app.post("/api/build/start")
     def api_build_start(req: BuildStartReq) -> Dict[str, Any]:
         try:
             safe_csv = validate_local_path_safe(req.csv_path, required_exts=(".csv",))
             safe_root = validate_local_path_safe(req.output_root or "output")
-            safe_proj = validate_project_name(req.project_name) if (req.project_name and req.project_name.strip()) else None
+            if req.project_name and req.project_name.strip():
+                safe_proj = validate_project_name(req.project_name)
+            else:
+                validate_project_name(os.path.splitext(os.path.basename(safe_csv))[0])
+                safe_proj = None
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not os.path.isfile(safe_csv):
@@ -184,9 +215,9 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
         if job is None:
             raise HTTPException(status_code=404, detail=f"未知编译任务 ID: {job_id}")
         raw_last_id = request.headers.get("last-event-id", "").strip()
-        start_cursor = int(raw_last_id) if raw_last_id.isdigit() else 0
+        start_cursor = int(raw_last_id) if (raw_last_id.isascii() and raw_last_id.isdigit()) else 0
         return StreamingResponse(
-            iter_sse_events_async(job, start_cursor=start_cursor),
+            iter_sse_events_async(job, start_cursor=start_cursor, shutdown_event=shutdown_event),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -195,12 +226,10 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
     def api_project_open(req: ProjectDirReq) -> Dict[str, Any]:
         try:
             safe_dir = validate_local_path_safe(req.project_dir)
-            with project_locks.lock_for(safe_dir):
+            with project_locks.acquire_for(safe_dir):
                 return open_project_summary(safe_dir)
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _to_http_exception(exc) from exc
 
     @app.get("/api/project/layer")
     def api_project_layer(
@@ -238,6 +267,10 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
                         target_layers = [layer_num - 1, layer_num]
 
                 eff_active = active_layer if active_layer is not None else (max(target_layers) if (lower_contour_only and target_layers) else None)
+                if len(target_parts) * len(target_layers) > MAX_LAYER_SLICE_BUDGET:
+                    raise ValueError(
+                        f"单次请求切片总数 {len(target_parts)}x{len(target_layers)} 超过上限 {MAX_LAYER_SLICE_BUDGET}。"
+                    )
                 return load_compact_layers(
                     summary["project_dir"],
                     target_parts,
@@ -247,10 +280,8 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
                     lower_contour_only=lower_contour_only,
                     active_layer=eff_active,
                 )
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _to_http_exception(exc) from exc
 
     app.include_router(build_stage2_router(job_mgr, project_locks=project_locks))
 
@@ -261,6 +292,7 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
             raise HTTPException(status_code=403, detail="仅限本地环回请求退出工作台服务。")
 
         def _trigger_exit() -> None:
+            shutdown_event.set()
             srv = getattr(app.state, "uvicorn_server", None)
             if srv is not None:
                 srv.should_exit = True
@@ -323,7 +355,9 @@ def run_web_server(
         url = f"{url}?{q}"
 
     if open_browser:
-        threading.Timer(0.65, lambda: webbrowser.open(url)).start()
+        b_timer = threading.Timer(0.65, lambda: webbrowser.open(url))
+        b_timer.daemon = True
+        b_timer.start()
 
     if getattr(sys.stdout, "write", None) is not None:
         print(f"[{get_app_title()}] Web Workbench running at: {url}", flush=True)
@@ -336,6 +370,7 @@ def run_web_server(
         log_config=None,
         access_log=False,
         log_level="warning",
+        timeout_graceful_shutdown=3,
     )
     server = uvicorn.Server(cfg)
     app.state.uvicorn_server = server

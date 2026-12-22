@@ -70,8 +70,15 @@ def _coerce_value(val: Any, default_val: Any, field_name: str) -> Any:
             raise ValueError(f"字段 '{field_name}' 布尔字符串 '{val}' 无效。")
         return bool(val)
     if isinstance(default_val, int):
-        return int(float(val))
+        if isinstance(val, bool):
+            raise ValueError(f"字段 '{field_name}' 不接受布尔值。")
+        fval = float(val)
+        if not (abs(fval) < 1e18 and fval.is_integer()):
+            raise ValueError(f"字段 '{field_name}' 必须为有限整数，当前为 {val!r}。")
+        return int(fval)
     if isinstance(default_val, float):
+        if isinstance(val, bool):
+            raise ValueError(f"字段 '{field_name}' 不接受布尔值。")
         return float(val)
     return str(val)
 
@@ -179,9 +186,9 @@ def save_csv_config_payload(
     disk_parts: List[PartConfig] = []
     for idx, pd in enumerate(parts_data, start=1):
         part = dict_to_part_config(pd, part_id=idx)
-        part.cli_file_path = resolve_path_against_csv(part.cli_file_path, abs_csv)
-        part.support_cli_file_path = resolve_path_against_csv(part.support_cli_file_path, abs_csv)
-        part.override_rules_path = resolve_path_against_csv(part.override_rules_path, abs_csv)
+        part.cli_file_path = validate_local_path_safe(resolve_path_against_csv(part.cli_file_path, abs_csv), allow_empty=True)
+        part.support_cli_file_path = validate_local_path_safe(resolve_path_against_csv(part.support_cli_file_path, abs_csv), allow_empty=True)
+        part.override_rules_path = validate_local_path_safe(resolve_path_against_csv(part.override_rules_path, abs_csv), allow_empty=True)
         validate_part_config(part, time_decimal_places=gcfg.time_decimal_places)
         parts.append(part)
 
@@ -243,9 +250,14 @@ def preview_config_layout_payload(
         try:
             part = dict_to_part_config(pd, part_id=idx)
             if csv_path.strip():
-                part.cli_file_path = resolve_path_against_csv(part.cli_file_path, csv_path)
-                part.support_cli_file_path = resolve_path_against_csv(part.support_cli_file_path, csv_path)
-                part.override_rules_path = resolve_path_against_csv(part.override_rules_path, csv_path)
+                safe_csv = validate_local_path_safe(csv_path, allow_empty=True)
+                part.cli_file_path = validate_local_path_safe(resolve_path_against_csv(part.cli_file_path, safe_csv), allow_empty=True)
+                part.support_cli_file_path = validate_local_path_safe(resolve_path_against_csv(part.support_cli_file_path, safe_csv), allow_empty=True)
+                part.override_rules_path = validate_local_path_safe(resolve_path_against_csv(part.override_rules_path, safe_csv), allow_empty=True)
+            else:
+                validate_local_path_safe(part.cli_file_path, allow_empty=True)
+                validate_local_path_safe(part.support_cli_file_path, allow_empty=True)
+                validate_local_path_safe(part.override_rules_path, allow_empty=True)
             validate_part_config(part, time_decimal_places=td)
             valid_parts.append(part)
         except Exception as exc:

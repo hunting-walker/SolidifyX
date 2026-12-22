@@ -62,6 +62,7 @@ export const ViewportRoiVertexOverlay: React.FC<ViewportRoiVertexOverlayProps> =
 
   const commitDraft = () => {
     if (selectedVertexIdx === null) return;
+    if (editX.trim() === "" || editY.trim() === "") return;
     const nx = Number(editX);
     const ny = Number(editY);
     if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;

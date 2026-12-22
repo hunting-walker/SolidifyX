@@ -314,13 +314,15 @@ def classify_layer_zones(
 
     # 3) 悬垂下表面（Down-skin）：同基准外轮廓判悬垂 + 连续斜壁物理深度穿透 + 悬垂轮廓降载
     downskin = MultiPolygon()
-    if m_down >= 1 and layer_num > 1 and cur_pos != 0:
+    if m_down >= 1 and layer_num > 1:
         max_avail = cur_pos if cur_pos > 0 else (layer_num - 1)
         n_check = min(m_down, max_avail)
         supported_m: Optional[MultiPolygon] = None
         cum_thick_mm, upper_lyr, last_ref = 0.0, layer_num, layer_num
         for step in range(1, n_check + 1):
-            last_ref = present_layers[cur_pos - step] if cur_pos > 0 else (layer_num - step)
+            last_ref = present_layers[cur_pos - step] if (cur_pos > 0 and cur_pos - step >= 0) else (layer_num - step)
+            if last_ref < 1:
+                break
             for k in range(last_ref + 1, upper_lyr + 1):
                 cum_thick_mm += _layer_thickness_mm(effective_thickness_um, k)
             upper_lyr = last_ref
@@ -341,7 +343,10 @@ def classify_layer_zones(
                 if n_deep > n_check:
                     cum_z, up_l, ref_deep = cum_thick_mm, last_ref, last_ref
                     for step in range(n_check + 1, n_deep + 1):
-                        ref_deep = present_layers[cur_pos - step] if cur_pos > 0 else (layer_num - step)
+                        cand_ref = present_layers[cur_pos - step] if (cur_pos > 0 and cur_pos - step >= 0) else (layer_num - step)
+                        if cand_ref < 1:
+                            break
+                        ref_deep = cand_ref
                         for k in range(ref_deep + 1, up_l + 1):
                             cum_z += _layer_thickness_mm(effective_thickness_um, k)
                         up_l = ref_deep

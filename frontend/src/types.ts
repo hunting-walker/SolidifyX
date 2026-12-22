@@ -13,6 +13,8 @@ export interface HealthInfo {
   title: string;
   initial_project_dir: string | null;
   cwd: string;
+  default_template_csv?: string;
+  samples_dir?: string;
 }
 
 export interface FsBookmark {
@@ -463,6 +465,7 @@ export interface LayerEditPayload {
 
 export interface LayerEditResponse {
   edited_count: number;
+  applied?: boolean;
   csv_path: string;
   audit_report: AuditReport;
 }
@@ -559,6 +562,7 @@ export interface OverrideRuleSetPayload {
 export interface RulesResponse {
   rules_path: string;
   exists?: boolean;
+  applied?: boolean;
   ruleset: OverrideRuleSetPayload;
   total_hits?: number;
   updated_files?: string[];

@@ -21,7 +21,8 @@ from matplotlib.cm import ScalarMappable
 from matplotlib.collections import LineCollection
 from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
-from matplotlib.patches import Rectangle
+from matplotlib.patches import PathPatch, Rectangle
+from matplotlib.path import Path as MplPath
 import numpy as np
 
 from .geometry_ops import LayerZones
@@ -41,6 +42,25 @@ def _configure_fonts() -> None:
 
 
 _configure_fonts()
+
+
+def _polygon_to_path_patch(poly, *, facecolor, edgecolor, alpha: float, linewidth: float, label=None) -> PathPatch:
+    """将含任意内孔的 Shapely Polygon 转为 Matplotlib 复合 PathPatch（避免白底挖孔擦除内嵌区域）。"""
+    verts = []
+    codes = []
+    for ring in (poly.exterior, *poly.interiors):
+        coords = np.asarray(ring.coords, dtype=np.float64)
+        if coords.shape[0] < 3:
+            continue
+        ring_codes = np.full(coords.shape[0], MplPath.LINETO, dtype=np.uint8)
+        ring_codes[0] = MplPath.MOVETO
+        ring_codes[-1] = MplPath.CLOSEPOLY
+        verts.append(coords)
+        codes.append(ring_codes)
+    if not verts:
+        return PathPatch(MplPath([(0.0, 0.0)]), visible=False)
+    path = MplPath(np.vstack(verts), np.concatenate(codes))
+    return PathPatch(path, facecolor=facecolor, edgecolor=edgecolor, alpha=alpha, linewidth=linewidth, label=label)
 
 
 def _create_agg_figure(figsize: tuple[float, float], dpi: int) -> Figure:
@@ -74,11 +94,7 @@ def render_overview_layout(
             color = cmap(idx % 10)
             edge = "#d62728" if pl.part_id in severe_ids else ("#ff7f0e" if pl.part_id in oob_ids else color)
             for poly in pl.global_footprint.geoms:
-                xs, ys = poly.exterior.xy
-                ax.fill(xs, ys, facecolor=color, alpha=0.25, edgecolor=edge, linewidth=1.6)
-                for hole in poly.interiors:
-                    hx, hy = hole.xy
-                    ax.fill(hx, hy, facecolor="white", edgecolor=edge, linewidth=1.0)
+                ax.add_patch(_polygon_to_path_patch(poly, facecolor=color, edgecolor=edge, alpha=0.25, linewidth=1.6))
             ax.plot(pl.global_cx_mm, pl.global_cy_mm, "k+", markersize=7)
             ax.text(
                 pl.global_cx_mm, pl.global_cy_mm, f"P{pl.part_id}\nL{pl.layer_start}-{pl.layer_end}",
@@ -177,15 +193,9 @@ def render_zone_partition(
                 continue
             first = True
             for poly in mp.geoms:
-                xs, ys = poly.exterior.xy
-                ax.fill(
-                    xs, ys, facecolor=fc, edgecolor=ec, alpha=alpha, linewidth=0.9,
-                    label=f"{label} ({mp.area:.2f} mm²)" if first else None,
-                )
+                lbl = f"{label} ({mp.area:.2f} mm²)" if first else None
+                ax.add_patch(_polygon_to_path_patch(poly, facecolor=fc, edgecolor=ec, alpha=alpha, linewidth=0.9, label=lbl))
                 first = False
-                for hole in poly.interiors:
-                    hx, hy = hole.xy
-                    ax.fill(hx, hy, facecolor="white", edgecolor=ec, linewidth=0.7)
 
         for poly in zones.raw_solid.geoms:
             xs, ys = poly.exterior.xy
@@ -239,9 +249,10 @@ def render_jump_comparison(
         raw_jump = compute_total_jump_distance_mm(raw_vecs)
         opt_jump = compute_total_jump_distance_mm(opt_vecs)
         red_pct = ((raw_jump - opt_jump) / raw_jump * 100.0) if raw_jump > 1e-6 else 0.0
+        delta_tag = f"-{red_pct:.1f}%" if red_pct >= 0.0 else f"+{abs(red_pct):.1f}%"
         panels = [
             (axes[0], raw_vecs, f"Before Optimization | Jump = {raw_jump:.2f} mm"),
-            (axes[1], opt_vecs, f"After Monotone+TSP | Jump = {opt_jump:.2f} mm (-{red_pct:.1f}%)"),
+            (axes[1], opt_vecs, f"After Monotone+TSP | Jump = {opt_jump:.2f} mm ({delta_tag})"),
         ]
         for ax, vecs, title in panels:
             active = [v for v in vecs if v.enabled]
@@ -299,7 +310,10 @@ def render_vector_id_map(
             "upskin": "#9467bd", "thinwall": "#d62728", "support": "#7f7f7f",
         }
         active = [v for v in vectors if v.enabled]
-        step_label = max(1, len(active) // max_labels) if len(active) > max_labels else 1
+        if max_labels <= 0:
+            step_label = max(len(active) + 1, 1)
+        else:
+            step_label = max(1, len(active) // max_labels) if len(active) > max_labels else 1
         line_segs, line_cols = [], []
         spot_x, spot_y, spot_cols = [], [], []
         for idx, v in enumerate(active):

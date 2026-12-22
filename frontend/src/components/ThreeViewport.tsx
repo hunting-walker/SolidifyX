@@ -132,7 +132,8 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     const [draftPolyPts, setDraftPolyPts] = useState<[number, number][]>([]);
     const draftPolyPtsRef = useRef<[number, number][]>([]);
     draftPolyPtsRef.current = draftPolyPts;
-    const [cursorWorld, setCursorWorld] = useState<[number, number] | null>(null);
+    const cursorWorldRef = useRef<[number, number] | null>(null);
+    const roiOverlayRafRef = useRef<number>(0);
     const [hostSize, setHostSize] = useState<{ w: number; h: number }>({ w: 800, h: 600 });
     const [draggingVertexIdx, setDraggingVertexIdx] = useState<number | null>(null);
     const roiVertexRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -147,6 +148,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       moved: boolean;
       cx: number;
       cy: number;
+      pendingPts: [number, number][] | null;
     } | null>(null);
 
     const topLinesObjRef = useRef<THREE.LineSegments | null>(null);
@@ -826,35 +828,51 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       props.lowerContourOnly,
     ]);
 
-    useEffect(() => {
+    const rebuildRoiOverlay = (overridePts?: [number, number][]) => {
+      const p = propsRef.current;
       const rg = roiGroupRef.current;
       disposeThreeGroup(rg);
-      if (props.displayMode === "toolpath" && props.layerData) {
+      if (p.displayMode === "toolpath" && p.layerData) {
         const refSlice =
-          (props.activeRoi
-            ? props.layerData.slices.find((s) => s.part_id === props.activeRoi!.part_id && s.layer_num === props.activeLayer) ||
-              props.layerData.slices.find((s) => s.part_id === props.activeRoi!.part_id)
-            : props.layerData.slices.find((s) => s.layer_num === props.activeLayer) || props.layerData.slices[0]);
+          (p.activeRoi
+            ? p.layerData.slices.find((s) => s.part_id === p.activeRoi!.part_id && s.layer_num === p.activeLayer) ||
+              p.layerData.slices.find((s) => s.part_id === p.activeRoi!.part_id)
+            : p.layerData.slices.find((s) => s.layer_num === p.activeLayer) || p.layerData.slices[0]);
         if (refSlice) {
+          const effRoi =
+            overridePts && p.activeRoi
+              ? { ...p.activeRoi, shape: "polygon" as const, polygon_xy_mm: overridePts, ...computePolygonBounds(overridePts) }
+              : p.activeRoi;
           rg.add(
             buildRoiOverlayThreeGroup(
-              props.activeRoi,
-              draftPolyPts,
-              props.roiTool === "polygon" ? cursorWorld : null,
+              effRoi,
+              draftPolyPtsRef.current,
+              p.roiTool === "polygon" ? cursorWorldRef.current : null,
               refSlice.cx_mm,
               refSlice.cy_mm,
               refSlice.z_mm,
-              props.selectedRoiVertexIdx
+              p.selectedRoiVertexIdx
             )
           );
         }
       }
       scheduleRender(1);
+    };
+
+    const scheduleRoiOverlayUpdate = (overridePts?: [number, number][]) => {
+      if (roiOverlayRafRef.current) cancelAnimationFrame(roiOverlayRafRef.current);
+      roiOverlayRafRef.current = requestAnimationFrame(() => {
+        roiOverlayRafRef.current = 0;
+        rebuildRoiOverlay(overridePts);
+      });
+    };
+
+    useEffect(() => {
+      rebuildRoiOverlay();
     }, [
       props.activeRoi,
       props.selectedRoiVertexIdx,
       draftPolyPts,
-      cursorWorld,
       props.roiTool,
       props.layerData,
       props.activeLayer,
@@ -862,9 +880,15 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     ]);
 
     useEffect(() => {
+      return () => {
+        if (roiOverlayRafRef.current) cancelAnimationFrame(roiOverlayRafRef.current);
+      };
+    }, []);
+
+    useEffect(() => {
       if (props.roiTool !== "polygon") {
         setDraftPolyPts([]);
-        setCursorWorld(null);
+        cursorWorldRef.current = null;
       }
     }, [props.roiTool, props.displayMode]);
 
@@ -935,7 +959,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       };
       const matched = matchVectorsInRoi(roi);
       setDraftPolyPts([]);
-      setCursorWorld(null);
+      cursorWorldRef.current = null;
       setPickedVec(matched.length === 1 ? matched[0] : null);
       props.onRoiSelected(roi, matched);
       props.onRoiToolChange("none");
@@ -948,7 +972,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         if (tgt instanceof HTMLInputElement || tgt instanceof HTMLSelectElement || tgt instanceof HTMLTextAreaElement) return;
         if (ev.key === "Escape") {
           setDraftPolyPts([]);
-          setCursorWorld(null);
+          cursorWorldRef.current = null;
           props.onRoiToolChange("none");
         } else if (ev.key === "Backspace" && draftPolyPtsRef.current.length > 0) {
           ev.preventDefault();
@@ -960,7 +984,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       };
       window.addEventListener("keydown", onKey);
       return () => window.removeEventListener("keydown", onKey);
-    }, [props.roiTool, props.layerData, props.activeLayer]);
+    }, [props.roiTool, props.layerData, props.activeLayer, props.stackMode, props.onRoiSelected, props.onRoiToolChange]);
 
     const applyPolygonVerticesUpdate = (nextPts: [number, number][]) => {
       const roi = props.activeRoi;
@@ -982,7 +1006,10 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       const rect = host.getBoundingClientRect();
       ndcVecRef.current.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
       raycasterRef.current.setFromCamera(ndcVecRef.current, cam);
-      const targetZ = props.displayMode === "layout" ? 0 : (topPickListRef.current[0]?.gz ?? 0) * props.zScale;
+      const targetZ =
+        props.displayMode === "layout"
+          ? 0
+          : (topPickListRef.current[0]?.gz ?? props.activeLayerZmm ?? 0) * effectiveZScale();
       planeRef.current.constant = -targetZ;
       return raycasterRef.current.ray.intersectPlane(planeRef.current, hitPtRef.current) ? hitPtRef.current : null;
     };
@@ -1080,12 +1107,14 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         if (e.button === 0) {
           e.preventDefault();
           e.stopPropagation();
+          if (e.detail >= 2) return;
           const hitPt = unprojectToBuildPlane(e.clientX, e.clientY);
           if (!hitPt) return;
           const curPts = draftPolyPtsRef.current;
           const cam = activeCamRef.current;
           if (curPts.length >= 3 && cam) {
-            const p0 = new THREE.Vector3(curPts[0][0], curPts[0][1], 0).project(cam);
+            const snapZ = (topPickListRef.current[0]?.gz ?? props.activeLayerZmm ?? 0) * effectiveZScale();
+            const p0 = new THREE.Vector3(curPts[0][0], curPts[0][1], snapZ).project(cam);
             const sx0 = (p0.x * 0.5 + 0.5) * rect.width;
             const sy0 = (-p0.y * 0.5 + 0.5) * rect.height;
             if (Math.hypot(lx - sx0, ly - sy0) <= 13) {
@@ -1155,13 +1184,26 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
           const nextPts: [number, number][] = props.activeRoi.polygon_xy_mm.map((pt, i) =>
             i === vDrag.idx ? [vDrag.curX, vDrag.curY] : pt
           );
-          applyPolygonVerticesUpdate(nextPts);
+          vDrag.pendingPts = nextPts;
+          const el = roiVertexRefs.current.get(vDrag.idx);
+          const cam = activeCamRef.current;
+          if (el && cam) {
+            const dragZ = (topPickListRef.current[0]?.gz ?? props.activeLayerZmm ?? 0) * effectiveZScale();
+            const pv = projVecRef.current.set(vDrag.curX + vDrag.cx, vDrag.curY + vDrag.cy, dragZ).project(cam);
+            if (Number.isFinite(pv.z) && pv.z >= -1 && pv.z <= 1) {
+              const sx = (pv.x * 0.5 + 0.5) * rect.width;
+              const sy = (-pv.y * 0.5 + 0.5) * rect.height;
+              el.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, -50%)`;
+            }
+          }
+          scheduleRoiOverlayUpdate(nextPts);
         }
         return;
       }
       if (hitPt) {
         if (props.displayMode === "toolpath" && props.roiTool === "polygon") {
-          setCursorWorld([hitPt.x, hitPt.y]);
+          cursorWorldRef.current = [hitPt.x, hitPt.y];
+          scheduleRoiOverlayUpdate();
         }
         const nextCursor = `XY: ${hitPt.x.toFixed(2)}, ${hitPt.y.toFixed(2)} mm`;
         if (cursorTextRef.current && lastCursorTextRef.current !== nextCursor) {
@@ -1208,7 +1250,9 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         setDraggingVertexIdx(null);
         if (controlsRef.current) controlsRef.current.enabled = true;
         releaseMarqueeCapture(e.currentTarget, e.pointerId, true);
-        if (!vDrag.moved) {
+        if (vDrag.moved && vDrag.pendingPts) {
+          applyPolygonVerticesUpdate(vDrag.pendingPts);
+        } else if (!vDrag.moved) {
           props.onSelectRoiVertex(vDrag.idx);
         }
         return;
@@ -1483,7 +1527,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
                     闭合完成
                   </button>
                 )}
-                <button className="btn" style={{ padding: "2px 6px", fontSize: 11 }} onClick={() => { setDraftPolyPts([]); setCursorWorld(null); props.onRoiToolChange("none"); }}>
+                <button className="btn" style={{ padding: "2px 6px", fontSize: 11 }} onClick={() => { setDraftPolyPts([]); cursorWorldRef.current = null; props.onRoiToolChange("none"); }}>
                   取消
                 </button>
               </>
@@ -1503,6 +1547,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
             hostHeight={hostSize.h}
             draggingVertexIdx={draggingVertexIdx}
             onVertexPointerDown={(idx, e) => {
+              if (e.button !== 0) return;
               const pts = props.activeRoi?.polygon_xy_mm;
               const ld = props.layerData;
               if (!pts || !pts[idx] || !ld || !wrapRef.current) return;
@@ -1529,6 +1574,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
                 moved: false,
                 cx,
                 cy,
+                pendingPts: null,
               };
               setDraggingVertexIdx(idx);
             }}

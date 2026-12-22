@@ -92,10 +92,6 @@ export const RegionStrategyForm: React.FC<RegionStrategyFormProps> = ({
       return;
     }
     const isPoly = activeBox.shape === "polygon" && (activeBox.polygon_xy_mm?.length || 0) >= 3;
-    if (isPoly && (activeBox.polygon_xy_mm?.length || 0) < 3) {
-      onLog("ERROR", "多点折线闭合区域至少需要 3 个顶点");
-      return;
-    }
 
     const pChk = parseOptionalFinite(powerStr, "目标功率", { min: 0 });
     const sChk = parseOptionalFinite(speedStr, "线扫速度", { positive: true });
@@ -152,11 +148,18 @@ export const RegionStrategyForm: React.FC<RegionStrategyFormProps> = ({
         },
       });
       onRulesUpdated(res);
-      onProjectMutated(
-        res.audit_report,
-        `区域策略重规划完成：更新 ${(res.updated_files || []).length} 个层文件，审计 ${res.audit_report?.passed ? "PASS" : "FAIL"}`,
-        res.promoted_parts
-      );
+      if (res.applied === false) {
+        onLog(
+          "ERROR",
+          `区域策略重规划预审计未通过（未写入磁盘）：${(res.audit_report?.errors || []).join("; ")}`
+        );
+      } else {
+        onProjectMutated(
+          res.audit_report,
+          `区域策略重规划完成：更新 ${(res.updated_files || []).length} 个层文件，审计 ${res.audit_report?.passed ? "PASS" : "FAIL"}`,
+          res.promoted_parts
+        );
+      }
       if (res.warnings?.length) res.warnings.forEach((w) => onLog("WARN", w));
     } catch (e) {
       onLog("ERROR", `区域策略重规划失败: ${e instanceof Error ? e.message : String(e)}`);

@@ -37,7 +37,7 @@ def validate_project_name(name: str) -> str:
         raise ValueError(f"工程名称不能包含相对路径跳转: '{name}'")
     if any(ord(ch) < 32 or ch in _INVALID_NAME_CHARS for ch in cleaned):
         raise ValueError(f"工程名称包含非法路径字符: '{name}'")
-    stem = os.path.splitext(cleaned)[0].upper()
+    stem = cleaned.split(".", 1)[0].strip().upper()
     if stem in _WINDOWS_RESERVED_STEMS:
         raise ValueError(f"工程名称不能使用系统保留设备名: '{name}'")
     if cleaned.endswith(".") or cleaned.endswith(" "):
@@ -59,22 +59,33 @@ def validate_local_path_safe(
         raise ValueError("文件路径不能为空。")
     if "\0" in raw:
         raise ValueError("文件路径包含非法空字节。")
-    if raw.startswith("\\\\") or raw.startswith("//"):
-        raise ValueError(f"出于本地安全策略，禁止访问 UNC 网络共享路径: '{raw}'")
+    slash_norm = raw.replace("/", "\\")
+    if slash_norm.startswith("\\\\"):
+        raise ValueError(f"出于本地安全策略，禁止访问 UNC/设备命名空间路径: '{raw}'")
 
     norm = os.path.normpath(raw)
-    base = os.path.basename(norm)
-    stem = os.path.splitext(base)[0].upper()
-    if stem in _WINDOWS_RESERVED_STEMS:
-        raise ValueError(f"文件路径不能指向系统保留设备名: '{raw}'")
+    abs_p = os.path.abspath(norm)
+    drive, tail = os.path.splitdrive(abs_p)
+    if abs_p.startswith("\\\\") or drive.startswith("\\\\"):
+        raise ValueError(f"出于本地安全策略，禁止访问 UNC/设备命名空间路径: '{raw}'")
+    if os.name == "nt" and ":" in tail:
+        raise ValueError(f"出于本地安全策略，禁止访问 NTFS 备用数据流路径: '{raw}'")
 
+    for seg in tail.replace("/", "\\").split("\\"):
+        if not seg or seg in (".", ".."):
+            continue
+        seg_stem = seg.split(".", 1)[0].strip().upper()
+        if seg_stem in _WINDOWS_RESERVED_STEMS:
+            raise ValueError(f"文件路径不能包含系统保留设备名: '{raw}'")
+
+    base = os.path.basename(abs_p)
     if required_exts is not None:
         ext = os.path.splitext(base)[1].lower()
         allowed = tuple(e.lower() for e in required_exts)
         if ext not in allowed:
             raise ValueError(f"文件 '{base}' 扩展名无效，要求为 {allowed}。")
 
-    return os.path.abspath(norm)
+    return abs_p
 
 
 def atomic_write_text(

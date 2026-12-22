@@ -179,10 +179,17 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
         reverse_order: mode === "flip_order",
         enabled: null,
       });
-      onProjectMutated(
-        res.audit_report,
-        `已${mode === "reverse" ? "翻转线扫方向" : "反转执行顺序"} P${targetPartId}/L${targetLayer} 共 ${res.edited_count} 条 -> 审计 ${res.audit_report.passed ? "PASS" : "FAIL"}`
-      );
+      if (res.applied === false) {
+        onLog(
+          "ERROR",
+          `快捷调整预审计未通过（未写入磁盘）：${res.audit_report.errors.join("; ")}`
+        );
+      } else {
+        onProjectMutated(
+          res.audit_report,
+          `已${mode === "reverse" ? "翻转线扫方向" : "反转执行顺序"} P${targetPartId}/L${targetLayer} 共 ${res.edited_count} 条 -> 审计 ${res.audit_report.passed ? "PASS" : "FAIL"}`
+        );
+      }
     } catch (e) {
       onLog("ERROR", `快捷调整失败: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -249,12 +256,19 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
         reverse_order: reverseOrder,
         enabled: enabledOpt === "keep" ? null : enabledOpt === "enable",
       });
-      setDirectionMode("keep");
-      setReverseOrder(false);
-      onProjectMutated(
-        res.audit_report,
-        `已改写 Part ${targetPartId} Layer ${targetLayer} 共 ${res.edited_count} 条轨迹 -> 审计 ${res.audit_report.passed ? "PASS" : "FAIL"}`
-      );
+      if (res.applied === false) {
+        onLog(
+          "ERROR",
+          `批量改参预审计未通过（未写入磁盘）：${res.audit_report.errors.join("; ")}`
+        );
+      } else {
+        setDirectionMode("keep");
+        setReverseOrder(false);
+        onProjectMutated(
+          res.audit_report,
+          `已改写 Part ${targetPartId} Layer ${targetLayer} 共 ${res.edited_count} 条轨迹 -> 审计 ${res.audit_report.passed ? "PASS" : "FAIL"}`
+        );
+      }
     } catch (e) {
       onLog("ERROR", `批量改参失败: ${e instanceof Error ? e.message : String(e)}`);
     } finally {

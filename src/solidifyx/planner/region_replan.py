@@ -67,9 +67,17 @@ def check_pure_scan_promotion(
     part_cfg: PartConfig,
     rules: Sequence[RegionStrategyRule],
     time_decimals: int = DEFAULT_TIME_DECIMALS,
+    layer_range: Optional[Tuple[int, int]] = None,
 ) -> Tuple[PartConfig, bool, Optional[str]]:
     """检查 ROI 策略规则是否要求将 `full_line` / `full_spot` 零件升格为混合模式 `adaptive`。"""
-    part_rules = [r for r in rules if r.part_id == part_cfg.part_id]
+    part_rules = []
+    for r in rules:
+        if r.part_id != part_cfg.part_id:
+            continue
+        if layer_range is not None:
+            if r.layer_end < layer_range[0] or r.layer_start > layer_range[1]:
+                continue
+        part_rules.append(r)
     if not part_rules:
         return part_cfg, False, None
 
@@ -158,7 +166,14 @@ def _resolve_zone_defaults(
         strat = part_cfg.melt_strategy if part_cfg.upskin_strategy == 0 else part_cfg.upskin_strategy
         return strat, part_cfg.upskin_power_w, part_cfg.upskin_speed_mm_s, part_cfg.upskin_dwell_s
     if zone == "thinwall":
-        strat = 2 if part_cfg.thinwall_strategy == "spot" else 1
+        if (
+            part_cfg.thinwall_strategy == "spot"
+            or part_cfg.melt_strategy in (2, 3)
+            or part_cfg.pure_scan_mode == "full_spot"
+        ):
+            strat = part_cfg.melt_strategy if part_cfg.melt_strategy in (2, 3) else 2
+        else:
+            strat = 1
         return strat, part_cfg.thinwall_power_w, part_cfg.thinwall_speed_mm_s, part_cfg.thinwall_dwell_s
     return part_cfg.melt_strategy, part_cfg.power_hatch_w, part_cfg.scan_speed_hatch_mm_s, None
 
@@ -212,12 +227,19 @@ def plan_region_override_vectors(
 
     eff_cfg = copy.copy(part_cfg)
     eff_cfg.melt_strategy = eff_strat
+    eff_cfg.downskin_strategy = 0
+    eff_cfg.upskin_strategy = 0
+    eff_cfg.thinwall_strategy = "spot" if eff_strat in (2, 3) else "medial"
     if rule.line_offset_mm is not None:
         eff_cfg.line_offset_hatch_mm = max(float(rule.line_offset_mm), 0.005)
     if rule.spot_offset_x_mm is not None:
         eff_cfg.spot_offset_x_mm = max(float(rule.spot_offset_x_mm), 0.005)
+    elif eff_strat in (2, 3):
+        eff_cfg.spot_offset_x_mm = max(float(eff_cfg.spot_offset_x_mm), 0.005)
     if rule.spot_offset_y_mm is not None:
         eff_cfg.spot_offset_y_mm = max(float(rule.spot_offset_y_mm), 0.005)
+    elif eff_strat in (2, 3):
+        eff_cfg.spot_offset_y_mm = max(float(eff_cfg.spot_offset_y_mm), 0.005)
     if rule.before_wait_s is not None:
         eff_cfg.wait_before_melt_s = max(0.0, float(rule.before_wait_s))
     if rule.after_wait_s is not None:
@@ -290,9 +312,11 @@ def plan_region_override_vectors(
     if not vecs:
         return []
 
-    base_isl = 100_000 + (rule_idx + 1) * 1000
+    base_isl = 100_000 + (rule_idx + 1) * 100_000
+    id_map: dict[int, int] = {}
     for v in vecs:
-        v.island_id = base_isl + (v.island_id % 1000)
+        mapped = id_map.setdefault(v.island_id, len(id_map) + 1)
+        v.island_id = base_isl + mapped
 
     if rule.direction_mode != "keep" or rule.reverse_order:
         for seq_idx, v in enumerate(vecs, start=1):
@@ -307,6 +331,6 @@ def plan_region_override_vectors(
         )
         vecs = [v.with_applied_direction() for v in vecs]
     else:
-        vecs = optimize_scan_path(vecs, eff_cfg)
+        vecs = optimize_scan_path(vecs, eff_cfg, force_lock_sequence=(eff_strat in (4, 5)))
 
     return vecs

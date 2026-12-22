@@ -43,14 +43,18 @@ def _format_int_csv(values: Sequence[float], length: int) -> str:
     return ", ".join(str(int(round(v))) for v in _expand_to_length(values, length))
 
 
-def _format_wait_csv(values: Sequence[float], length: int) -> str:
-    """格式化层间等待时间逗号分隔序列（兼容整数与小数秒）。"""
+def _format_wait_csv(values: Sequence[float], length: int, decimals: int = 6) -> str:
+    """格式化层间等待时间逗号分隔序列（定点十进制，严禁科学计数法）。"""
+    dec = max(0, int(decimals))
     out: List[str] = []
     for v in _expand_to_length(values, length):
-        if abs(v - round(v)) < 1e-9:
+        if abs(v) < 10.0 ** (-(dec + 1)):
+            out.append("0")
+        elif abs(v - round(v)) < 1e-9:
             out.append(str(int(round(v))))
         else:
-            out.append(f"{v:g}")
+            s = f"{v:.{dec}f}".rstrip("0").rstrip(".")
+            out.append("0" if s in ("", "-0") else s)
     return ", ".join(out)
 
 
@@ -66,6 +70,9 @@ def write_global_and_position_files(
     返回：
         `(project_dir, laser1_dir)`。
     """
+    if not placements:
+        raise ValueError("placements 不能为空，无法写出全局与位置设置文件。")
+
     laser1_dir = os.path.join(project_dir, "laser1")
     vis_dir = os.path.join(laser1_dir, "VisualOutput")
     os.makedirs(laser1_dir, exist_ok=True)
@@ -80,6 +87,7 @@ def write_global_and_position_files(
 
     total_layers = max((p.layer_end for p in placements), default=0)
 
+    td = int(global_cfg.time_decimal_places)
     ls_entries = [
         ("switch_laser1 (0->off, 1->on)", "1"),
         ("switch_laser2 (0->off, 1->on)", "0"),
@@ -87,12 +95,12 @@ def write_global_and_position_files(
         ("layer_thickness (um)", _format_int_csv(effective_thickness_um, total_layers)),
         (
             "wait_time_before_melt_laser1 (second)",
-            _format_wait_csv(global_cfg.wait_before_layer_s, total_layers),
+            _format_wait_csv(global_cfg.wait_before_layer_s, total_layers, td),
         ),
         ("wait_time_before_melt_laser2 (second)", "0"),
         (
             LAYER_SETTING_WAIT_AFTER_KEY,
-            _format_wait_csv(global_cfg.wait_after_layer_s, total_layers),
+            _format_wait_csv(global_cfg.wait_after_layer_s, total_layers, td),
         ),
     ]
     atomic_write_text(

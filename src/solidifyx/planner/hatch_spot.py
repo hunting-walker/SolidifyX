@@ -55,8 +55,8 @@ def _generate_rect_spot_rounds(
     xmin, ymin, xmax, ymax = bounds
     o_x = max(int(part_cfg.spot_order_x), 1)
     o_y = max(int(part_cfg.spot_order_y), 1)
-    micro_x = part_cfg.spot_offset_x_mm
-    micro_y = part_cfg.spot_offset_y_mm
+    micro_x = max(float(part_cfg.spot_offset_x_mm), 0.005)
+    micro_y = max(float(part_cfg.spot_offset_y_mm), 0.005)
     macro_x = micro_x * o_x
     macro_y = micro_y * o_y
 
@@ -114,7 +114,7 @@ def _generate_hex_spot_rounds(
     """按 v1.0 Hex 蜂窝微步子轮次（60° 旋转 + AAA/ABAB/ABCABC 堆垛）生成分轮候选点集。"""
     xmin, ymin, xmax, ymax = bounds
     o_x = max(int(part_cfg.spot_order_x), 1)
-    v_x = part_cfg.spot_offset_x_mm
+    v_x = max(float(part_cfg.spot_offset_x_mm), 0.005)
     v_y = v_x * (math.sqrt(3.0) / 2.0)
     u_x = v_x * o_x
     u_y = u_x * (math.sqrt(3.0) / 2.0)

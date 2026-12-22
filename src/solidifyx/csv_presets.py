@@ -183,8 +183,12 @@ _PRESET_RESET_FIELDS = (
     "thinwall_power_w",
     "thinwall_speed_mm_s",
     "thinwall_strategy",
+    "thinwall_dwell_s",
     "downskin_strategy",
+    "downskin_dwell_s",
     "upskin_strategy",
+    "upskin_dwell_s",
+    "min_spot_dwell_s",
     "core_combine_layers",
     "switch_island_partition",
     "switch_monotone_decomp",
@@ -280,10 +284,14 @@ def apply_preset_to_part(
         part.switch_short_vec_control = 0
     if time_decimal_places is not None:
         td = max(0, int(time_decimal_places))
-        min_d = max(part.min_spot_dwell_s, 10.0 ** (-td))
+        part.min_spot_dwell_s = ceil_to_decimals(max(part.min_spot_dwell_s, 10.0 ** (-td)), td)
+        min_d = part.min_spot_dwell_s
         part.spot_dwell_time_s = [
             ceil_to_decimals(max(float(d), min_d), td) for d in part.spot_dwell_time_s
         ]
+        part.downskin_dwell_s = ceil_to_decimals(max(float(part.downskin_dwell_s), min_d), td)
+        part.upskin_dwell_s = ceil_to_decimals(max(float(part.upskin_dwell_s), min_d), td)
+        part.thinwall_dwell_s = ceil_to_decimals(max(float(part.thinwall_dwell_s), min_d), td)
     return part
 
 

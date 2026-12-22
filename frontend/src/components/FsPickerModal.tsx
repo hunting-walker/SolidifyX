@@ -32,15 +32,19 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
   });
   const [error, setError] = useState("");
   const backdropPressedRef = useRef(false);
+  const browseSeqRef = useRef(0);
 
   const browse = async (target?: string, explicitJump = false) => {
+    const seq = ++browseSeqRef.current;
     setError("");
     try {
       const res = await fetchFsList(target);
+      if (seq !== browseSeqRef.current) return;
       setData(res);
       setPathInput(res.current_path);
       if (explicitJump && res.warning) setError(res.warning);
     } catch (e) {
+      if (seq !== browseSeqRef.current) return;
       setError(e instanceof Error ? e.message : String(e));
     }
   };
@@ -49,6 +53,14 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
     setSelectedMulti([]);
     void browse(initialPath);
   }, [initialPath, mode]);
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   const handleEntryClick = (entry: FsEntry) => {
     if (entry.kind === "dir") {

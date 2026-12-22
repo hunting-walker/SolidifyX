@@ -126,7 +126,8 @@ def batch_edit_layer_vectors(
             time_decimals=gcfg.time_decimal_places,
         )
     return {
-        "edited_count": edited_count,
+        "edited_count": edited_count if rep.passed else 0,
+        "applied": bool(rep.passed),
         "csv_path": csv_path,
         "audit_report": _audit_to_dict(rep),
     }
@@ -167,12 +168,32 @@ def _sync_bounds_from_polygon(d: Dict[str, Any]) -> Dict[str, Any]:
     return d
 
 
-def _collect_region_layers(rules: Sequence[RegionStrategyRule]) -> Dict[int, List[int]]:
+def _collect_region_layers(
+    rules: Sequence[RegionStrategyRule],
+    project_dir: Optional[str] = None,
+) -> Dict[int, List[int]]:
+    bounds_by_part: Dict[int, tuple[int, int]] = {}
+    if project_dir:
+        try:
+            from ..vector_io import load_project_meta_dict
+
+            meta = load_project_meta_dict(project_dir)
+            for k, v in (meta.get("parts") or {}).items():
+                if isinstance(v, dict):
+                    bounds_by_part[int(k)] = (int(v.get("layer_start", 1)), int(v.get("layer_end", 1_000_000)))
+        except Exception:
+            pass
     by_part: Dict[int, set[int]] = {}
     for r in rules:
+        lo, hi = int(r.layer_start), int(r.layer_end)
+        if r.part_id in bounds_by_part:
+            p_lo, p_hi = bounds_by_part[r.part_id]
+            lo, hi = max(lo, p_lo), min(hi, p_hi)
+        if lo > hi or (hi - lo) > 200_000:
+            continue
         lyrs = [
             lyr
-            for lyr in range(r.layer_start, r.layer_end + 1)
+            for lyr in range(lo, hi + 1)
             if layer_matches_parity(lyr, r.layer_parity)
         ]
         if lyrs:
@@ -208,7 +229,7 @@ def apply_project_rule_payload(
             res = replan_project_layers(
                 abs_proj,
                 empty_set,
-                target_layers_by_part=_collect_region_layers(old_regions),
+                target_layers_by_part=_collect_region_layers(old_regions, abs_proj),
                 refresh_csvs=True,
             )
             if res["audit_report"].passed:
@@ -218,6 +239,7 @@ def apply_project_rule_payload(
                 "rules_path": rules_path,
                 "ruleset": (empty_set if res["audit_report"].passed else persisted).to_dict(),
                 "total_hits": res["total_hits"],
+                "applied": bool(res["audit_report"].passed),
                 "updated_files": res["updated_files"],
                 "warnings": res["warnings"],
                 "promoted_parts": res.get("promoted_parts", []),
@@ -248,7 +270,7 @@ def apply_project_rule_payload(
             res = replan_project_layers(
                 abs_proj,
                 candidate,
-                target_layers_by_part=_collect_region_layers([removed]),
+                target_layers_by_part=_collect_region_layers([removed], abs_proj),
                 refresh_csvs=True,
             )
             if res["audit_report"].passed:
@@ -258,6 +280,7 @@ def apply_project_rule_payload(
                 "rules_path": rules_path,
                 "ruleset": (candidate if res["audit_report"].passed else persisted).to_dict(),
                 "total_hits": res["total_hits"],
+                "applied": bool(res["audit_report"].passed),
                 "updated_files": res["updated_files"],
                 "warnings": res["warnings"],
                 "promoted_parts": res.get("promoted_parts", []),
@@ -292,7 +315,7 @@ def apply_project_rule_payload(
         res = replan_project_layers(
             abs_proj,
             candidate,
-            target_layers_by_part=_collect_region_layers([new_reg]),
+            target_layers_by_part=_collect_region_layers([new_reg], abs_proj),
             refresh_csvs=True,
         )
         if res["audit_report"].passed:
@@ -300,6 +323,7 @@ def apply_project_rule_payload(
         return {
             "project_dir": res["project_dir"],
             "total_hits": res["total_hits"],
+            "applied": bool(res["audit_report"].passed),
             "updated_files": res["updated_files"],
             "warnings": res["warnings"],
             "promoted_parts": res.get("promoted_parts", []),
@@ -341,6 +365,7 @@ def apply_project_rule_payload(
     return {
         "project_dir": res["project_dir"],
         "total_hits": res["total_hits"],
+        "applied": bool(res["audit_report"].passed),
         "updated_files": res["updated_files"],
         "warnings": res["warnings"],
         "promoted_parts": res.get("promoted_parts", []),

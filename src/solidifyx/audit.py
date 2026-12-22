@@ -29,13 +29,24 @@ def _parse_kv_blocks(txt_path: str) -> Dict[str, str]:
 
 
 def _has_at_most_decimals(token: str, max_decimals: int) -> bool:
-    """检查数值字符串是否为定点十进制且小数位数不超过协议指定精度。"""
+    """检查数值字符串是否为定点十进制且小数位数不超过协议指定精度（拒绝负零与科学计数法）。"""
     if "e" in token or "E" in token:
         return False
+    if token.startswith("-"):
+        stripped = token[1:]
+        if stripped and all(ch in "0." for ch in stripped):
+            return False
     if "." not in token:
         return True
     frac = token.split(".", 1)[1]
     return len(frac) <= max_decimals
+
+
+def _parse_strict_int(token: str) -> int:
+    s = str(token).strip()
+    if not s or not s.isascii() or not re.fullmatch(r"[+-]?\d+", s):
+        raise ValueError(f"非严格十进制整数: '{token}'")
+    return int(s)
 
 
 def _write_audit_reports(
@@ -104,7 +115,12 @@ def audit_single_layer_file(
             continue
         for c_idx in range(4):
             if not _has_at_most_decimals(toks[c_idx], 3):
-                errors.append(f"{fname}:{line_no} 第 {c_idx + 1} 列坐标 '{toks[c_idx]}' 超过 0.001 mm 精度。")
+                errors.append(f"{fname}:{line_no} 第 {c_idx + 1} 列坐标 '{toks[c_idx]}' 非定点或超过 0.001 mm 精度/含负零。")
+        if not _has_at_most_decimals(toks[4], 3):
+            errors.append(f"{fname}:{line_no} 第 5 列功率 '{toks[4]}' 非定点、含负零或超过 3 位小数。")
+        for c_idx in (6, 7):
+            if not _has_at_most_decimals(toks[c_idx], 6):
+                errors.append(f"{fname}:{line_no} 第 {c_idx + 1} 列等待 '{toks[c_idx]}' 非定点、含负零或超过 6 位小数。")
 
         x1, y1, x2, y2, pwr, col6, bw, aw = vals
         if pwr < 0.0 or col6 <= 0.0 or bw < 0.0 or aw < 0.0:
@@ -114,10 +130,10 @@ def audit_single_layer_file(
         total_vectors += 1
         if is_spot:
             spot_vectors += 1
-            if pure_scan_mode == "full_line" and pwr > 0.0:
-                errors.append(
-                    f"{fname}:{line_no} 处于 full_line 模式却存在非零功率点熔指令！"
-                )
+            if not _has_at_most_decimals(toks[5], 6):
+                errors.append(f"{fname}:{line_no} 第 6 列驻留 '{toks[5]}' 非定点、含负零或超过 6 位小数。")
+            if pure_scan_mode == "full_line":
+                errors.append(f"{fname}:{line_no} 处于 full_line 模式却存在点熔指令！")
             if col6 < min_spot_dwell_s - 1e-9:
                 errors.append(
                     f"{fname}:{line_no} 点熔驻留时间 {col6:.6f} s 低于下限 {min_spot_dwell_s:.6f} s（或被截断为 0）。"
@@ -129,10 +145,10 @@ def audit_single_layer_file(
                 )
         else:
             line_vectors += 1
-            if pure_scan_mode == "full_spot" and pwr > 0.0:
-                errors.append(
-                    f"{fname}:{line_no} 处于 full_spot 模式却存在非零功率线扫指令！"
-                )
+            if not _has_at_most_decimals(toks[5], 3):
+                errors.append(f"{fname}:{line_no} 第 6 列速度 '{toks[5]}' 非定点、含负零或超过 3 位小数。")
+            if pure_scan_mode == "full_spot":
+                errors.append(f"{fname}:{line_no} 处于 full_spot 模式却存在线扫指令！")
 
         if bp_hx_mm is not None and bp_hy_mm is not None:
             if (
@@ -207,7 +223,10 @@ def audit_project_directory(
         try:
             with open(meta_cand, "r", encoding="utf-8") as f:
                 sidecar = json.load(f)
-        except Exception:
+            if not isinstance(sidecar, dict):
+                raise ValueError("元数据 JSON 根节点不是对象")
+        except Exception as exc:
+            errors.append(f"工程元数据文件 '{os.path.basename(meta_cand)}' 损坏或无法解析: {exc}")
             sidecar = {}
     if base_plate_x_mm is None:
         base_plate_x_mm = sidecar.get("base_plate_x_mm")
@@ -218,9 +237,9 @@ def audit_project_directory(
     pos_kv = _parse_kv_blocks(pos_path)
 
     try:
-        total_layers = int(float(ls_kv["total_layer_number"]))
+        total_layers = _parse_strict_int(ls_kv["total_layer_number"])
     except Exception:
-        errors.append("layer_setting.txt 中 total_layer_number 缺失或非整数。")
+        errors.append("layer_setting.txt 中 total_layer_number 缺失或非严格整数。")
         total_layers = 0
 
     thickness_tokens = [t.strip() for t in ls_kv.get("layer_thickness (um)", "").split(",") if t.strip()]
@@ -256,14 +275,16 @@ def audit_project_directory(
                     break
 
     try:
-        part_num = int(float(pos_kv["part_number"]))
+        part_num = _parse_strict_int(pos_kv["part_number"])
         px_list = [float(x.strip()) for x in pos_kv["part_position_x (mm)"].split(",") if x.strip()]
         py_list = [float(x.strip()) for x in pos_kv["part_position_y (mm)"].split(",") if x.strip()]
-        ls_list = [int(float(x.strip())) for x in pos_kv["layer_number_start"].split(",") if x.strip()]
-        le_list = [int(float(x.strip())) for x in pos_kv["layer_number_end"].split(",") if x.strip()]
+        ls_list = [_parse_strict_int(x) for x in pos_kv["layer_number_start"].split(",") if x.strip()]
+        le_list = [_parse_strict_int(x) for x in pos_kv["layer_number_end"].split(",") if x.strip()]
     except Exception as exc:
         errors.append(f"laser_1_position.txt 解析失败: {exc}")
         return _finish_early()
+    if part_num < 1:
+        errors.append(f"laser_1_position.txt 中 part_number={part_num} 必须 >= 1。")
 
     if not (len(px_list) == len(py_list) == len(ls_list) == len(le_list) == part_num):
         errors.append("laser_1_position.txt 中各零件属性列表长度与 part_number 不一致。")
@@ -330,6 +351,17 @@ def audit_project_directory(
             line_vectors += layer_rep.line_vectors
             errors.extend(layer_rep.errors)
             warnings.extend(layer_rep.warnings)
+
+    expected_layer_files = {
+        f"laser_1_part_{idx + 1}_layer_{lyr}.txt"
+        for idx in range(part_count)
+        if ls_list[idx] >= 1 and le_list[idx] >= ls_list[idx]
+        for lyr in range(ls_list[idx], le_list[idx] + 1)
+    }
+    if os.path.isdir(laser1_dir):
+        for entry in sorted(os.listdir(laser1_dir)):
+            if _LAYER_FILE_RE.match(entry) and entry not in expected_layer_files:
+                errors.append(f"发现超出有效零件/层区间的孤儿轨迹文件 '{entry}'。")
 
     passed = len(errors) == 0
     report_path = (

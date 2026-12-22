@@ -99,7 +99,13 @@ def resolve_display_version(base_version: Optional[str] = None, repo_dir: Option
                 pass
 
     base = (base_version or read_base_version(repo_dir)).strip() or FALLBACK_VERSION
-    search_root = repo_dir or os.path.dirname(os.path.abspath(__file__))
+    if repo_dir is None:
+        pyproj = _find_pyproject(None)
+        if pyproj is None:
+            return base
+        search_root = os.path.dirname(pyproj)
+    else:
+        search_root = repo_dir
     git_root = _find_git_root(search_root)
     if git_root is None:
         return base

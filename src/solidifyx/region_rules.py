@@ -17,7 +17,7 @@ import math
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
-from shapely import make_valid
+from shapely import make_valid, prepare as shapely_prepare
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box as shapely_box
 
 from .cli_topology import _ensure_multipolygon
@@ -229,12 +229,25 @@ class OverrideRuleSet:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "OverrideRuleSet":
-        """从 JSON 字典恢复规则集对象（100% 兼容不含新增字段的旧版 JSON）。"""
+        """从 JSON 字典恢复规则集对象并校验枚举与数值合法性（兼容旧版 JSON）。"""
+        valid_dir = {"keep", "reverse", "align_angle", "serpentine"}
+        valid_ang = {"inherit", "absolute", "delta"}
+        valid_strat = {"keep", *STRATEGY_TARGET_TO_INT.keys()}
+        valid_parity = {"all", "odd", "even"}
+        valid_match = {"midpoint", "any_endpoint", "intersects_box"}
+
         roi_rules: List[RoiOverrideRule] = []
         for item in data.get("roi_rules", []):
             d = dict(item)
             d["polygon_xy_mm"] = _parse_optional_polygon(d.get("polygon_xy_mm"))
-            roi_rules.append(RoiOverrideRule(**d))
+            r = RoiOverrideRule(**d)
+            if r.layer_start > r.layer_end or r.layer_start < 1:
+                raise ValueError(f"ROI 规则层区间非法: [{r.layer_start}, {r.layer_end}]")
+            if r.direction_mode not in valid_dir or r.layer_parity not in valid_parity or r.match_mode not in valid_match:
+                raise ValueError(f"ROI 规则包含非法枚举值: dir={r.direction_mode}, parity={r.layer_parity}, match={r.match_mode}")
+            if not math.isfinite(float(r.direction_angle_deg)):
+                raise ValueError("ROI 规则 direction_angle_deg 必须为有限数值。")
+            roi_rules.append(r)
 
         template_rules: List[LayerTemplateRule] = []
         for item in data.get("template_rules", []):
@@ -242,13 +255,28 @@ class OverrideRuleSet:
             if d.get("bbox_mm") is not None:
                 b = d["bbox_mm"]
                 d["bbox_mm"] = (float(b[0]), float(b[1]), float(b[2]), float(b[3]))
-            template_rules.append(LayerTemplateRule(**d))
+            r = LayerTemplateRule(**d)
+            if r.target_layer_start > r.target_layer_end or r.target_layer_start < 1:
+                raise ValueError(f"模板规则层区间非法: [{r.target_layer_start}, {r.target_layer_end}]")
+            if r.direction_mode not in valid_dir or r.layer_parity not in valid_parity:
+                raise ValueError(f"模板规则包含非法枚举值: dir={r.direction_mode}, parity={r.layer_parity}")
+            if not math.isfinite(float(r.direction_angle_deg)):
+                raise ValueError("模板规则 direction_angle_deg 必须为有限数值。")
+            template_rules.append(r)
 
         region_rules: List[RegionStrategyRule] = []
         for item in data.get("region_strategy_rules", []):
             d = dict(item)
             d["polygon_xy_mm"] = _parse_optional_polygon(d.get("polygon_xy_mm"))
-            region_rules.append(RegionStrategyRule(**d))
+            r = RegionStrategyRule(**d)
+            if r.layer_start > r.layer_end or r.layer_start < 1:
+                raise ValueError(f"区域策略规则层区间非法: [{r.layer_start}, {r.layer_end}]")
+            if r.target_strategy not in valid_strat or r.angle_mode not in valid_ang or r.direction_mode not in valid_dir or r.layer_parity not in valid_parity:
+                raise ValueError(f"区域策略规则包含非法枚举值: target={r.target_strategy}, angle={r.angle_mode}, dir={r.direction_mode}")
+            if not (math.isfinite(float(r.angle_deg)) and math.isfinite(float(r.direction_angle_deg))):
+                raise ValueError("区域策略规则角度必须为有限数值。")
+            r.effective_zones()
+            region_rules.append(r)
 
         return cls(
             schema_version=str(data.get("schema_version", "2.0")),
@@ -267,6 +295,20 @@ def layer_matches_parity(layer_num: int, parity: str) -> bool:
     return True
 
 
+def prepare_roi_geometry(
+    xmin_mm: float,
+    xmax_mm: float,
+    ymin_mm: float,
+    ymax_mm: float,
+    polygon_xy_mm: Optional[Sequence[Sequence[float]]] = None,
+) -> Any:
+    """一次性预构建带 1e-6 容差缓冲与 Shapely 空间索引的 ROI 多边形，供逐向量高速复用。"""
+    base = build_roi_multipolygon(xmin_mm, xmax_mm, ymin_mm, ymax_mm, polygon_xy_mm)
+    buffered = base.buffer(1e-6)
+    shapely_prepare(buffered)
+    return buffered
+
+
 def vector_matches_roi(
     vec: ScanVector,
     xmin_mm: float,
@@ -276,6 +318,8 @@ def vector_matches_roi(
     match_mode: RoiMatchMode = "midpoint",
     roi_poly: Optional[Any] = None,
     polygon_xy_mm: Optional[Sequence[Sequence[float]]] = None,
+    *,
+    prebuffered: bool = False,
 ) -> bool:
     """判断单条向量是否命中局部坐标矩形或多点折线闭合多边形 ROI。"""
     x1, y1, x2, y2 = vec.effective_endpoints()
@@ -285,7 +329,7 @@ def vector_matches_roi(
             if roi_poly is not None
             else build_roi_multipolygon(xmin_mm, xmax_mm, ymin_mm, ymax_mm, polygon_xy_mm)
         )
-        poly_tol = poly.buffer(1e-6) if polygon_xy_mm is not None else poly
+        poly_tol = poly if prebuffered else (poly.buffer(1e-6) if polygon_xy_mm is not None else poly)
         if match_mode == "midpoint":
             mx, my = (x1 + x2) / 2.0, (y1 + y2) / 2.0
             return bool(poly_tol.covers(Point(mx, my)))
@@ -304,7 +348,9 @@ def vector_matches_roi(
         p1_in = (xlo - 1e-6 <= x1 <= xhi + 1e-6) and (ylo - 1e-6 <= y1 <= yhi + 1e-6)
         p2_in = (xlo - 1e-6 <= x2 <= xhi + 1e-6) and (ylo - 1e-6 <= y2 <= yhi + 1e-6)
         return p1_in or p2_in
-    poly = roi_poly if roi_poly is not None else shapely_box(xlo, ylo, xhi, yhi)
+    poly = roi_poly if roi_poly is not None else shapely_box(xlo - 1e-6, ylo - 1e-6, xhi + 1e-6, yhi + 1e-6)
+    if not prebuffered and roi_poly is not None:
+        poly = roi_poly.buffer(1e-6)
     if vec.is_spot:
         return bool(poly.covers(Point(x1, y1)))
     return bool(poly.intersects(LineString([(x1, y1), (x2, y2)])))
@@ -370,10 +416,21 @@ def apply_direction_and_order(
             prev_d = (dx, dy)
 
     if reverse_order and len(ordered_idx) >= 2:
-        slots = [vectors[i].exec_order for i in ordered_idx]
-        for idx_pos, new_slot in zip(ordered_idx, reversed(slots)):
-            vectors[idx_pos].exec_order = new_slot
+        # 按原执行序位置互换向量顺序，修复重复 exec_order 导致的倒序失效
         if isinstance(vectors, list):
+            for seq_no, vec in enumerate(vectors, start=1):
+                vec.exec_order = seq_no
+            ordered_idx = sorted(valid_idx, key=lambda i: vectors[i].exec_order)
+            slots = [vectors[i].exec_order for i in ordered_idx]
+            for idx_pos, new_slot in zip(ordered_idx, reversed(slots)):
+                vectors[idx_pos].exec_order = new_slot
             vectors.sort(key=lambda v: (v.exec_order, v.vec_id))
             for seq_no, vec in enumerate(vectors, start=1):
                 vec.exec_order = seq_no
+        else:
+            slots = list(range(len(ordered_idx)))
+            base_orders = sorted({vectors[i].exec_order for i in ordered_idx})
+            if len(base_orders) == len(ordered_idx):
+                slots = base_orders
+            for idx_pos, new_slot in zip(ordered_idx, reversed(slots)):
+                vectors[idx_pos].exec_order = new_slot

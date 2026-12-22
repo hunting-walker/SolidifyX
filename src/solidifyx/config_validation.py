@@ -141,9 +141,9 @@ def validate_global_config(global_cfg: GlobalConfig) -> None:
     if not math.isfinite(global_cfg.base_plate_y_mm) or global_cfg.base_plate_y_mm <= 0.0:
         raise ValueError("Base_plate_size_y 必须为大于 0 的有限数值。")
     if not global_cfg.layer_thickness_um or any(
-        not math.isfinite(t) or t <= 0.0 for t in global_cfg.layer_thickness_um
+        not math.isfinite(t) or t < 1.0 for t in global_cfg.layer_thickness_um
     ):
-        raise ValueError("Layer_thickness 所有值必须大于 0 um。")
+        raise ValueError("Layer_thickness 所有值必须为 >= 1.0 um 的有限数值。")
     if not global_cfg.wait_before_layer_s or any(
         not math.isfinite(w) or w < 0.0 for w in global_cfg.wait_before_layer_s
     ):
@@ -302,8 +302,8 @@ def validate_part_config(
             raise ValueError(f"[Part {pid}] Scan_speed_hatch 必须 >= {_MIN_LINE_SPEED_MM_S:g} mm/s。")
     if part.switch_contour == 1 and round(part.scan_speed_contour_mm_s, SPEED_DECIMALS) <= 0.0:
         raise ValueError(f"[Part {pid}] 开启轮廓时 Scan_speed_contour 必须 >= {_MIN_LINE_SPEED_MM_S:g} mm/s。")
-    if has_support and round(part.scan_speed_support_mm_s, SPEED_DECIMALS) <= 0.0:
-        raise ValueError(f"[Part {pid}] 存在支撑扫描时 Scan_speed_support 必须 >= {_MIN_LINE_SPEED_MM_S:g} mm/s。")
+    if round(part.scan_speed_support_mm_s, SPEED_DECIMALS) <= 0.0:
+        raise ValueError(f"[Part {pid}] Scan_speed_support 必须 >= {_MIN_LINE_SPEED_MM_S:g} mm/s。")
     if zoning_on:
         eff_down = part.melt_strategy if part.downskin_strategy == 0 else part.downskin_strategy
         eff_up = part.melt_strategy if part.upskin_strategy == 0 else part.upskin_strategy
@@ -326,6 +326,7 @@ def validate_part_config(
         raise ValueError(f"Time_decimal_places={time_decimal_places} 无效，必须在 3~6 之间。")
 
     min_time_res = (10.0 ** (-int(time_decimal_places))) if time_decimal_places is not None else 1e-6
+    td_eff = int(time_decimal_places) if time_decimal_places is not None else 6
     may_emit_spots = (
         part.pure_scan_mode != "full_line"
         and (
@@ -341,14 +342,19 @@ def validate_part_config(
             f"10^(-{time_decimal_places})={min_time_res:g} s，将在写出协议时被截断为 0。"
         )
     dwell_floor = max(part.min_spot_dwell_s, min_time_res) - 1e-12
-    if any(s in SPOT_MELT_STRATEGIES for s in eff_strategies) and any(d < dwell_floor for d in part.spot_dwell_time_s):
-        raise ValueError(f"[Part {pid}] Spot_dwell_time 存在低于硬件最小驻留/时间精度下限的驻留值。")
+
+    def _bad_dwell(d: float) -> bool:
+        return d < dwell_floor or d > SUSPICIOUS_DWELL_MAX_S or round(d, td_eff) <= 0.0 or round(d, td_eff) < part.min_spot_dwell_s - 1e-9
+
+    if any(s in SPOT_MELT_STRATEGIES for s in eff_strategies) and any(_bad_dwell(d) for d in part.spot_dwell_time_s):
+        raise ValueError(f"[Part {pid}] Spot_dwell_time 存在低于硬件最小驻留/时间精度下限或舍入为 0 的驻留值。")
     if zoning_on and part.pure_scan_mode != "full_line":
         eff_down = part.melt_strategy if part.downskin_strategy == 0 else part.downskin_strategy
         eff_up = part.melt_strategy if part.upskin_strategy == 0 else part.upskin_strategy
-        if eff_down in SPOT_MELT_STRATEGIES and (part.downskin_dwell_s < dwell_floor or part.downskin_dwell_s > SUSPICIOUS_DWELL_MAX_S):
-            raise ValueError(f"[Part {pid}] Downskin_dwell_time={part.downskin_dwell_s:g} s 超出合法驻留范围。")
-        if eff_up in SPOT_MELT_STRATEGIES and (part.upskin_dwell_s < dwell_floor or part.upskin_dwell_s > SUSPICIOUS_DWELL_MAX_S):
-            raise ValueError(f"[Part {pid}] Upskin_dwell_time={part.upskin_dwell_s:g} s 超出合法驻留范围。")
-        if part.thinwall_strategy == "spot" and (part.thinwall_dwell_s < dwell_floor or part.thinwall_dwell_s > SUSPICIOUS_DWELL_MAX_S):
-            raise ValueError(f"[Part {pid}] Thinwall_dwell_time={part.thinwall_dwell_s:g} s 超出合法驻留范围。")
+        if eff_down in SPOT_MELT_STRATEGIES and _bad_dwell(part.downskin_dwell_s):
+            raise ValueError(f"[Part {pid}] Downskin_dwell_time={part.downskin_dwell_s:g} s 超出合法驻留范围或舍入后非法。")
+        if eff_up in SPOT_MELT_STRATEGIES and _bad_dwell(part.upskin_dwell_s):
+            raise ValueError(f"[Part {pid}] Upskin_dwell_time={part.upskin_dwell_s:g} s 超出合法驻留范围或舍入后非法。")
+        thinwall_spot_active = (part.thinwall_strategy == "spot") or (part.melt_strategy in SPOT_MELT_STRATEGIES)
+        if thinwall_spot_active and _bad_dwell(part.thinwall_dwell_s):
+            raise ValueError(f"[Part {pid}] Thinwall_dwell_time={part.thinwall_dwell_s:g} s 超出合法驻留范围或舍入后非法。")

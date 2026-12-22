@@ -32,6 +32,7 @@ from .csv_parser import parse_csv_config
 from .csv_serializer import serialize_project_csv
 from .geometry_ops import SlidingSliceWindow
 from .io_utils import atomic_write_json
+from .tx_utils import FileRollbackGuard
 from .layout import prepare_project_layout
 from .models import AuditReport, GlobalConfig, PartConfig, ScanVector
 from .override_rules import apply_ruleset_to_layer
@@ -93,15 +94,13 @@ def check_project_replan_capability(project_dir: str) -> Tuple[bool, str]:
 
 def _persist_promoted_parts_meta(
     abs_proj: str,
-    global_cfg: GlobalConfig,
     part_configs: Sequence[PartConfig],
     promoted_ids: Sequence[int],
+    guard: Optional[FileRollbackGuard] = None,
 ) -> None:
-    """将自动升格为 `adaptive` 的零件元数据同步写入快照、manifest 与 sidecar。"""
-    if not promoted_ids:
-        return
-    id_set = set(promoted_ids)
+    """将当前生效的 `pure_scan_mode` 同步写入 manifest 与 sidecar（保持 `source_config.csv` 不可变）。"""
     part_map = {p.part_id: p for p in part_configs}
+    id_set = set(promoted_ids)
 
     for meta_path in (
         os.path.join(abs_proj, "manifest.json"),
@@ -114,16 +113,22 @@ def _persist_promoted_parts_meta(
         if not isinstance(data, dict) or not isinstance(data.get("parts"), dict):
             continue
         changed = False
-        for pid in id_set:
+        for pid, p_cfg in part_map.items():
             p_entry = data["parts"].get(str(pid))
-            if isinstance(p_entry, dict) and pid in part_map:
-                p_entry["pure_scan_mode"] = part_map[pid].pure_scan_mode
-                p_entry["min_spot_dwell_s"] = part_map[pid].min_spot_dwell_s
-                changed = True
+            if isinstance(p_entry, dict):
+                want_mode = p_cfg.pure_scan_mode
+                want_dwell = p_cfg.min_spot_dwell_s
+                if p_entry.get("pure_scan_mode") != want_mode or p_entry.get("min_spot_dwell_s") != want_dwell:
+                    p_entry["pure_scan_mode"] = want_mode
+                    p_entry["min_spot_dwell_s"] = want_dwell
+                    changed = True
+        if data.get("promoted_parts") != sorted(id_set):
+            data["promoted_parts"] = sorted(id_set)
+            changed = True
         if changed:
+            if guard is not None:
+                guard.backup(meta_path)
             atomic_write_json(meta_path, data)
-
-    save_project_source_snapshot(abs_proj, global_cfg, part_configs)
 
 
 def compute_rule_target_layers(
@@ -147,6 +152,7 @@ def replan_project_layers(
     ruleset: OverrideRuleSet,
     target_layers_by_part: Optional[Dict[int, Sequence[int]]] = None,
     refresh_csvs: bool = True,
+    tx_guard: Optional[FileRollbackGuard] = None,
 ) -> Dict[str, Any]:
     """对工程内指定层（缺省为区域策略规则覆盖层）执行增量重规划、暂存预审计与原子写回。"""
     abs_proj = os.path.abspath(project_dir)
@@ -169,8 +175,11 @@ def replan_project_layers(
     promoted_parts: List[int] = []
     warnings: List[str] = []
     for p in orig_parts:
+        pl = placements_by_id.get(p.part_id)
+        lrange = (pl.layer_start, pl.layer_end) if pl is not None else None
         ep, promoted, msg = check_pure_scan_promotion(
-            p, ruleset.region_strategy_rules, time_decimals=global_cfg.time_decimal_places
+            p, ruleset.region_strategy_rules,
+            time_decimals=global_cfg.time_decimal_places, layer_range=lrange,
         )
         eff_parts.append(ep)
         if promoted:
@@ -207,6 +216,7 @@ def replan_project_layers(
             targets[pid] = sorted(set(targets[pid]))
 
     if not targets:
+        _persist_promoted_parts_meta(abs_proj, eff_parts, promoted_parts, guard=tx_guard)
         rep = audit_project_directory(
             abs_proj,
             global_cfg.base_plate_x_mm,
@@ -221,7 +231,7 @@ def replan_project_layers(
             "updated_files": [],
             "total_hits": 0,
             "warnings": warnings,
-            "promoted_parts": promoted_parts,
+            "promoted_parts": [],
             "audit_report": rep,
         }
 
@@ -350,48 +360,53 @@ def replan_project_layers(
             "audit_report": failed_rep,
         }
 
-    if promoted_parts:
-        _persist_promoted_parts_meta(abs_proj, global_cfg, eff_parts, promoted_parts)
-
-    updated_files: List[str] = []
-    layer_updates: List[Dict[str, Any]] = []
-    for txt_path, csv_path_opt, layer_vecs, active_vecs, min_dwell, pure_mode, pid, lyr in staged:
-        write_layer_txt(
-            txt_path,
-            active_vecs,
-            global_cfg=global_cfg,
-            min_spot_dwell_s=min_dwell,
-            pure_scan_mode=pure_mode,
-        )
-        if csv_path_opt:
-            export_layer_vectors_csv(
-                csv_path_opt, layer_vecs, time_decimals=global_cfg.time_decimal_places
+    owns_guard = tx_guard is None
+    guard = FileRollbackGuard("replan") if owns_guard else tx_guard
+    try:
+        _persist_promoted_parts_meta(abs_proj, eff_parts, promoted_parts, guard=guard)
+        updated_files: List[str] = []
+        exported_csvs: List[str] = []
+        layer_updates: List[Dict[str, Any]] = []
+        for txt_path, csv_path_opt, layer_vecs, active_vecs, min_dwell, pure_mode, pid, lyr in staged:
+            guard.backup(txt_path)
+            write_layer_txt(
+                txt_path, active_vecs, global_cfg=global_cfg,
+                min_spot_dwell_s=min_dwell, pure_scan_mode=pure_mode,
             )
-        updated_files.append(txt_path)
-        layer_updates.append(summarize_layer_vectors(pid, lyr, layer_vecs, active_vecs))
+            if csv_path_opt:
+                guard.backup(csv_path_opt)
+                export_layer_vectors_csv(
+                    csv_path_opt, layer_vecs, time_decimals=global_cfg.time_decimal_places
+                )
+                exported_csvs.append(csv_path_opt)
+            updated_files.append(txt_path)
+            layer_updates.append(summarize_layer_vectors(pid, lyr, layer_vecs, active_vecs))
 
-    refresh_manifest_layer_summaries(abs_proj, layer_updates)
-    audit_report = audit_project_directory(
-        abs_proj,
-        global_cfg.base_plate_x_mm,
-        global_cfg.base_plate_y_mm,
-        min_spot_dwell_by_part={p.part_id: p.min_spot_dwell_s for p in eff_parts},
-        write_report=False,
-    )
-    if warnings:
-        audit_report.warnings.extend(warnings)
-    vis_dir = os.path.join(laser1_dir, "VisualOutput")
-    audit_report.report_path = _write_audit_reports(
-        abs_proj,
-        vis_dir,
-        audit_report.passed,
-        audit_report.checked_files,
-        audit_report.total_vectors,
-        audit_report.line_vectors,
-        audit_report.spot_vectors,
-        audit_report.errors,
-        audit_report.warnings,
-    )
+        guard.backup(os.path.join(abs_proj, "manifest.json"))
+        refresh_manifest_layer_summaries(abs_proj, layer_updates, exported_vector_csvs=exported_csvs or None)
+        audit_report = audit_project_directory(
+            abs_proj, global_cfg.base_plate_x_mm, global_cfg.base_plate_y_mm,
+            min_spot_dwell_by_part={p.part_id: p.min_spot_dwell_s for p in eff_parts},
+            write_report=False,
+        )
+        if warnings:
+            audit_report.warnings.extend(warnings)
+        vis_dir = os.path.join(laser1_dir, "VisualOutput")
+        for rp in (os.path.join(abs_proj, "audit_report.json"), os.path.join(vis_dir, "audit_report.json")):
+            guard.backup(rp)
+        audit_report.report_path = _write_audit_reports(
+            abs_proj, vis_dir, audit_report.passed, audit_report.checked_files, audit_report.total_vectors,
+            audit_report.line_vectors, audit_report.spot_vectors, audit_report.errors, audit_report.warnings,
+        )
+        if owns_guard:
+            if audit_report.passed:
+                guard.commit()
+            else:
+                guard.rollback()
+    except Exception:
+        if owns_guard:
+            guard.rollback()
+        raise
     return {
         "project_dir": abs_proj,
         "replanned_layers": targets,

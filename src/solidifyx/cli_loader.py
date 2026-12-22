@@ -69,6 +69,9 @@ class CliFileIndex:
     layers: List[CliLayerSpan] = field(default_factory=list)
     xy_bounds_mm: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
     xy_footprint: MultiPolygon = field(default_factory=MultiPolygon)
+    closed_entity_ids: List[int] = field(default_factory=list)
+    has_open_polylines: bool = False
+    has_hatches: bool = False
 
     @property
     def center_xy_mm(self) -> Tuple[float, float]:
@@ -228,6 +231,9 @@ def index_cli_file(file_path: str) -> CliFileIndex:
     xmin, ymin = float("inf"), float("inf")
     xmax, ymax = float("-inf"), float("-inf")
     seen_chunks: Set[bytes] = set()
+    closed_ids: Set[int] = set()
+    has_open = False
+    has_hatch = False
 
     for sp in spans:
         chunk = raw_bytes[sp.start_offset : sp.end_offset]
@@ -236,11 +242,17 @@ def index_cli_file(file_path: str) -> CliFileIndex:
             continue
         seen_chunks.add(chunk_sig)
         if is_binary:
-            closed, open_pl, hatches = _parse_binary_layer_payload(chunk, units_mm)
+            closed, open_pl, hatches = _parse_binary_layer_payload(
+                chunk, units_mm, out_closed_ids=closed_ids
+            )
         else:
             closed, open_pl, hatches = _parse_ascii_layer_payload(
-                chunk.decode("ascii", errors="ignore"), units_mm
+                chunk.decode("ascii", errors="ignore"), units_mm, out_closed_ids=closed_ids
             )
+        if open_pl:
+            has_open = True
+        if hatches:
+            has_hatch = True
         for ring in closed + open_pl:
             for x, y in ring:
                 xmin = min(xmin, x)
@@ -277,6 +289,9 @@ def index_cli_file(file_path: str) -> CliFileIndex:
         layers=spans,
         xy_bounds_mm=bounds,
         xy_footprint=xy_footprint,
+        closed_entity_ids=sorted(closed_ids),
+        has_open_polylines=has_open,
+        has_hatches=has_hatch,
     )
 
 
@@ -440,27 +455,6 @@ def inspect_cli_summary(
     else:
         thick_um = float(fallback_thickness_um)
 
-    closed_ids: Set[int] = set()
-    has_open = False
-    has_hatch = False
-
-    with open(idx.file_path, "rb") as f:
-        for sp in idx.layers:
-            f.seek(sp.start_offset)
-            chunk = f.read(sp.end_offset - sp.start_offset)
-            if idx.is_binary:
-                _, open_pl, hatches = parse_binary_layer_payload(
-                    chunk, idx.units_mm, out_closed_ids=closed_ids
-                )
-            else:
-                _, open_pl, hatches = parse_ascii_layer_payload(
-                    chunk.decode("ascii", errors="ignore"), idx.units_mm, out_closed_ids=closed_ids
-                )
-            if open_pl:
-                has_open = True
-            if hatches:
-                has_hatch = True
-
     xmin, ymin, xmax, ymax = idx.xy_bounds_mm
     return CliInspectionSummary(
         file_path=idx.file_path,
@@ -473,7 +467,7 @@ def inspect_cli_summary(
         xy_bounds_mm=idx.xy_bounds_mm,
         size_x_mm=round(max(0.0, xmax - xmin), 3),
         size_y_mm=round(max(0.0, ymax - ymin), 3),
-        closed_entity_ids=sorted(closed_ids),
-        has_open_polylines=has_open,
-        has_hatches=has_hatch,
+        closed_entity_ids=list(idx.closed_entity_ids),
+        has_open_polylines=idx.has_open_polylines,
+        has_hatches=idx.has_hatches,
     )

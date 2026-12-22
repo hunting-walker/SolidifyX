@@ -225,13 +225,15 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     };
 
     useEffect(() => {
-      void fetchPresets().then((r) => setPresets(r.presets)).catch(() => undefined);
+      void fetchPresets()
+        .then((r) => setPresets(r.presets))
+        .catch((e) => onLog("ERROR", `加载工艺预设列表失败: ${e instanceof Error ? e.message : String(e)}`));
       void fetchConfigSchema()
         .then((sch) => {
           setGroups(sch.groups);
           setPartFields(sch.part_fields);
         })
-        .catch(() => undefined);
+        .catch((e) => onLog("ERROR", `加载配置参数 Schema 失败: ${e instanceof Error ? e.message : String(e)}`));
       lastOwnCsvPathRef.current = initialCsvPath;
       void loadFromPathOrDefault(initialCsvPath);
     }, []);
@@ -389,7 +391,11 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       try {
         const info = await inspectCliFile(cliPath, csvPath);
         const baseTemplate = nextParts[activeIdx] || currentPart || (await fetchDefaultConfig()).parts[0];
-        const presetRes = await applyPresetToPartConfig({ ...baseTemplate }, selectedPreset || "adaptive_line");
+        const presetRes = await applyPresetToPartConfig(
+          { ...baseTemplate },
+          selectedPreset || "adaptive_line",
+          globalCfg?.time_decimal_places
+        );
         const insertedIdx = partsLengthRef.current;
         setParts((prev) => {
           const newPart: PartConfigForm = {
@@ -480,7 +486,11 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       const presetToApply = selectedPreset;
       setBusy(true);
       try {
-        const res = await applyPresetToPartConfig(targetPart, presetToApply);
+        const res = await applyPresetToPartConfig(
+          targetPart,
+          presetToApply,
+          globalCfg?.time_decimal_places
+        );
         setParts((prev) =>
           prev.map((p) =>
             p.part_id === targetPartId

@@ -8,25 +8,25 @@ from collections import Counter
 from typing import Literal, Optional, Sequence, Tuple
 
 from .cli_loader import inspect_cli_summary
+from .io_utils import validate_local_path_safe
 
 _PLATE_TIERS_MM: Tuple[float, ...] = (120.0, 150.0, 200.0, 250.0, 300.0, 400.0, 500.0)
 
 
 def resolve_path_against_csv(raw_path: str, csv_path: str = "") -> str:
-    """将可能相对 CSV 所在目录的路径解析为标准化绝对路径；空串保持为空。"""
-    cleaned = raw_path.replace('"', "").strip()
+    """将可能相对 CSV 所在目录的路径解析为标准化安全绝对路径；空串保持为空。"""
+    cleaned = str(raw_path or "").replace('"', "").strip()
     if not cleaned:
         return ""
-    if os.path.isabs(cleaned) or cleaned.startswith(("\\\\", "//")):
-        return os.path.abspath(cleaned)
-    if len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha():
-        return os.path.abspath(cleaned)
-    if csv_path.strip():
+    validate_local_path_safe(cleaned, allow_empty=False)
+    is_drive_abs = len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha()
+    if os.path.isabs(cleaned) or is_drive_abs:
+        return validate_local_path_safe(cleaned, allow_empty=False)
+    if csv_path and csv_path.strip():
         csv_dir = os.path.dirname(os.path.abspath(csv_path))
-        cand = os.path.abspath(os.path.join(csv_dir, cleaned))
-        if os.path.exists(cand) or not os.path.exists(cleaned):
-            return cand
-    return os.path.abspath(cleaned)
+        cand = os.path.join(csv_dir, cleaned)
+        return validate_local_path_safe(cand, allow_empty=False)
+    return validate_local_path_safe(cleaned, allow_empty=False)
 
 
 def normalize_path_for_csv(

@@ -366,6 +366,12 @@ export function colorForVector(
 }
 
 export function pointInRing2D(px: number, py: number, ring: [number, number][]): boolean {
+  const tolSq = 1e-12;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if (distToSegmentSq2D(px, py, xj, yj, xi, yi) <= tolSq) return true;
+  }
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     const [xi, yi] = ring[i];
