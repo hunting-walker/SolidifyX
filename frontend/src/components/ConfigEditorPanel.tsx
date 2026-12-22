@@ -1,14 +1,18 @@
 import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import {
   applyPresetToPartConfig,
+  deleteUserPreset,
+  exportUserPreset,
   fetchConfigSchema,
   fetchDefaultConfig,
   fetchPresets,
   generateDoeGrid,
+  importUserPreset,
   inspectCliFile,
   loadCsvConfig,
   previewConfigLayout,
   saveCsvConfig,
+  saveUserPreset,
 } from "../api";
 import type {
   CliInspectResponse,
@@ -28,6 +32,7 @@ import { IconAlert, IconChevronLeft } from "./Icons";
 import { DoeGeneratorSection } from "./config/DoeGeneratorSection";
 import { GLOBAL_ADVANCED_FIELDS, GlobalConfigCard } from "./config/GlobalConfigCard";
 import { SchemaFieldControl } from "./config/SchemaFieldControl";
+import { UserPresetBar } from "./config/UserPresetBar";
 import {
   buildLayoutGeomKey,
   isFieldVisible,
@@ -45,6 +50,10 @@ interface ConfigEditorPanelProps {
   initialCsvPath: string;
   width?: number;
   hidden?: boolean;
+  defaultPathMode?: "relative" | "absolute";
+  lastBrowseDir?: string;
+  onDefaultPathModeChange?: (mode: "relative" | "absolute") => void;
+  onBrowseDirUsed?: (dir: string) => void;
   onClose: () => void;
   onLayoutPreviewChange?: (preview: LayoutPreviewResponse, fitTop?: boolean) => void;
   onActivePartIdChange?: (partId: number) => void;
@@ -67,6 +76,10 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       initialCsvPath,
       width,
       hidden = false,
+      defaultPathMode = "relative",
+      lastBrowseDir,
+      onDefaultPathModeChange,
+      onBrowseDirUsed,
       onClose,
       onLayoutPreviewChange,
       onActivePartIdChange,
@@ -82,7 +95,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     const [activeIdx, setActiveIdx] = useState(0);
     const [presets, setPresets] = useState<PresetOption[]>([]);
     const [selectedPreset, setSelectedPreset] = useState("adaptive_line");
-    const [pathMode, setPathMode] = useState<"relative" | "absolute">("relative");
+    const [pathMode, setPathMode] = useState<"relative" | "absolute">(defaultPathMode);
     const [cliInfo, setCliInfo] = useState<CliInspectResponse | null>(null);
     const [pickerTarget, setPickerTarget] = useState<{
       mode: FsPickerMode;
@@ -477,6 +490,108 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       setActiveIdx(Math.max(0, activeIdx - 1));
     };
 
+    useEffect(() => {
+      setPathMode(defaultPathMode);
+    }, [defaultPathMode]);
+
+    const handleSaveUserPreset = async (label: string, description: string) => {
+      if (!currentPart || busy) return;
+      const { nextParts } = flushDraftsToConfig();
+      const targetPart = nextParts[activeIdx] || currentPart;
+      setBusy(true);
+      try {
+        const res = await saveUserPreset({
+          label,
+          description,
+          base_preset: selectedPreset,
+          fields: targetPart as unknown as Record<string, unknown>,
+          overwrite: true,
+        });
+        setPresets(res.presets);
+        setSelectedPreset(res.preset.key);
+        onLog("INFO", `已保存自定义工艺预设「${res.preset.label}」(${res.preset.key})`);
+      } catch (e) {
+        onLog("ERROR", `保存自定义预设失败: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    const handleDeleteUserPreset = (preset: PresetOption) => {
+      setPendingConfirm({
+        title: "删除自定义预设",
+        message: `确认从 ~/.solidifyx/presets 永久删除预设「${preset.label}」？已生成的工程 CSV 不受影响。`,
+        confirmLabel: "删除",
+        danger: true,
+        action: () => {
+          void (async () => {
+            setBusy(true);
+            try {
+              const res = await deleteUserPreset(preset.key);
+              setPresets(res.presets);
+              setSelectedPreset("adaptive_line");
+              onLog("INFO", `已删除自定义预设「${preset.label}」`);
+            } catch (e) {
+              onLog("ERROR", `删除自定义预设失败: ${e instanceof Error ? e.message : String(e)}`);
+            } finally {
+              setBusy(false);
+            }
+          })();
+        },
+      });
+    };
+
+    const handleExportPreset = async (presetKey: string) => {
+      try {
+        const bundle = await exportUserPreset(presetKey);
+        const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${bundle.preset.slug || "preset"}.solidifyx-preset.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        onLog("INFO", `已导出预设包: ${a.download}`);
+      } catch (e) {
+        onLog("ERROR", `导出预设失败: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    };
+
+    const runImportBundle = async (bundle: Record<string, unknown>, overwrite: boolean) => {
+      setBusy(true);
+      try {
+        const res = await importUserPreset(bundle, overwrite);
+        setPresets(res.presets);
+        setSelectedPreset(res.preset.key);
+        onLog("INFO", `已导入自定义预设「${res.preset.label}」(${res.preset.key})`);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (!overwrite && msg.startsWith("409")) {
+          setPendingConfirm({
+            title: "预设标识已存在",
+            message: "已存在同名自定义预设，是否用导入文件覆盖？",
+            confirmLabel: "覆盖导入",
+            danger: true,
+            action: () => void runImportBundle(bundle, true),
+          });
+        } else {
+          onLog("ERROR", `导入预设失败: ${msg}`);
+        }
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    const handleImportPresetFile = (file: File) => {
+      void file
+        .text()
+        .then((txt) => JSON.parse(txt) as Record<string, unknown>)
+        .then((parsed) => runImportBundle(parsed, false))
+        .catch((e) => onLog("ERROR", `读取预设 JSON 失败: ${e instanceof Error ? e.message : String(e)}`));
+    };
+
     const handleApplyPreset = async () => {
       if (!currentPart || busy) return;
       const { nextParts } = flushDraftsToConfig();
@@ -863,18 +978,17 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
               </div>
             )}
 
-            <div className="input-group">
-              <select value={selectedPreset} onChange={(e) => setSelectedPreset(e.target.value)}>
-                {presets.map((pr) => (
-                  <option key={pr.key} value={pr.key}>
-                    {pr.label}
-                  </option>
-                ))}
-              </select>
-              <button className="btn" disabled={busy} style={{ whiteSpace: "nowrap" }} onClick={() => void handleApplyPreset()}>
-                应用预设
-              </button>
-            </div>
+            <UserPresetBar
+              presets={presets}
+              selectedPreset={selectedPreset}
+              busy={busy}
+              onSelectPreset={setSelectedPreset}
+              onApplyPreset={() => void handleApplyPreset()}
+              onSavePreset={handleSaveUserPreset}
+              onDeletePreset={handleDeleteUserPreset}
+              onExportPreset={(k) => void handleExportPreset(k)}
+              onImportPresetFile={handleImportPresetFile}
+            />
 
             {groups.length > 0 && (
               <>
@@ -971,7 +1085,11 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
             <select
               style={{ width: 150, padding: "2px 6px", fontSize: 11 }}
               value={pathMode}
-              onChange={(e) => setPathMode(e.target.value as "relative" | "absolute")}
+              onChange={(e) => {
+                const nextMode = e.target.value as "relative" | "absolute";
+                setPathMode(nextMode);
+                onDefaultPathModeChange?.(nextMode);
+              }}
             >
               <option value="relative">相对路径（推荐）</option>
               <option value="absolute">绝对路径</option>
@@ -1023,19 +1141,21 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
             mode={pickerTarget.mode}
             initialPath={
               pickerTarget.target === "cli_cur"
-                ? currentPart.cli_file_path || csvPath
+                ? currentPart.cli_file_path || lastBrowseDir || csvPath
                 : pickerTarget.target === "support_cur"
-                  ? currentPart.support_cli_file_path || currentPart.cli_file_path || csvPath
+                  ? currentPart.support_cli_file_path || currentPart.cli_file_path || lastBrowseDir || csvPath
                   : pickerTarget.target === "cli_add"
-                    ? currentPart.cli_file_path || csvPath
+                    ? currentPart.cli_file_path || lastBrowseDir || csvPath
                     : pickerTarget.target === "rules_cur"
-                      ? currentPart.override_rules_path || csvPath
-                      : csvPath
+                      ? currentPart.override_rules_path || lastBrowseDir || csvPath
+                      : lastBrowseDir || csvPath
             }
             onClose={() => setPickerTarget(null)}
             onSelect={(sel) => {
               const tgt = pickerTarget.target;
               setPickerTarget(null);
+              const parentDir = sel.replace(/[\\/][^\\/]+$/, "");
+              if (parentDir && parentDir !== sel) onBrowseDirUsed?.(parentDir);
               if (tgt === "csv_load") void loadFromPathOrDefault(sel);
               else if (tgt === "csv_save") setCsvPath(sel);
               else if (tgt === "cli_add") void handleAddCliPart(sel);

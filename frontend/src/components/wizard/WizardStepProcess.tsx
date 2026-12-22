@@ -51,11 +51,34 @@ export const WizardStepProcess: React.FC<WizardStepProcessProps> = ({
     <div className="field-row">
       <label>工艺预设</label>
       <select value={presetKey} onChange={(e) => onSelectPreset(e.target.value)}>
-        {presets.map((pr) => (
-          <option key={pr.key} value={pr.key}>
-            {pr.label}
-          </option>
-        ))}
+        {presets.some((p) => p.builtin === false) ? (
+          <>
+            <optgroup label="内置工艺预设">
+              {presets
+                .filter((pr) => pr.builtin !== false)
+                .map((pr) => (
+                  <option key={pr.key} value={pr.key}>
+                    {pr.label}
+                  </option>
+                ))}
+            </optgroup>
+            <optgroup label="我的自定义预设 (~/.solidifyx)">
+              {presets
+                .filter((pr) => pr.builtin === false)
+                .map((pr) => (
+                  <option key={pr.key} value={pr.key}>
+                    {pr.label}
+                  </option>
+                ))}
+            </optgroup>
+          </>
+        ) : (
+          presets.map((pr) => (
+            <option key={pr.key} value={pr.key}>
+              {pr.label}
+            </option>
+          ))
+        )}
       </select>
     </div>
     <div className="grid-2" style={{ gap: 10 }}>

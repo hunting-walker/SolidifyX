@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 from ..cli_loader import inspect_cli_summary
 from ..csv_parser import parse_csv_config
-from ..csv_presets import DEFAULT_PRESET_KEY, apply_preset_to_part, resolve_preset_key
+from ..csv_presets import DEFAULT_PRESET_KEY, apply_preset_to_part
 from ..csv_schema import CSV_KEY_TO_FIELD
 from ..csv_serializer import (
     clone_part_as_doe_grid,
@@ -26,6 +26,7 @@ from ..path_utils import (
     normalize_path_for_csv,
     resolve_path_against_csv,
 )
+from ..user_store import apply_any_preset_to_part, load_user_preferences
 from ..version_info import get_resource_root
 from .serializers import preview_csv_layout
 
@@ -147,8 +148,9 @@ def get_default_config_payload() -> Dict[str, Any]:
     )
     apply_preset_to_part(p1, DEFAULT_PRESET_KEY)
     p1.export_editable_vectors = "all"
+    default_out = load_user_preferences().get("default_output_dir") or "output"
     return {
-        "csv_path": os.path.abspath(os.path.join("output", "custom_project_config.csv")),
+        "csv_path": os.path.abspath(os.path.join(default_out, "custom_project_config.csv")),
         "global_config": asdict(gcfg),
         "parts": [asdict(p1)],
     }
@@ -311,11 +313,10 @@ def apply_preset_payload(
     preset_key: str,
     time_decimal_places: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """为单个零件表单应用指定工艺预设（兼容历史别名）并返回更新后的字段对象。"""
-    canonical_key = resolve_preset_key(preset_key)
+    """为单个零件表单应用内置或自定义工艺预设并返回更新后的字段对象。"""
     pid = max(1, int(float(part_data.get("part_id", 1))))
     part = dict_to_part_config(part_data, part_id=pid)
-    apply_preset_to_part(part, canonical_key, time_decimal_places=time_decimal_places)
+    apply_any_preset_to_part(part, preset_key, time_decimal_places=time_decimal_places)
     return {"part": asdict(part)}
 
 

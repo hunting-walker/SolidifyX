@@ -1,6 +1,6 @@
 import React from "react";
 import type { ProjectOpenResponse, ViewMode } from "../types";
-import { IconBox, IconPlay, IconPower } from "./Icons";
+import { IconBox, IconPlay, IconPower, IconSliders } from "./Icons";
 
 interface WorkbenchTopbarProps {
   version: string;
@@ -11,6 +11,7 @@ interface WorkbenchTopbarProps {
   shuttingDown: boolean;
   onViewModeChange: (m: ViewMode) => void;
   onStartBuild: () => void;
+  onOpenPrefs: () => void;
   onRequestShutdown: () => void;
 }
 
@@ -23,6 +24,7 @@ export const WorkbenchTopbar: React.FC<WorkbenchTopbarProps> = ({
   shuttingDown,
   onViewModeChange,
   onStartBuild,
+  onOpenPrefs,
   onRequestShutdown,
 }) => {
   const totalLayers = Math.max(1, project?.manifest.total_layers || 1);
@@ -69,6 +71,11 @@ export const WorkbenchTopbar: React.FC<WorkbenchTopbarProps> = ({
               ? `编译 ${buildProgress.done}/${buildProgress.total}`
               : "编译中..."
             : "开始编译"}
+        </button>
+
+        <button className="btn" onClick={onOpenPrefs} title="打开工作台偏好设置 (~/.solidifyx)">
+          <IconSliders size={13} />
+          偏好
         </button>
 
         <button

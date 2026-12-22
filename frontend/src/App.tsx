@@ -4,9 +4,14 @@ import {
   fetchHealth,
   fetchLayerData,
   fetchLayoutPreview,
+  fetchUserState,
   openProjectDir,
+  recordRecentItem,
+  removeRecentItem,
+  resetUserPreferences,
   shutdownServer,
   startBuildJob,
+  updateUserPreferences,
 } from "./api";
 import { ConfigEditorPanel, type ConfigEditorHandle } from "./components/ConfigEditorPanel";
 import { ConfirmModal } from "./components/ConfirmModal";
@@ -19,6 +24,7 @@ import { NewProjectWizardModal } from "./components/NewProjectWizardModal";
 import { ProjectSidebarPanel } from "./components/ProjectSidebarPanel";
 import { RightWorkbenchDrawer, type RightDrawerTab } from "./components/RightWorkbenchDrawer";
 import { ThreeViewport, vectorKeyOf, type ViewportHandle } from "./components/ThreeViewport";
+import { UserPrefsModal } from "./components/UserPrefsModal";
 import { WorkbenchTopbar } from "./components/WorkbenchTopbar";
 import type {
   CameraPreset,
@@ -28,10 +34,12 @@ import type {
   LogEntry,
   PickedVectorInfo,
   ProjectOpenResponse,
+  RecentState,
   RoiBoxLocal,
   RoiDrawTool,
   SchemeMetrics,
   StackMode,
+  UserPreferences,
   ViewMode,
   ZoneKey,
 } from "./types";
@@ -62,6 +70,15 @@ export const App: React.FC = () => {
   } | null>(null);
   const [shuttingDown, setShuttingDown] = useState(false);
   const [confirmExitOpen, setConfirmExitOpen] = useState(false);
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [userHomeDir, setUserHomeDir] = useState("");
+  const [logsDir, setLogsDir] = useState("");
+  const [userPrefs, setUserPrefs] = useState<UserPreferences | null>(null);
+  const [recentState, setRecentState] = useState<RecentState | null>(null);
+  const [defaultPathMode, setDefaultPathMode] = useState<"relative" | "absolute">("relative");
+  const [lastBrowseDir, setLastBrowseDir] = useState("");
+  const prefsHydratedRef = useRef(false);
+  const savePrefsTimerRef = useRef<number | null>(null);
 
   const [version, setVersion] = useState("2.0.0");
   const [samplesDir, setSamplesDir] = useState("");
@@ -173,6 +190,9 @@ export const App: React.FC = () => {
         pushLog("INFO", `工程包含 ${maxLyr} 层（> 50 层大件），已默认进入「单层查看」模式以优化加载速度`);
       }
       requestViewportFit(viewModeRef.current === "2d" ? "top" : "iso", "toolpath");
+      void fetchUserState()
+        .then((st) => setRecentState(st.recent))
+        .catch(() => undefined);
     } catch (e) {
       pushLog("ERROR", `打开工程失败: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -181,14 +201,48 @@ export const App: React.FC = () => {
   useEffect(() => {
     void (async () => {
       try {
-        const h = await fetchHealth();
+        const [h, ust] = await Promise.all([
+          fetchHealth(),
+          fetchUserState().catch(() => null),
+        ]);
         setVersion(h.version);
         if (h.samples_dir) setSamplesDir(h.samples_dir);
-        if (h.default_template_csv) {
+        if (h.user_home_dir) setUserHomeDir(h.user_home_dir);
+        let preferredCsv = h.default_template_csv || "";
+        if (ust) {
+          setUserHomeDir(ust.user_home_dir);
+          setLogsDir(ust.logs_dir);
+          setUserPrefs(ust.preferences);
+          setRecentState(ust.recent);
+          const p = ust.preferences;
+          if (p.default_output_dir) setOutputRoot(p.default_output_dir);
+          if (p.last_browse_dir) setLastBrowseDir(p.last_browse_dir);
+          setDefaultPathMode(p.path_mode);
+          setAllowCollision(p.allow_collision);
+          setExportAllSemantics(p.export_all_semantics);
+          setSidebarWidth(p.sidebar_width);
+          setViewMode(p.viewport.view_mode);
+          setStackMode(p.viewport.stack_mode);
+          setColorMode(p.viewport.color_mode);
+          setZScale(p.viewport.z_scale);
+          setGhostPrev(p.viewport.ghost_prev);
+          setLowerOpacity(p.viewport.lower_opacity);
+          setLowerContourOnly(p.viewport.lower_contour_only);
+          setShowSpots(p.viewport.show_spots);
+          setShowJumps(p.viewport.show_jumps);
+          setShowArrows(p.viewport.show_arrows);
+          setShowChamberEnvelope(p.viewport.show_chamber_envelope);
+          const recentCsv = ust.recent.csvs.find((c) => c.exists);
+          if (recentCsv) preferredCsv = recentCsv.path;
+        }
+        if (preferredCsv) {
           setCsvPath((prev) =>
-            prev === "templates/SolidifyX_v2.0_Template.csv" ? h.default_template_csv! : prev
+            prev === "templates/SolidifyX_v2.0_Template.csv" ? preferredCsv : prev
           );
         }
+        window.setTimeout(() => {
+          prefsHydratedRef.current = true;
+        }, 0);
         const qp = new URLSearchParams(window.location.search).get("project");
         const initProj = qp || h.initial_project_dir;
         if (initProj) await loadOpenedProject(initProj);
@@ -198,6 +252,55 @@ export const App: React.FC = () => {
       }
     })();
   }, []);
+
+  useEffect(() => {
+    if (!prefsHydratedRef.current) return;
+    if (savePrefsTimerRef.current !== null) window.clearTimeout(savePrefsTimerRef.current);
+    savePrefsTimerRef.current = window.setTimeout(() => {
+      void updateUserPreferences({
+        last_browse_dir: lastBrowseDir,
+        path_mode: defaultPathMode,
+        allow_collision: allowCollision,
+        export_all_semantics: exportAllSemantics,
+        sidebar_width: sidebarWidth,
+        viewport: {
+          view_mode: viewMode,
+          stack_mode: stackMode,
+          color_mode: colorMode,
+          z_scale: zScale,
+          ghost_prev: ghostPrev,
+          lower_opacity: lowerOpacity,
+          lower_contour_only: lowerContourOnly,
+          show_spots: showSpots,
+          show_jumps: showJumps,
+          show_arrows: showArrows,
+          show_chamber_envelope: showChamberEnvelope,
+        },
+      })
+        .then((res) => setUserPrefs(res.preferences))
+        .catch(() => undefined);
+    }, 500);
+    return () => {
+      if (savePrefsTimerRef.current !== null) window.clearTimeout(savePrefsTimerRef.current);
+    };
+  }, [
+    lastBrowseDir,
+    defaultPathMode,
+    allowCollision,
+    exportAllSemantics,
+    sidebarWidth,
+    viewMode,
+    stackMode,
+    colorMode,
+    zScale,
+    ghostPrev,
+    lowerOpacity,
+    lowerContourOnly,
+    showSpots,
+    showJumps,
+    showArrows,
+    showChamberEnvelope,
+  ]);
 
   const fetchLowerContourOnly = stackMode === "cutaway3d" && lowerContourOnly;
   const totalLayers = Math.max(1, project?.manifest.total_layers || 1);
@@ -541,6 +644,7 @@ export const App: React.FC = () => {
         shuttingDown={shuttingDown}
         onViewModeChange={setViewMode}
         onStartBuild={() => void handleStartBuild()}
+        onOpenPrefs={() => setPrefsOpen(true)}
         onRequestShutdown={() => setConfirmExitOpen(true)}
       />
 
@@ -561,6 +665,10 @@ export const App: React.FC = () => {
             width={sidebarWidth}
             hidden={leftCollapsed}
             initialCsvPath={csvPath}
+            defaultPathMode={defaultPathMode}
+            lastBrowseDir={lastBrowseDir}
+            onDefaultPathModeChange={setDefaultPathMode}
+            onBrowseDirUsed={setLastBrowseDir}
             onClose={() => {
               if (project) {
                 setRailSection("inspect");
@@ -581,6 +689,7 @@ export const App: React.FC = () => {
             }}
             onConfigSaved={(res) => {
               setCsvPath(res.csv_path);
+              void fetchUserState().then((st) => setRecentState(st.recent)).catch(() => undefined);
               if (res.layout_preview) {
                 setLayoutPreview(res.layout_preview);
                 setDisplayMode("layout");
@@ -608,6 +717,7 @@ export const App: React.FC = () => {
             projectName={projectName}
             allowCollision={allowCollision}
             exportAllSemantics={exportAllSemantics}
+            recent={recentState}
             onCsvPathChange={setCsvPath}
             onOutputRootChange={setOutputRoot}
             onProjectNameChange={setProjectName}
@@ -629,6 +739,18 @@ export const App: React.FC = () => {
             onOpenEval={() => {
               setRightOpen(true);
               setRightTab("eval");
+            }}
+            onOpenRecentProject={(p) => void loadOpenedProject(p)}
+            onSelectRecentCsv={(p) => {
+              setCsvPath(p);
+              void recordRecentItem("csv", p).then((r) => setRecentState(r.recent)).catch(() => undefined);
+              pushLog("INFO", `已选定配置 CSV: ${p}`);
+            }}
+            onRemoveRecent={(kind, p) => {
+              void removeRecentItem(kind, p).then((r) => setRecentState(r.recent)).catch(() => undefined);
+            }}
+            onClearRecent={() => {
+              void removeRecentItem("all").then((r) => setRecentState(r.recent)).catch(() => undefined);
             }}
           />
         )}
@@ -919,16 +1041,58 @@ export const App: React.FC = () => {
       {pickerMode && (
         <FsPickerModal
           mode={pickerMode}
-          initialPath={pickerMode === "project" ? project?.project_dir || outputRoot : undefined}
+          initialPath={pickerMode === "project" ? project?.project_dir || outputRoot : lastBrowseDir || undefined}
           onClose={() => setPickerMode(null)}
           onSelect={(selected) => {
             setPickerMode(null);
+            const parentDir = selected.replace(/[\\/][^\\/]+$/, "");
+            if (parentDir && parentDir !== selected) setLastBrowseDir(parentDir);
             if (pickerMode === "csv") {
               setCsvPath(selected);
+              void recordRecentItem("csv", selected).then((r) => setRecentState(r.recent)).catch(() => undefined);
               pushLog("INFO", `已选定配置 CSV: ${selected}`);
             } else {
               void loadOpenedProject(selected);
             }
+          }}
+        />
+      )}
+
+      {userPrefs && (
+        <UserPrefsModal
+          open={prefsOpen}
+          userHomeDir={userHomeDir}
+          logsDir={logsDir}
+          preferences={userPrefs}
+          onClose={() => setPrefsOpen(false)}
+          onSave={async (patch) => {
+            const res = await updateUserPreferences(patch);
+            setUserPrefs(res.preferences);
+            if (res.preferences.default_output_dir) setOutputRoot(res.preferences.default_output_dir);
+            else setOutputRoot("output");
+            setDefaultPathMode(res.preferences.path_mode);
+            pushLog("INFO", "已保存工作台偏好设置至 ~/.solidifyx/preferences.json");
+          }}
+          onReset={async () => {
+            const res = await resetUserPreferences();
+            setUserPrefs(res.preferences);
+            setOutputRoot("output");
+            setDefaultPathMode(res.preferences.path_mode);
+            setAllowCollision(res.preferences.allow_collision);
+            setExportAllSemantics(res.preferences.export_all_semantics);
+            setSidebarWidth(res.preferences.sidebar_width);
+            setViewMode(res.preferences.viewport.view_mode);
+            setStackMode(res.preferences.viewport.stack_mode);
+            setColorMode(res.preferences.viewport.color_mode);
+            setZScale(res.preferences.viewport.z_scale);
+            setGhostPrev(res.preferences.viewport.ghost_prev);
+            setLowerOpacity(res.preferences.viewport.lower_opacity);
+            setLowerContourOnly(res.preferences.viewport.lower_contour_only);
+            setShowSpots(res.preferences.viewport.show_spots);
+            setShowJumps(res.preferences.viewport.show_jumps);
+            setShowArrows(res.preferences.viewport.show_arrows);
+            setShowChamberEnvelope(res.preferences.viewport.show_chamber_envelope);
+            pushLog("INFO", "已恢复默认工作台偏好设置");
           }}
         />
       )}
@@ -942,6 +1106,7 @@ export const App: React.FC = () => {
           onCreatedForEdit={(res) => {
             setWizardOpen(false);
             setCsvPath(res.csv_path);
+            void fetchUserState().then((st) => setRecentState(st.recent)).catch(() => undefined);
             setProjectName("");
             setLayoutPreview(res.layout_preview);
             setDisplayMode("layout");
@@ -954,6 +1119,7 @@ export const App: React.FC = () => {
           onCreatedForBuild={(res) => {
             setWizardOpen(false);
             setCsvPath(res.csv_path);
+            void fetchUserState().then((st) => setRecentState(st.recent)).catch(() => undefined);
             setProjectName("");
             setLayoutPreview(res.layout_preview);
             setDisplayMode("layout");

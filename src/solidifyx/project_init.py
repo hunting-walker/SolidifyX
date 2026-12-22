@@ -11,7 +11,7 @@ from dataclasses import asdict
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 from .cli_loader import inspect_cli_summary
-from .csv_presets import DEFAULT_PRESET_KEY, apply_preset_to_part, resolve_preset_key
+from .csv_presets import DEFAULT_PRESET_KEY, apply_preset_fields_to_part, apply_preset_to_part, resolve_preset_key
 from .csv_serializer import (
     clone_part_as_doe_grid,
     serialize_project_csv,
@@ -277,11 +277,13 @@ def build_project_draft_from_cli_specs(
     quick_overrides: Optional[Dict[str, Any]] = None,
     gap_x_mm: float = 5.0,
     gap_y_mm: float = 5.0,
+    custom_preset_fields: Optional[Dict[str, Any]] = None,
 ) -> Tuple[GlobalConfig, List[PartConfig]]:
     """纯内存校验 `.cli` 规格列表、合并支撑包围盒并构建排布后的 `(GlobalConfig, List[PartConfig])`。"""
     if not parts_specs:
         raise ValueError("parts_specs 不能为空，至少需要 1 个 .cli 零件。")
-    preset_key = resolve_preset_key(preset_key)
+    if custom_preset_fields is None:
+        preset_key = resolve_preset_key(preset_key)
     if layout_mode == "doe_grid" and len(parts_specs) != 1:
         raise ValueError("doe_grid 阵列模式仅支持基于单个实体零件生成。")
 
@@ -322,7 +324,10 @@ def build_project_draft_from_cli_specs(
             coordinate_mode="keep_magics",
             export_editable_vectors="all",
         )
-        apply_preset_to_part(p, preset_key)
+        if custom_preset_fields is not None:
+            apply_preset_fields_to_part(p, custom_preset_fields)
+        else:
+            apply_preset_to_part(p, preset_key)
         p.export_editable_vectors = "all"
         if quick_overrides:
             _apply_quick_overrides(p, quick_overrides)
@@ -372,18 +377,14 @@ def preview_project_from_cli_specs(
     quick_overrides: Optional[Dict[str, Any]] = None,
     gap_x_mm: float = 5.0,
     gap_y_mm: float = 5.0,
+    custom_preset_fields: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """纯内存无写盘计算向导步骤 2 所需的排布预览与校验结果。"""
     gcfg, final_parts = build_project_draft_from_cli_specs(
-        parts_specs=parts_specs,
-        layout_mode=layout_mode,
-        doe_params=doe_params,
-        preset_key=preset_key,
-        plate_xy_mm=plate_xy_mm,
-        layer_thickness_um=layer_thickness_um,
-        quick_overrides=quick_overrides,
-        gap_x_mm=gap_x_mm,
-        gap_y_mm=gap_y_mm,
+        parts_specs=parts_specs, layout_mode=layout_mode, doe_params=doe_params,
+        preset_key=preset_key, plate_xy_mm=plate_xy_mm, layer_thickness_um=layer_thickness_um,
+        quick_overrides=quick_overrides, gap_x_mm=gap_x_mm, gap_y_mm=gap_y_mm,
+        custom_preset_fields=custom_preset_fields,
     )
     return {
         "global_config": asdict(gcfg),
@@ -407,12 +408,14 @@ def create_project_from_cli_specs(
     gap_x_mm: float = 5.0,
     gap_y_mm: float = 5.0,
     out_csv_path: Optional[str] = None,
+    custom_preset_fields: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """从 `.cli` 规格列表原子化创建工程配置 CSV（先全量校验再拷贝写盘，失败零残留）。"""
     gcfg, final_parts = build_project_draft_from_cli_specs(
         parts_specs=parts_specs, layout_mode=layout_mode, doe_params=doe_params,
         preset_key=preset_key, plate_xy_mm=plate_xy_mm, layer_thickness_um=layer_thickness_um,
         quick_overrides=quick_overrides, gap_x_mm=gap_x_mm, gap_y_mm=gap_y_mm,
+        custom_preset_fields=custom_preset_fields,
     )
     safe_name = sanitize_project_stem(project_name)
     target_csv = (

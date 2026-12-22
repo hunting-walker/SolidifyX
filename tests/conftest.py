@@ -60,3 +60,10 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
             "或在允许本地环回的环境中运行 Web 测试：`pytest -m web`。",
             pytrace=False,
         )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_solidifyx_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """隔离每个测试用例的 `SOLIDIFYX_HOME`，防止测试污染真实用户目录 `~/.solidifyx`。"""
+    isolated = tmp_path_factory.mktemp("solidifyx_home")
+    monkeypatch.setenv("SOLIDIFYX_HOME", str(isolated))

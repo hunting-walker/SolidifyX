@@ -11,8 +11,9 @@
 
 from __future__ import annotations
 
+from dataclasses import fields
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, FrozenSet, List, Optional
 
 from .io_utils import atomic_write_csv_rows, ceil_to_decimals
 from .models import SPOT_MELT_STRATEGIES, PartConfig
@@ -199,6 +200,57 @@ _PRESET_RESET_FIELDS = (
     "switch_create_jump_view",
 )
 
+# 自定义预设不保存/不覆盖的实例级字段（几何源、切片路径、基板坐标、层范围与导出控制）
+PRESET_EXCLUDED_FIELDS: FrozenSet[str] = frozenset({
+    "part_id",
+    "geometry_source",
+    "cli_file_path",
+    "support_cli_file_path",
+    "support_entity_ids",
+    "coordinate_mode",
+    "cx_mm",
+    "cy_mm",
+    "layer_start",
+    "layer_end",
+    "sample_size_x_mm",
+    "sample_size_y_mm",
+    "override_rules_path",
+    "export_editable_vectors",
+})
+
+
+def align_part_dwell_decimals(part: PartConfig, time_decimal_places: Optional[int]) -> None:
+    """按时间字段小数位对驻留阈值与各区点熔驻留时间执行向上量化保底。"""
+    if time_decimal_places is None:
+        return
+    td = max(0, int(time_decimal_places))
+    part.min_spot_dwell_s = ceil_to_decimals(max(part.min_spot_dwell_s, 10.0 ** (-td)), td)
+    min_d = part.min_spot_dwell_s
+    part.spot_dwell_time_s = [
+        ceil_to_decimals(max(float(d), min_d), td) for d in part.spot_dwell_time_s
+    ]
+    part.downskin_dwell_s = ceil_to_decimals(max(float(part.downskin_dwell_s), min_d), td)
+    part.upskin_dwell_s = ceil_to_decimals(max(float(part.upskin_dwell_s), min_d), td)
+    part.thinwall_dwell_s = ceil_to_decimals(max(float(part.thinwall_dwell_s), min_d), td)
+
+
+def apply_preset_fields_to_part(
+    part: PartConfig,
+    preset_fields: Dict[str, Any],
+    time_decimal_places: Optional[int] = None,
+) -> PartConfig:
+    """将自定义预设字段字典应用到 `PartConfig`（先重置所有非排除字段以杜绝旧策略残留）。"""
+    fresh = PartConfig(part_id=part.part_id, geometry_source=part.geometry_source)
+    allowed_fields = {f.name for f in fields(PartConfig) if f.name not in PRESET_EXCLUDED_FIELDS}
+    for fname in allowed_fields:
+        default_val = getattr(fresh, fname)
+        setattr(part, fname, list(default_val) if isinstance(default_val, list) else default_val)
+    for fname, val in preset_fields.items():
+        if fname in allowed_fields:
+            setattr(part, fname, list(val) if isinstance(val, list) else val)
+    align_part_dwell_decimals(part, time_decimal_places)
+    return part
+
 
 def apply_preset_to_part(
     part: PartConfig,
@@ -282,22 +334,12 @@ def apply_preset_to_part(
         part.switch_tsp_sort = 0
         part.switch_upwind_sort = 0
         part.switch_short_vec_control = 0
-    if time_decimal_places is not None:
-        td = max(0, int(time_decimal_places))
-        part.min_spot_dwell_s = ceil_to_decimals(max(part.min_spot_dwell_s, 10.0 ** (-td)), td)
-        min_d = part.min_spot_dwell_s
-        part.spot_dwell_time_s = [
-            ceil_to_decimals(max(float(d), min_d), td) for d in part.spot_dwell_time_s
-        ]
-        part.downskin_dwell_s = ceil_to_decimals(max(float(part.downskin_dwell_s), min_d), td)
-        part.upskin_dwell_s = ceil_to_decimals(max(float(part.upskin_dwell_s), min_d), td)
-        part.thinwall_dwell_s = ceil_to_decimals(max(float(part.thinwall_dwell_s), min_d), td)
+    align_part_dwell_decimals(part, time_decimal_places)
     return part
 
 
-def get_preset_defaults(preset_key: str) -> Dict[str, Any]:
-    """导出指定工艺预设的权威默认参数摘要（供 Web 向导消除前后端漂移）。"""
-    p = apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), preset_key)
+def summarize_part_preset_defaults(p: PartConfig) -> Dict[str, Any]:
+    """从已应用预设的 `PartConfig` 提取前端向导与列表所需的权威默认参数摘要。"""
     return {
         "melt_strategy": p.melt_strategy,
         "line_interlace_mode": p.line_interlace_mode,
@@ -325,3 +367,9 @@ def get_preset_defaults(preset_key: str) -> Dict[str, Any]:
         "switch_upwind_sort": p.switch_upwind_sort,
         "switch_short_vec_control": p.switch_short_vec_control,
     }
+
+
+def get_preset_defaults(preset_key: str) -> Dict[str, Any]:
+    """导出指定工艺预设的权威默认参数摘要（供 Web 向导消除前后端漂移）。"""
+    p = apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), preset_key)
+    return summarize_part_preset_defaults(p)

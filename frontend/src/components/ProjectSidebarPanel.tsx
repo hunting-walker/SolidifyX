@@ -1,6 +1,6 @@
 import React from "react";
-import type { ProjectOpenResponse } from "../types";
-import { IconBox, IconFile, IconFolder, IconPlus, IconSliders } from "./Icons";
+import type { ProjectOpenResponse, RecentState } from "../types";
+import { IconBox, IconClose, IconFile, IconFolder, IconPlus, IconSliders } from "./Icons";
 
 interface ProjectSidebarPanelProps {
   width: number;
@@ -11,6 +11,7 @@ interface ProjectSidebarPanelProps {
   projectName: string;
   allowCollision: boolean;
   exportAllSemantics: boolean;
+  recent?: RecentState | null;
   onCsvPathChange: (v: string) => void;
   onOutputRootChange: (v: string) => void;
   onProjectNameChange: (v: string) => void;
@@ -24,6 +25,10 @@ interface ProjectSidebarPanelProps {
   onOpenConfig: () => void;
   onExportTemplate: () => void;
   onOpenEval: () => void;
+  onOpenRecentProject?: (path: string) => void;
+  onSelectRecentCsv?: (path: string) => void;
+  onRemoveRecent?: (kind: "project" | "csv", path: string) => void;
+  onClearRecent?: () => void;
 }
 
 export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
@@ -35,6 +40,7 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
   projectName,
   allowCollision,
   exportAllSemantics,
+  recent,
   onCsvPathChange,
   onOutputRootChange,
   onProjectNameChange,
@@ -48,7 +54,12 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
   onOpenConfig,
   onExportTemplate,
   onOpenEval,
+  onOpenRecentProject,
+  onSelectRecentCsv,
+  onRemoveRecent,
+  onClearRecent,
 }) => {
+  const hasRecent = Boolean(recent && (recent.projects.length > 0 || recent.csvs.length > 0));
   return (
     <aside className="sidebar" style={{ width }}>
       <div className="card">
@@ -142,6 +153,100 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
           工艺评估与策略对比
         </button>
       </div>
+
+      {hasRecent && recent && (
+        <div className="card">
+          <div className="card-title">
+            <span>最近打开</span>
+            {onClearRecent && (
+              <button
+                className="btn"
+                type="button"
+                style={{ padding: "1px 6px", fontSize: 10 }}
+                onClick={onClearRecent}
+              >
+                清空
+              </button>
+            )}
+          </div>
+          {recent.projects.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <div style={{ fontSize: 10, color: "var(--text-muted)" }}>工程</div>
+              {recent.projects.slice(0, 6).map((item) => (
+                <div key={`p:${item.path}`} style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={!item.exists}
+                    style={{
+                      flex: 1,
+                      justifyContent: "flex-start",
+                      padding: "3px 6px",
+                      fontSize: 11,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                      opacity: item.exists ? 1 : 0.5,
+                    }}
+                    title={item.exists ? item.path : `路径已失效: ${item.path}`}
+                    onClick={() => onOpenRecentProject?.(item.path)}
+                  >
+                    <IconBox size={11} /> {item.name}
+                  </button>
+                  {onRemoveRecent && (
+                    <button
+                      className="btn icon-btn"
+                      type="button"
+                      title="移除此记录"
+                      onClick={() => onRemoveRecent("project", item.path)}
+                    >
+                      <IconClose size={11} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {recent.csvs.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <div style={{ fontSize: 10, color: "var(--text-muted)" }}>配置文件</div>
+              {recent.csvs.slice(0, 6).map((item) => (
+                <div key={`c:${item.path}`} style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={!item.exists}
+                    style={{
+                      flex: 1,
+                      justifyContent: "flex-start",
+                      padding: "3px 6px",
+                      fontSize: 11,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                      opacity: item.exists ? 1 : 0.5,
+                    }}
+                    title={item.exists ? item.path : `路径已失效: ${item.path}`}
+                    onClick={() => onSelectRecentCsv?.(item.path)}
+                  >
+                    <IconFile size={11} /> {item.name}
+                  </button>
+                  {onRemoveRecent && (
+                    <button
+                      className="btn icon-btn"
+                      type="button"
+                      title="移除此记录"
+                      onClick={() => onRemoveRecent("csv", item.path)}
+                    >
+                      <IconClose size={11} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </aside>
   );
 };

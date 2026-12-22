@@ -15,6 +15,7 @@ export interface HealthInfo {
   cwd: string;
   default_template_csv?: string;
   samples_dir?: string;
+  user_home_dir?: string;
 }
 
 export interface FsBookmark {
@@ -195,7 +196,75 @@ export interface PickedVectorInfo {
 export interface PresetOption {
   key: string;
   label: string;
+  builtin?: boolean;
+  slug?: string;
+  description?: string;
+  base_preset?: string;
+  updated_at?: string;
   defaults?: Record<string, unknown>;
+  fields?: Record<string, unknown>;
+}
+
+export interface ViewportPreferences {
+  view_mode: ViewMode;
+  stack_mode: StackMode;
+  color_mode: ColorMode;
+  z_scale: number;
+  ghost_prev: boolean;
+  lower_opacity: number;
+  lower_contour_only: boolean;
+  show_spots: boolean;
+  show_jumps: boolean;
+  show_arrows: boolean;
+  show_chamber_envelope: boolean;
+}
+
+export interface ServerPreferences {
+  default_port: number;
+  open_browser: boolean;
+  log_level: "DEBUG" | "INFO" | "WARNING" | "ERROR";
+}
+
+export interface UserPreferences {
+  schema_version: string;
+  default_output_dir: string;
+  last_browse_dir: string;
+  path_mode: "relative" | "absolute";
+  allow_collision: boolean;
+  export_all_semantics: boolean;
+  sidebar_width: number;
+  viewport: ViewportPreferences;
+  server: ServerPreferences;
+}
+
+export interface RecentEntry {
+  path: string;
+  name: string;
+  opened_at: string;
+  exists: boolean;
+}
+
+export interface RecentState {
+  projects: RecentEntry[];
+  csvs: RecentEntry[];
+}
+
+export interface UserStateResponse {
+  user_home_dir: string;
+  logs_dir: string;
+  preferences: UserPreferences;
+  recent: RecentState;
+}
+
+export interface PresetBundleResponse {
+  solidifyx_preset_bundle: string;
+  preset: {
+    slug: string;
+    label: string;
+    description?: string;
+    base_preset?: string;
+    fields: Record<string, unknown>;
+  };
 }
 
 export interface CliInspectResponse {

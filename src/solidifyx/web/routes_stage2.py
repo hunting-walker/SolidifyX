@@ -19,6 +19,7 @@ from ..project_init import (
     preview_project_from_cli_specs,
     sanitize_project_stem,
 )
+from ..user_store import record_recent_csv, resolve_preset_for_init
 from .config_service import (
     apply_preset_payload,
     generate_doe_grid_payload,
@@ -176,16 +177,18 @@ def build_stage2_router(
                 c_cnt = int(req.doe_params.get("cols", 2))
                 if r_cnt * c_cnt > MAX_DOE_CELLS:
                     raise ValueError(f"DoE 阵列总数 {r_cnt}x{c_cnt} 超出上限 {MAX_DOE_CELLS} 件。")
+            eff_preset, custom_fields = resolve_preset_for_init(req.preset_key)
             return preview_project_from_cli_specs(
                 parts_specs=req.parts_specs,
                 layout_mode=req.layout_mode,
                 doe_params=req.doe_params,
-                preset_key=req.preset_key,
+                preset_key=eff_preset,
                 plate_xy_mm=(px, py),
                 layer_thickness_um=req.layer_thickness_um,
                 quick_overrides=req.quick_overrides,
                 gap_x_mm=req.gap_x_mm,
                 gap_y_mm=req.gap_y_mm,
+                custom_preset_fields=custom_fields,
             )
         except Exception as exc:
             raise _http_err(exc) from exc
@@ -203,14 +206,15 @@ def build_stage2_router(
                 c_cnt = int(req.doe_params.get("cols", 2))
                 if r_cnt * c_cnt > MAX_DOE_CELLS:
                     raise ValueError(f"DoE 阵列总数 {r_cnt}x{c_cnt} 超出上限 {MAX_DOE_CELLS} 件。")
+            eff_preset, custom_fields = resolve_preset_for_init(req.preset_key)
             with _lock(os.path.join(safe_dir, f"{safe_name}_config.csv")):
-                return create_project_from_cli_specs(
+                res = create_project_from_cli_specs(
                     project_name=safe_name,
                     save_dir=safe_dir,
                     parts_specs=req.parts_specs,
                     layout_mode=req.layout_mode,
                     doe_params=req.doe_params,
-                    preset_key=req.preset_key,
+                    preset_key=eff_preset,
                     plate_xy_mm=(px, py),
                     layer_thickness_um=req.layer_thickness_um,
                     quick_overrides=req.quick_overrides,
@@ -218,7 +222,10 @@ def build_stage2_router(
                     path_mode=req.path_mode,
                     gap_x_mm=req.gap_x_mm,
                     gap_y_mm=req.gap_y_mm,
+                    custom_preset_fields=custom_fields,
                 )
+            record_recent_csv(res["csv_path"])
+            return res
         except Exception as exc:
             raise _http_err(exc) from exc
 
@@ -235,7 +242,9 @@ def build_stage2_router(
         try:
             safe_csv = validate_local_path_safe(req.csv_path, required_exts=(".csv",))
             with _lock(safe_csv):
-                return load_csv_config_payload(safe_csv)
+                res = load_csv_config_payload(safe_csv)
+            record_recent_csv(res["csv_path"])
+            return res
         except Exception as exc:
             raise _http_err(exc) from exc
 
@@ -244,12 +253,14 @@ def build_stage2_router(
         try:
             safe_csv = validate_local_path_safe(req.csv_path, required_exts=(".csv",))
             with _lock(safe_csv):
-                return save_csv_config_payload(
+                res = save_csv_config_payload(
                     safe_csv,
                     req.global_config,
                     req.parts,
                     path_mode=req.path_mode,
                 )
+            record_recent_csv(res["csv_path"])
+            return res
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

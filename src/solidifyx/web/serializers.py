@@ -18,6 +18,7 @@ from ..layout_preview import preview_layout_from_configs
 from ..models import GlobalConfig, PartConfig, ScanVector
 from ..planner.optimizer import compute_total_jump_distance_mm
 from ..project_replan import check_project_replan_capability
+from ..user_store import load_user_preferences
 from ..vector_io import import_machine_txt_to_vectors, load_edited_vectors_csv
 from ..version_info import get_resource_root
 
@@ -60,6 +61,15 @@ def list_local_fs(target_path: Optional[str] = None) -> Dict[str, Any]:
     out_cand = os.path.join(cwd, "output")
     if os.path.isdir(out_cand):
         bookmarks.append({"label": "输出工程目录 (output)", "path": out_cand})
+    seen_bm = {os.path.normcase(os.path.abspath(b["path"])) for b in bookmarks}
+    user_prefs = load_user_preferences()
+    for lbl, key in (("默认输出目录", "default_output_dir"), ("上次浏览目录", "last_browse_dir")):
+        p_cand = str(user_prefs.get(key) or "").strip()
+        if p_cand and os.path.isdir(p_cand):
+            norm_c = os.path.normcase(os.path.abspath(p_cand))
+            if norm_c not in seen_bm:
+                bookmarks.append({"label": lbl, "path": os.path.abspath(p_cand)})
+                seen_bm.add(norm_c)
 
     if os.name == "nt":
         for root_drv in _list_windows_drives():

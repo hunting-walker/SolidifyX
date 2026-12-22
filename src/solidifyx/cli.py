@@ -22,7 +22,7 @@ import sys
 from typing import List, Optional
 
 from .compiler import audit_project_directory
-from .csv_presets import DEFAULT_PRESET_KEY, get_preset_defaults, resolve_preset_key
+from .csv_presets import DEFAULT_PRESET_KEY
 from .metrics import evaluate_compiled_project, run_ablation_benchmark
 from .override_rules import apply_ruleset_to_project, load_override_ruleset
 from .pipeline import (
@@ -48,7 +48,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_web = sub.add_parser("web", help="启动 SolidifyX v2.0 本地 Web 2D/3D 工作台")
     p_web.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
-    p_web.add_argument("--port", type=int, default=0, help="监听端口（默认 0 自动分配空闲端口）")
+    p_web.add_argument("--port", type=int, default=None, help="监听端口（缺省读取用户偏好或自动分配空闲端口）")
     p_web.add_argument("--no-browser", action="store_true", help="启动服务时不自动弹出系统浏览器")
     p_web.add_argument("--project", default=None, help="启动时自动加载的工程根目录")
 
@@ -137,11 +137,16 @@ def _handle_init(args: argparse.Namespace) -> int:
         px = plate_toks[0] if len(plate_toks) >= 1 else 100.0
         py = plate_toks[1] if len(plate_toks) >= 2 else px
 
+    from .models import SPOT_MELT_STRATEGIES, PartConfig
+    from .user_store import apply_any_preset_to_part, resolve_preset_for_init
+
+    eff_preset, custom_fields = resolve_preset_for_init(args.preset)
     doe_params = None
     if args.doe:
         dtoks = [float(s.strip()) for s in str(args.doe).split(",") if s.strip()]
-        # 根据预设权威元数据决定 DoE 第四项缺省步长（点熔按驻留秒数，线扫按速度 mm/s）
-        is_spot = bool(get_preset_defaults(resolve_preset_key(args.preset))["is_spot"])
+        # 根据预设（含 user:* 自定义预设）决定 DoE 第四项缺省步长（点熔按驻留秒数，线扫按速度 mm/s）
+        probe_part = apply_any_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), args.preset)
+        is_spot = probe_part.melt_strategy in SPOT_MELT_STRATEGIES
         default_col = 0.0005 if is_spot else 100.0
         doe_params = {
             "rows": int(dtoks[0]) if len(dtoks) >= 1 else 2,
@@ -159,7 +164,7 @@ def _handle_init(args: argparse.Namespace) -> int:
         parts_specs=batch["parts"],
         layout_mode=eff_layout,
         doe_params=doe_params,
-        preset_key=args.preset,
+        preset_key=eff_preset,
         plate_xy_mm=(px, py),
         layer_thickness_um=(
             args.thickness
@@ -171,6 +176,7 @@ def _handle_init(args: argparse.Namespace) -> int:
         gap_x_mm=float(args.gap),
         gap_y_mm=float(args.gap),
         out_csv_path=out_csv,
+        custom_preset_fields=custom_fields,
     )
     if batch["thickness_mismatch_warning"]:
         print(f"[WARN] {batch['thickness_mismatch_warning']}")
@@ -277,7 +283,7 @@ def _dispatch_command(args: argparse.Namespace) -> int:
         run_web_server(
             host=args.host,
             port=args.port,
-            open_browser=not args.no_browser,
+            open_browser=False if args.no_browser else None,
             initial_project_dir=args.project,
         )
         return 0

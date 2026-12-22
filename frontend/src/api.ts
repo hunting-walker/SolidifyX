@@ -13,11 +13,15 @@ import type {
   LayerQueryResponse,
   LayoutPreviewResponse,
   PartConfigForm,
+  PresetBundleResponse,
   PresetOption,
   PreviewConfigLayoutResponse,
   ProjectOpenResponse,
+  RecentState,
   RulesResponse,
   SchemeMetrics,
+  UserPreferences,
+  UserStateResponse,
 } from "./types";
 
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -312,4 +316,79 @@ export function startBenchmarkJob(payload: {
 
 export function shutdownServer(): Promise<{ status: string }> {
   return postJson<{ status: string }>("/api/shutdown", {});
+}
+
+// User store (~/.solidifyx) APIs
+export function fetchUserState(): Promise<UserStateResponse> {
+  return reqJson<UserStateResponse>("/api/user/state");
+}
+
+export function updateUserPreferences(
+  patch: Partial<Omit<UserPreferences, "viewport" | "server">> & {
+    viewport?: Partial<UserPreferences["viewport"]>;
+    server?: Partial<UserPreferences["server"]>;
+  }
+): Promise<{ preferences: UserPreferences; saved: boolean }> {
+  return reqJson<{ preferences: UserPreferences; saved: boolean }>("/api/user/preferences", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ patch }),
+  });
+}
+
+export function resetUserPreferences(): Promise<{ preferences: UserPreferences }> {
+  return postJson<{ preferences: UserPreferences }>("/api/user/preferences/reset", {});
+}
+
+export function recordRecentItem(
+  kind: "project" | "csv",
+  path: string,
+  name = ""
+): Promise<{ recent: RecentState }> {
+  return postJson<{ recent: RecentState }>("/api/user/recent", { kind, path, name });
+}
+
+export function removeRecentItem(
+  kind: "project" | "csv" | "all",
+  path?: string
+): Promise<{ recent: RecentState }> {
+  const qs = new URLSearchParams({ kind });
+  if (path) qs.set("path", path);
+  return reqJson<{ recent: RecentState }>(`/api/user/recent?${qs.toString()}`, { method: "DELETE" });
+}
+
+export function saveUserPreset(payload: {
+  label: string;
+  fields: Record<string, unknown>;
+  slug?: string;
+  description?: string;
+  base_preset?: string;
+  overwrite?: boolean;
+}): Promise<{ preset: PresetOption; presets: PresetOption[] }> {
+  return postJson<{ preset: PresetOption; presets: PresetOption[] }>("/api/user/presets", payload);
+}
+
+export function deleteUserPreset(
+  presetKey: string
+): Promise<{ deleted: string; presets: PresetOption[] }> {
+  return reqJson<{ deleted: string; presets: PresetOption[] }>(
+    `/api/user/presets/${encodeURIComponent(presetKey)}`,
+    { method: "DELETE" }
+  );
+}
+
+export function exportUserPreset(presetKey: string): Promise<PresetBundleResponse> {
+  return reqJson<PresetBundleResponse>(
+    `/api/user/presets/${encodeURIComponent(presetKey)}/export`
+  );
+}
+
+export function importUserPreset(
+  bundle: Record<string, unknown>,
+  overwrite = false
+): Promise<{ preset: PresetOption; presets: PresetOption[] }> {
+  return postJson<{ preset: PresetOption; presets: PresetOption[] }>("/api/user/presets/import", {
+    bundle,
+    overwrite,
+  });
 }

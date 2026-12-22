@@ -18,11 +18,19 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ..csv_presets import PROCESS_PRESETS, get_preset_defaults, write_template_csv
+from ..csv_presets import write_template_csv
 from ..io_utils import validate_local_path_safe, validate_project_name
+from ..user_store import (
+    configure_user_logging,
+    get_user_home_dir,
+    list_all_presets,
+    load_user_preferences,
+    record_recent_project,
+)
 from ..version_info import get_app_title, get_display_version, get_resource_root
 from .jobs import BuildJobManager, TooManyJobsError, iter_sse_events_async
 from .routes_stage2 import build_stage2_router
+from .routes_user import build_user_router
 from .security import (
     MaxBodySizeMiddleware,
     ProjectLockManager,
@@ -144,6 +152,7 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
             "cwd": os.path.abspath(os.getcwd()),
             "default_template_csv": os.path.abspath(default_tpl_csv) if default_tpl_csv else "",
             "samples_dir": os.path.abspath(samples_dir) if os.path.isdir(samples_dir) else "",
+            "user_home_dir": get_user_home_dir(),
         }
 
     @app.get("/api/fs/list")
@@ -157,12 +166,7 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
 
     @app.get("/api/presets")
     def api_presets() -> Dict[str, Any]:
-        return {
-            "presets": [
-                {"key": k, "label": v, "defaults": get_preset_defaults(k)}
-                for k, v in PROCESS_PRESETS.items()
-            ]
-        }
+        return {"presets": list_all_presets()}
 
     @app.post("/api/template/export")
     def api_export_template(req: ExportTemplateReq) -> Dict[str, Any]:
@@ -227,7 +231,9 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
         try:
             safe_dir = validate_local_path_safe(req.project_dir)
             with project_locks.acquire_for(safe_dir):
-                return open_project_summary(safe_dir)
+                res = open_project_summary(safe_dir)
+            record_recent_project(res["project_dir"], name=res.get("project_name", ""))
+            return res
         except Exception as exc:
             raise _to_http_exception(exc) from exc
 
@@ -284,6 +290,7 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
             raise _to_http_exception(exc) from exc
 
     app.include_router(build_stage2_router(job_mgr, project_locks=project_locks))
+    app.include_router(build_user_router())
 
     @app.post("/api/shutdown")
     def api_shutdown(request: Request) -> Dict[str, str]:
@@ -339,14 +346,37 @@ def _pick_free_port(host: str) -> int:
         return int(s.getsockname()[1])
 
 
+def _probe_port_available(host: str, port: int) -> bool:
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        family, socktype, proto, _, sockaddr = infos[0]
+        with socket.socket(family, socktype, proto) as s:
+            s.bind(sockaddr[:2])
+        return True
+    except OSError:
+        return False
+
+
 def run_web_server(
     host: str = "127.0.0.1",
-    port: int = 0,
-    open_browser: bool = True,
+    port: Optional[int] = None,
+    open_browser: Optional[bool] = None,
     initial_project_dir: Optional[str] = None,
 ) -> None:
     """启动本地 FastAPI + Uvicorn 工作台服务并按需拉起系统浏览器。"""
-    bind_port = _pick_free_port(host) if port <= 0 else int(port)
+    prefs = load_user_preferences()
+    srv_prefs = prefs.get("server", {})
+    configure_user_logging(srv_prefs.get("log_level"))
+    pref_port = int(srv_prefs.get("default_port", 0) or 0)
+    eff_port = int(port) if port is not None else pref_port
+    if eff_port <= 0:
+        bind_port = _pick_free_port(host)
+    elif port is None and not _probe_port_available(host, eff_port):
+        _logger.warning("偏好端口 %d 已被占用，自动切换至空闲端口。", eff_port)
+        bind_port = _pick_free_port(host)
+    else:
+        bind_port = eff_port
+    eff_open_browser = bool(srv_prefs.get("open_browser", True)) if open_browser is None else bool(open_browser)
     app = create_app(initial_project_dir=initial_project_dir)
     host_disp = f"[{host}]" if (":" in host and not host.startswith("[")) else host
     url = f"http://{host_disp}:{bind_port}/"
@@ -354,7 +384,7 @@ def run_web_server(
         q = urllib.parse.urlencode({"project": os.path.abspath(initial_project_dir)})
         url = f"{url}?{q}"
 
-    if open_browser:
+    if eff_open_browser:
         b_timer = threading.Timer(0.65, lambda: webbrowser.open(url))
         b_timer.daemon = True
         b_timer.start()
