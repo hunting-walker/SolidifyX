@@ -6,8 +6,22 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          three: ["three"],
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, "/");
+          if (
+            normalized.includes("/node_modules/react/") ||
+            normalized.includes("/node_modules/react-dom/") ||
+            normalized.includes("/node_modules/scheduler/")
+          ) {
+            return "react-vendor";
+          }
+          if (normalized.includes("/node_modules/three/build/three.core.js")) {
+            return "three-core";
+          }
+          if (normalized.includes("/node_modules/three/")) {
+            return "three-webgl";
+          }
+          return undefined;
         },
       },
     },

@@ -2,11 +2,11 @@
  * 视口右上角 CSS 3D 姿态指示方块（ViewCube），通过 ref 接收相机四元数并支持点击切预设视角。
  */
 import React, { useImperativeHandle, useRef } from "react";
-import * as THREE from "three";
+import { Quaternion, Vector3 } from "three";
 import type { CameraPreset } from "../../types";
 
 export interface ViewCubeHandle {
-  syncQuaternion: (q: THREE.Quaternion) => void;
+  syncQuaternion: (q: Quaternion) => void;
 }
 
 interface ViewportViewCubeProps {
@@ -29,20 +29,20 @@ export const ViewportViewCube = React.forwardRef<ViewCubeHandle, ViewportViewCub
     const txtYRef = useRef<SVGTextElement | null>(null);
     const txtZRef = useRef<SVGTextElement | null>(null);
 
-    const invQRef = useRef(new THREE.Quaternion());
-    const vxRef = useRef(new THREE.Vector3());
-    const vyRef = useRef(new THREE.Vector3());
-    const vzRef = useRef(new THREE.Vector3());
+    const invQRef = useRef(new Quaternion());
+    const vxRef = useRef(new Vector3());
+    const vyRef = useRef(new Vector3());
+    const vzRef = useRef(new Vector3());
 
     useImperativeHandle(ref, () => ({
-      syncQuaternion: (q: THREE.Quaternion) => {
+      syncQuaternion: (q: Quaternion) => {
         invQRef.current.copy(q).invert();
         const vx = vxRef.current.set(1, 0, 0).applyQuaternion(invQRef.current);
         const vy = vyRef.current.set(0, 1, 0).applyQuaternion(invQRef.current);
         const vz = vzRef.current.set(0, 0, 1).applyQuaternion(invQRef.current);
 
         const updateAxis = (
-          v: THREE.Vector3,
+          v: Vector3,
           line: SVGLineElement | null,
           dot: SVGCircleElement | null,
           txt: SVGTextElement | null

@@ -4,7 +4,21 @@
  * 约定：所有 `RoiBoxLocal` 与 `PickedVectorInfo` 判定均使用**零件局部平面坐标（mm）**，
  * 仅在构建 Three.js 叠层对象时叠加零件中心偏移 `(cx, cy)` 与当前层高 `z`。
  */
-import * as THREE from "three";
+import {
+  BufferGeometry,
+  DoubleSide,
+  Group,
+  Line,
+  LineBasicMaterial,
+  LineDashedMaterial,
+  Mesh,
+  MeshBasicMaterial,
+  Points,
+  PointsMaterial,
+  Shape,
+  ShapeGeometry,
+  Vector3,
+} from "three";
 import type { PickedVectorInfo, RoiBoxLocal } from "../../types";
 import { pointInRing2D } from "../threeHelpers";
 
@@ -154,8 +168,8 @@ export function buildRoiOverlayThreeGroup(
   cy: number,
   z: number,
   selectedVertexIdx: number | null
-): THREE.Group {
-  const grp = new THREE.Group();
+): Group {
+  const grp = new Group();
   const zFill = z + 0.005;
   const zLine = z + 0.008;
 
@@ -167,19 +181,19 @@ export function buildRoiOverlayThreeGroup(
     const gRing: [number, number][] = localRing.map(([lx, ly]) => [lx + cx, ly + cy]);
 
     if (gRing.length >= 3) {
-      const shape = new THREE.Shape();
+      const shape = new Shape();
       shape.moveTo(gRing[0][0], gRing[0][1]);
       for (let i = 1; i < gRing.length; i++) shape.lineTo(gRing[i][0], gRing[i][1]);
       shape.closePath();
       try {
-        const fillGeom = new THREE.ShapeGeometry(shape);
-        const fillMesh = new THREE.Mesh(
+        const fillGeom = new ShapeGeometry(shape);
+        const fillMesh = new Mesh(
           fillGeom,
-          new THREE.MeshBasicMaterial({
+          new MeshBasicMaterial({
             color: 0x10b981,
             transparent: true,
             opacity: 0.14,
-            side: THREE.DoubleSide,
+            side: DoubleSide,
             depthTest: false,
             depthWrite: false,
           })
@@ -191,19 +205,19 @@ export function buildRoiOverlayThreeGroup(
         /* 退化自相交折线跳过半透明填充，仅绘制边界线 */
       }
 
-      const borderPts = [...gRing, gRing[0]].map(([gx, gy]) => new THREE.Vector3(gx, gy, zLine));
-      const border = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(borderPts),
-        new THREE.LineBasicMaterial({ color: 0x34d399, depthTest: false })
+      const borderPts = [...gRing, gRing[0]].map(([gx, gy]) => new Vector3(gx, gy, zLine));
+      const border = new Line(
+        new BufferGeometry().setFromPoints(borderPts),
+        new LineBasicMaterial({ color: 0x34d399, depthTest: false })
       );
       border.renderOrder = 14;
       grp.add(border);
 
       if (selectedVertexIdx !== null && selectedVertexIdx >= 0 && selectedVertexIdx < gRing.length) {
         const [sx, sy] = gRing[selectedVertexIdx];
-        const ringPt = new THREE.Points(
-          new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(sx, sy, zLine + 0.002)]),
-          new THREE.PointsMaterial({ color: 0xf97316, size: 12, sizeAttenuation: false, depthTest: false })
+        const ringPt = new Points(
+          new BufferGeometry().setFromPoints([new Vector3(sx, sy, zLine + 0.002)]),
+          new PointsMaterial({ color: 0xf97316, size: 12, sizeAttenuation: false, depthTest: false })
         );
         ringPt.renderOrder = 15;
         grp.add(ringPt);
@@ -212,21 +226,21 @@ export function buildRoiOverlayThreeGroup(
   }
 
   if (draftGlobalPts.length > 0) {
-    const pts3 = draftGlobalPts.map(([x, y]) => new THREE.Vector3(x, y, zLine + 0.002));
-    if (cursorWorld) pts3.push(new THREE.Vector3(cursorWorld[0], cursorWorld[1], zLine + 0.002));
-    const draftLine = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(pts3),
-      new THREE.LineBasicMaterial({ color: 0x22d3ee, depthTest: false })
+    const pts3 = draftGlobalPts.map(([x, y]) => new Vector3(x, y, zLine + 0.002));
+    if (cursorWorld) pts3.push(new Vector3(cursorWorld[0], cursorWorld[1], zLine + 0.002));
+    const draftLine = new Line(
+      new BufferGeometry().setFromPoints(pts3),
+      new LineBasicMaterial({ color: 0x22d3ee, depthTest: false })
     );
     draftLine.renderOrder = 15;
     grp.add(draftLine);
 
     if (draftGlobalPts.length >= 2 && cursorWorld) {
       const closePts = [
-        new THREE.Vector3(cursorWorld[0], cursorWorld[1], zLine + 0.001),
-        new THREE.Vector3(draftGlobalPts[0][0], draftGlobalPts[0][1], zLine + 0.001),
+        new Vector3(cursorWorld[0], cursorWorld[1], zLine + 0.001),
+        new Vector3(draftGlobalPts[0][0], draftGlobalPts[0][1], zLine + 0.001),
       ];
-      const closeMat = new THREE.LineDashedMaterial({
+      const closeMat = new LineDashedMaterial({
         color: 0x67e8f9,
         dashSize: 0.4,
         gapSize: 0.25,
@@ -234,26 +248,26 @@ export function buildRoiOverlayThreeGroup(
         opacity: 0.72,
         depthTest: false,
       });
-      const closeLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(closePts), closeMat);
+      const closeLine = new Line(new BufferGeometry().setFromPoints(closePts), closeMat);
       closeLine.computeLineDistances();
       closeLine.renderOrder = 15;
       grp.add(closeLine);
     }
 
-    const vPos = draftGlobalPts.map(([x, y]) => new THREE.Vector3(x, y, zLine + 0.003));
-    const nodes = new THREE.Points(
-      new THREE.BufferGeometry().setFromPoints(vPos),
-      new THREE.PointsMaterial({ color: 0x22d3ee, size: 8, sizeAttenuation: false, depthTest: false })
+    const vPos = draftGlobalPts.map(([x, y]) => new Vector3(x, y, zLine + 0.003));
+    const nodes = new Points(
+      new BufferGeometry().setFromPoints(vPos),
+      new PointsMaterial({ color: 0x22d3ee, size: 8, sizeAttenuation: false, depthTest: false })
     );
     nodes.renderOrder = 16;
     grp.add(nodes);
 
     if (draftGlobalPts.length >= 3) {
-      const startPt = new THREE.Points(
-        new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(draftGlobalPts[0][0], draftGlobalPts[0][1], zLine + 0.004),
+      const startPt = new Points(
+        new BufferGeometry().setFromPoints([
+          new Vector3(draftGlobalPts[0][0], draftGlobalPts[0][1], zLine + 0.004),
         ]),
-        new THREE.PointsMaterial({ color: 0x34d399, size: 12, sizeAttenuation: false, depthTest: false })
+        new PointsMaterial({ color: 0x34d399, size: 12, sizeAttenuation: false, depthTest: false })
       );
       startPt.renderOrder = 17;
       grp.add(startPt);

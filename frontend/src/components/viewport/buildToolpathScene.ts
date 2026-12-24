@@ -6,7 +6,26 @@
  *  - 刀路模式：分离下层半透明参考线材质 `lowerLinesMat` 以便滑块实时调透明度；
  *  - 顶层轨迹按绘制顺序记录 `timeline` 顶点前缀计数，供播放条直接驱动 `setDrawRange`。
  */
-import * as THREE from "three";
+import {
+  BufferGeometry,
+  DoubleSide,
+  Float32BufferAttribute,
+  Group,
+  Line,
+  LineBasicMaterial,
+  LineLoop,
+  LineSegments,
+  Mesh,
+  MeshBasicMaterial,
+  Path,
+  Points,
+  PointsMaterial,
+  Shape,
+  ShapeGeometry,
+  Vector2,
+  Vector3,
+  type CanvasTexture,
+} from "three";
 import type {
   ColorMode,
   LayerQueryResponse,
@@ -48,11 +67,11 @@ export interface RawBounds {
 }
 
 export interface BuildSceneResult {
-  topLinesObj: THREE.LineSegments | null;
-  topSpotsObj: THREE.Points | null;
-  topJumpsObj: THREE.LineSegments | null;
-  topArrowsObj: THREE.Mesh | null;
-  lowerLinesMat: THREE.LineBasicMaterial | null;
+  topLinesObj: LineSegments | null;
+  topSpotsObj: Points | null;
+  topJumpsObj: LineSegments | null;
+  topArrowsObj: Mesh | null;
+  lowerLinesMat: LineBasicMaterial | null;
   pickList: TopPickEntry[];
   timeline: PlaybackStep[];
   bounds: RawBounds;
@@ -64,11 +83,11 @@ export function vectorKeyOf(v: PickedVectorInfo): string {
 }
 
 export function buildToolpathOrLayoutScene(params: {
-  worldGroup: THREE.Group;
+  worldGroup: Group;
   displayMode: "toolpath" | "layout";
   layoutPreview: LayoutPreviewResponse | null;
   selectedLayoutPartId?: number | null;
-  layoutPartGroups: Map<number, THREE.Group>;
+  layoutPartGroups: Map<number, Group>;
   activeDrag?: {
     partId: number;
     origCx: number;
@@ -88,7 +107,7 @@ export function buildToolpathOrLayoutScene(params: {
   showSpots: boolean;
   showJumps: boolean;
   showArrows: boolean;
-  spotTex: THREE.CanvasTexture | null;
+  spotTex: CanvasTexture | null;
   pickedInfoMap: Map<string, PickedVectorInfo>;
 }): BuildSceneResult {
   const {
@@ -115,11 +134,11 @@ export function buildToolpathOrLayoutScene(params: {
 
   const pickList: TopPickEntry[] = [];
   const timeline: PlaybackStep[] = [];
-  let topLinesObj: THREE.LineSegments | null = null;
-  let topSpotsObj: THREE.Points | null = null;
-  let topJumpsObj: THREE.LineSegments | null = null;
-  let topArrowsObj: THREE.Mesh | null = null;
-  let lowerLinesMat: THREE.LineBasicMaterial | null = null;
+  let topLinesObj: LineSegments | null = null;
+  let topSpotsObj: Points | null = null;
+  let topJumpsObj: LineSegments | null = null;
+  let topArrowsObj: Mesh | null = null;
+  let lowerLinesMat: LineBasicMaterial | null = null;
 
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
   const expandBox = (x: number, y: number, z: number) => {
@@ -141,24 +160,24 @@ export function buildToolpathOrLayoutScene(params: {
           : pt.status === "xy_only"
             ? 0xf59e0b
             : 0x22d3ee;
-      const partGrp = new THREE.Group();
+      const partGrp = new Group();
       for (const poly of pt.polygons) {
         if (poly.exterior.length < 3) continue;
-        const shape = new THREE.Shape(poly.exterior.map(([x, y]) => new THREE.Vector2(x, y)));
+        const shape = new Shape(poly.exterior.map(([x, y]) => new Vector2(x, y)));
         for (const hole of poly.holes) {
           if (hole.length >= 3) {
-            shape.holes.push(new THREE.Path(hole.map(([x, y]) => new THREE.Vector2(x, y))));
+            shape.holes.push(new Path(hole.map(([x, y]) => new Vector2(x, y))));
           }
         }
         try {
-          const geom = new THREE.ShapeGeometry(shape);
-          const mesh = new THREE.Mesh(
+          const geom = new ShapeGeometry(shape);
+          const mesh = new Mesh(
             geom,
-            new THREE.MeshBasicMaterial({
+            new MeshBasicMaterial({
               color: col,
               transparent: true,
               opacity: isSelected ? 0.42 : 0.26,
-              side: THREE.DoubleSide,
+              side: DoubleSide,
             })
           );
           mesh.position.z = 0.04;
@@ -169,21 +188,21 @@ export function buildToolpathOrLayoutScene(params: {
 
         const edgeZ = isSelected ? 0.11 : 0.08;
         const edgeCol = isSelected ? 0xf59e0b : col;
-        const edgePts = poly.exterior.map(([x, y]) => new THREE.Vector3(x, y, edgeZ));
+        const edgePts = poly.exterior.map(([x, y]) => new Vector3(x, y, edgeZ));
         poly.exterior.forEach(([x, y]) => expandBox(x, y, 0));
         partGrp.add(
-          new THREE.Line(
-            new THREE.BufferGeometry().setFromPoints(edgePts),
-            new THREE.LineBasicMaterial({ color: edgeCol })
+          new Line(
+            new BufferGeometry().setFromPoints(edgePts),
+            new LineBasicMaterial({ color: edgeCol })
           )
         );
         for (const hole of poly.holes) {
           if (hole.length < 3) continue;
-          const holePts = hole.map(([x, y]) => new THREE.Vector3(x, y, edgeZ));
+          const holePts = hole.map(([x, y]) => new Vector3(x, y, edgeZ));
           partGrp.add(
-            new THREE.LineLoop(
-              new THREE.BufferGeometry().setFromPoints(holePts),
-              new THREE.LineBasicMaterial({ color: edgeCol })
+            new LineLoop(
+              new BufferGeometry().setFromPoints(holePts),
+              new LineBasicMaterial({ color: edgeCol })
             )
           );
         }
@@ -391,45 +410,45 @@ export function buildToolpathOrLayoutScene(params: {
     }
 
     if (lowerLinePos.length > 0) {
-      const lg = new THREE.BufferGeometry();
-      lg.setAttribute("position", new THREE.Float32BufferAttribute(lowerLinePos, 3));
-      lg.setAttribute("color", new THREE.Float32BufferAttribute(lowerLineCol, 3));
-      lowerLinesMat = new THREE.LineBasicMaterial({
+      const lg = new BufferGeometry();
+      lg.setAttribute("position", new Float32BufferAttribute(lowerLinePos, 3));
+      lg.setAttribute("color", new Float32BufferAttribute(lowerLineCol, 3));
+      lowerLinesMat = new LineBasicMaterial({
         vertexColors: true,
         transparent: true,
         opacity: lowerOpacity,
       });
-      worldGroup.add(new THREE.LineSegments(lg, lowerLinesMat));
+      worldGroup.add(new LineSegments(lg, lowerLinesMat));
     }
 
     if (jumpPos.length > 0) {
-      const jg = new THREE.BufferGeometry();
-      jg.setAttribute("position", new THREE.Float32BufferAttribute(jumpPos, 3));
-      topJumpsObj = new THREE.LineSegments(
+      const jg = new BufferGeometry();
+      jg.setAttribute("position", new Float32BufferAttribute(jumpPos, 3));
+      topJumpsObj = new LineSegments(
         jg,
-        new THREE.LineBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.38 })
+        new LineBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.38 })
       );
       worldGroup.add(topJumpsObj);
     }
 
     if (topLinePos.length > 0) {
-      const tg = new THREE.BufferGeometry();
-      tg.setAttribute("position", new THREE.Float32BufferAttribute(topLinePos, 3));
-      tg.setAttribute("color", new THREE.Float32BufferAttribute(topLineCol, 3));
-      topLinesObj = new THREE.LineSegments(tg, new THREE.LineBasicMaterial({ vertexColors: true }));
+      const tg = new BufferGeometry();
+      tg.setAttribute("position", new Float32BufferAttribute(topLinePos, 3));
+      tg.setAttribute("color", new Float32BufferAttribute(topLineCol, 3));
+      topLinesObj = new LineSegments(tg, new LineBasicMaterial({ vertexColors: true }));
       worldGroup.add(topLinesObj);
     }
 
     if (arrowPos.length > 0) {
-      const ag = new THREE.BufferGeometry();
-      ag.setAttribute("position", new THREE.Float32BufferAttribute(arrowPos, 3));
-      topArrowsObj = new THREE.Mesh(
+      const ag = new BufferGeometry();
+      ag.setAttribute("position", new Float32BufferAttribute(arrowPos, 3));
+      topArrowsObj = new Mesh(
         ag,
-        new THREE.MeshBasicMaterial({
+        new MeshBasicMaterial({
           color: 0xfef08a,
           transparent: true,
           opacity: 0.92,
-          side: THREE.DoubleSide,
+          side: DoubleSide,
           depthWrite: false,
         })
       );
@@ -438,12 +457,12 @@ export function buildToolpathOrLayoutScene(params: {
     }
 
     if (topSpotPos.length > 0) {
-      const sg = new THREE.BufferGeometry();
-      sg.setAttribute("position", new THREE.Float32BufferAttribute(topSpotPos, 3));
-      sg.setAttribute("color", new THREE.Float32BufferAttribute(topSpotCol, 3));
-      topSpotsObj = new THREE.Points(
+      const sg = new BufferGeometry();
+      sg.setAttribute("position", new Float32BufferAttribute(topSpotPos, 3));
+      sg.setAttribute("color", new Float32BufferAttribute(topSpotCol, 3));
+      topSpotsObj = new Points(
         sg,
-        new THREE.PointsMaterial({
+        new PointsMaterial({
           size: 5.5,
           sizeAttenuation: false,
           vertexColors: true,

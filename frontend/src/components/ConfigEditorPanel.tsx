@@ -2,24 +2,18 @@
  * CSV 多零件工艺配置编辑器面板。
  *
  * 功能：按后端 `/api/config/schema` 动态渲染参数表单，维护文本草稿列表（`flushDraftsToConfig`），
- * 基于磁盘快照计算未保存脏状态，并支持防抖排布预览、DoE 阵列生成及自定义预设 CRUD/409 覆盖导入。
+ * 基于磁盘快照计算未保存脏状态，并支持防抖排布预览；预设 CRUD 与 DoE 生成委托至 `useConfigPresetsAndDoe`，
+ * 顶部工具卡与零件卡片分别拆分至 `ConfigHeaderCard` 与 `ConfigPartsCard`。
  */
 import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import {
-  ApiError,
   applyPresetToPartConfig,
-  deleteUserPreset,
-  exportUserPreset,
   fetchConfigSchema,
   fetchDefaultConfig,
-  fetchPresets,
-  generateDoeGrid,
-  importUserPreset,
   inspectCliFile,
   loadCsvConfig,
   previewConfigLayout,
   saveCsvConfig,
-  saveUserPreset,
 } from "../api";
 import type {
   CliInspectResponse,
@@ -30,22 +24,23 @@ import type {
   GlobalConfigForm,
   LayoutPreviewResponse,
   PartConfigForm,
-  PresetOption,
 } from "../types";
 import { ConfirmModal } from "./ConfirmModal";
-import { CsvMatrixModal } from "./CsvMatrixModal";
 import { FsPickerModal, type FsPickerMode } from "./FsPickerModal";
-import { IconAlert, IconChevronLeft } from "./Icons";
-import { DoeGeneratorSection } from "./config/DoeGeneratorSection";
+import { ConfigHeaderCard } from "./config/ConfigHeaderCard";
+import { ConfigPartsCard } from "./config/ConfigPartsCard";
 import { GLOBAL_ADVANCED_FIELDS, GlobalConfigCard } from "./config/GlobalConfigCard";
-import { SchemaFieldControl } from "./config/SchemaFieldControl";
-import { UserPresetBar } from "./config/UserPresetBar";
 import {
   buildLayoutGeomKey,
   isFieldVisible,
   parseFloatListInput,
   parseIntListInput,
 } from "./config/configHelpers";
+import { useConfigPresetsAndDoe, type ConfirmRequest } from "./config/useConfigPresetsAndDoe";
+
+const LazyCsvMatrixModal = React.lazy(() =>
+  import("./CsvMatrixModal").then((m) => ({ default: m.CsvMatrixModal }))
+);
 
 export interface ConfigEditorHandle {
   selectPartById: (partId: number) => void;
@@ -54,45 +49,22 @@ export interface ConfigEditorHandle {
 }
 
 interface ConfigEditorPanelProps {
-  initialCsvPath: string;
-  width?: number;
-  hidden?: boolean;
-  defaultPathMode?: "relative" | "absolute";
-  lastBrowseDir?: string;
+  initialCsvPath: string; width?: number; hidden?: boolean;
+  defaultPathMode?: "relative" | "absolute"; lastBrowseDir?: string;
   onDefaultPathModeChange?: (mode: "relative" | "absolute") => void;
-  onBrowseDirUsed?: (dir: string) => void;
-  onClose: () => void;
+  onBrowseDirUsed?: (dir: string) => void; onClose: () => void;
   onLayoutPreviewChange?: (preview: LayoutPreviewResponse, fitTop?: boolean) => void;
   onActivePartIdChange?: (partId: number) => void;
-  onConfigSaved: (res: CsvSaveResponse) => void;
-  onCompileSaved: (csvPath: string) => void;
+  onConfigSaved: (res: CsvSaveResponse) => void; onCompileSaved: (csvPath: string) => void;
   onLog: (level: "INFO" | "WARN" | "ERROR", msg: string) => void;
-}
-
-interface PendingConfirm {
-  title: string;
-  message: string;
-  confirmLabel: string;
-  danger?: boolean;
-  action: () => void;
 }
 
 export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEditorPanelProps>(
   (
     {
-      initialCsvPath,
-      width,
-      hidden = false,
-      defaultPathMode = "relative",
-      lastBrowseDir,
-      onDefaultPathModeChange,
-      onBrowseDirUsed,
-      onClose,
-      onLayoutPreviewChange,
-      onActivePartIdChange,
-      onConfigSaved,
-      onCompileSaved,
-      onLog,
+      initialCsvPath, width, hidden = false, defaultPathMode = "relative", lastBrowseDir,
+      onDefaultPathModeChange, onBrowseDirUsed, onClose, onLayoutPreviewChange,
+      onActivePartIdChange, onConfigSaved, onCompileSaved, onLog,
     },
     ref
   ) => {
@@ -100,8 +72,6 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     const [globalCfg, setGlobalCfg] = useState<GlobalConfigForm | null>(null);
     const [parts, setParts] = useState<PartConfigForm[]>([]);
     const [activeIdx, setActiveIdx] = useState(0);
-    const [presets, setPresets] = useState<PresetOption[]>([]);
-    const [selectedPreset, setSelectedPreset] = useState("adaptive_line");
     const [pathMode, setPathMode] = useState<"relative" | "absolute">(defaultPathMode);
     const [cliInfo, setCliInfo] = useState<CliInspectResponse | null>(null);
     const [pickerTarget, setPickerTarget] = useState<{
@@ -117,7 +87,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       globalCfg: GlobalConfigForm;
       parts: PartConfigForm[];
     } | null>(null);
-    const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+    const [pendingConfirm, setPendingConfirm] = useState<ConfirmRequest | null>(null);
 
     const previewSeqRef = useRef(0);
     const loadSeqRef = useRef(0);
@@ -137,13 +107,6 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     const [matrixOpen, setMatrixOpen] = useState(false);
     const [highlightedFieldKey, setHighlightedFieldKey] = useState<string | null>(null);
 
-    const [doeRows, setDoeRows] = useState(2);
-    const [doeCols, setDoeCols] = useState(2);
-    const [doeGapX, setDoeGapX] = useState(5);
-    const [doeGapY, setDoeGapY] = useState(5);
-    const [doeDeltaPower, setDoeDeltaPower] = useState(15);
-    const [doeDeltaSpeed, setDoeDeltaSpeed] = useState(100);
-    const [doeDeltaDwell, setDoeDeltaDwell] = useState(0.0005);
     const [layerThicknessDraft, setLayerThicknessDraft] = useState("30");
     const [waitAfterDraft, setWaitAfterDraft] = useState("0");
     const [waitBeforeDraft, setWaitBeforeDraft] = useState("0");
@@ -151,6 +114,43 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     const [supportIdsDraft, setSupportIdsDraft] = useState("");
 
     const currentPart = parts[activeIdx] || null;
+
+    /** 将逗号分隔的文本草稿（层厚、等待时间、驻留时间、支撑 ID）统一回刷进结构化配置对象。 */
+    const flushDraftsToConfig = () => {
+      if (!globalCfg) return { nextGlobalCfg: globalCfg as unknown as GlobalConfigForm, nextParts: parts };
+      const nextThickness = parseFloatListInput(layerThicknessDraft, globalCfg.layer_thickness_um);
+      const nextWaitAfter = parseFloatListInput(waitAfterDraft, globalCfg.wait_after_layer_s);
+      const nextWaitBefore = parseFloatListInput(waitBeforeDraft, globalCfg.wait_before_layer_s);
+      const nextGlobalCfg: GlobalConfigForm = {
+        ...globalCfg,
+        layer_thickness_um: nextThickness,
+        wait_after_layer_s: nextWaitAfter,
+        wait_before_layer_s: nextWaitBefore,
+      };
+      setLayerThicknessDraft(nextThickness.join(","));
+      setWaitAfterDraft(nextWaitAfter.join(","));
+      setWaitBeforeDraft(nextWaitBefore.join(","));
+      setGlobalCfg(nextGlobalCfg);
+
+      const nextParts = parts.map((p, idx) => {
+        if (idx !== activeIdx) return p;
+        const nextDwell = parseFloatListInput(
+          spotDwellDraft,
+          p.spot_dwell_time_s.length > 0 ? p.spot_dwell_time_s : [0.002]
+        );
+        const nextSupportIds = parseIntListInput(supportIdsDraft);
+        setSpotDwellDraft(nextDwell.join(","));
+        setSupportIdsDraft(nextSupportIds.join(","));
+        return { ...p, spot_dwell_time_s: nextDwell, support_entity_ids: nextSupportIds };
+      });
+      setParts(nextParts);
+      return { nextGlobalCfg, nextParts };
+    };
+
+    const presetsDoe = useConfigPresetsAndDoe({
+      csvPath, globalCfg, currentPart, activeIdx, busy, setBusy, setParts,
+      setActiveIdx, flushDraftsToConfig, onRequestConfirm: setPendingConfirm, onLog,
+    });
 
     useEffect(() => {
       if (currentPart && onActivePartIdChange) onActivePartIdChange(currentPart.part_id);
@@ -166,20 +166,13 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       const seq = ++previewSeqRef.current;
       const geomKey = buildLayoutGeomKey(targetCsvPath, gcfg, partsList);
       try {
-        const res = await previewConfigLayout({
-          csvPath: targetCsvPath,
-          globalConfig: gcfg,
-          parts: partsList,
-          skipLayout,
-        });
+        const res = await previewConfigLayout({ csvPath: targetCsvPath, globalConfig: gcfg, parts: partsList, skipLayout });
         if (seq !== previewSeqRef.current) return;
         setValidationErrors(res.errors || []);
         setLayoutError(res.layout_error || "");
         if (!skipLayout) {
           lastLayoutGeomKeyRef.current = geomKey;
-          if (res.layout_preview && onLayoutPreviewChange) {
-            onLayoutPreviewChange(res.layout_preview, fitTop);
-          }
+          if (res.layout_preview && onLayoutPreviewChange) onLayoutPreviewChange(res.layout_preview, fitTop);
         }
       } catch (e) {
         if (seq !== previewSeqRef.current) return;
@@ -219,8 +212,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
         await runInMemoryPreview(cfg.global_config, cfg.parts, cfg.csv_path, true, false);
       } catch (e) {
         if (seq !== loadSeqRef.current) return;
-        const msg = e instanceof Error ? e.message : String(e);
-        onLog("WARN", `无法读取 '${targetPath || ""}' (${msg})，尝试初始化默认配置模板`);
+        onLog("WARN", `无法读取 '${targetPath || ""}' (${e instanceof Error ? e.message : String(e)})，尝试初始化默认配置模板`);
         try {
           const def = await fetchDefaultConfig();
           if (seq !== loadSeqRef.current) return;
@@ -245,14 +237,8 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     };
 
     useEffect(() => {
-      void fetchPresets()
-        .then((r) => setPresets(r.presets))
-        .catch((e) => onLog("ERROR", `加载工艺预设列表失败: ${e instanceof Error ? e.message : String(e)}`));
       void fetchConfigSchema()
-        .then((sch) => {
-          setGroups(sch.groups);
-          setPartFields(sch.part_fields);
-        })
+        .then((sch) => { setGroups(sch.groups); setPartFields(sch.part_fields); })
         .catch((e) => onLog("ERROR", `加载配置参数 Schema 失败: ${e instanceof Error ? e.message : String(e)}`));
       lastOwnCsvPathRef.current = initialCsvPath;
       void loadFromPathOrDefault(initialCsvPath);
@@ -283,51 +269,12 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       setSupportIdsDraft(partSupportIdsKey);
     }, [activeIdx, partDwellKey, partSupportIdsKey]);
 
-    /** 将逗号分隔的文本草稿（层厚、等待时间、驻留时间、支撑 ID）统一回刷进结构化配置对象。 */
-    const flushDraftsToConfig = () => {
-      if (!globalCfg) return { nextGlobalCfg: globalCfg as unknown as GlobalConfigForm, nextParts: parts };
-      const nextThickness = parseFloatListInput(layerThicknessDraft, globalCfg.layer_thickness_um);
-      const nextWaitAfter = parseFloatListInput(waitAfterDraft, globalCfg.wait_after_layer_s);
-      const nextWaitBefore = parseFloatListInput(waitBeforeDraft, globalCfg.wait_before_layer_s);
-      const nextGlobalCfg: GlobalConfigForm = {
-        ...globalCfg,
-        layer_thickness_um: nextThickness,
-        wait_after_layer_s: nextWaitAfter,
-        wait_before_layer_s: nextWaitBefore,
-      };
-      setLayerThicknessDraft(nextThickness.join(","));
-      setWaitAfterDraft(nextWaitAfter.join(","));
-      setWaitBeforeDraft(nextWaitBefore.join(","));
-      setGlobalCfg(nextGlobalCfg);
+    useEffect(() => { setPathMode(defaultPathMode); }, [defaultPathMode]);
 
-      const nextParts = parts.map((p, idx) => {
-        if (idx !== activeIdx) return p;
-        const nextDwell = parseFloatListInput(
-          spotDwellDraft,
-          p.spot_dwell_time_s.length > 0 ? p.spot_dwell_time_s : [0.002]
-        );
-        const nextSupportIds = parseIntListInput(supportIdsDraft);
-        setSpotDwellDraft(nextDwell.join(","));
-        setSupportIdsDraft(nextSupportIds.join(","));
-        return { ...p, spot_dwell_time_s: nextDwell, support_entity_ids: nextSupportIds };
-      });
-      setParts(nextParts);
-      return { nextGlobalCfg, nextParts };
-    };
-
-    const diskBaselineJson = useMemo(
-      () => (diskSnapshot ? JSON.stringify(diskSnapshot) : ""),
-      [diskSnapshot]
-    );
-    const currentDraftJson = useMemo(
-      () => (globalCfg ? JSON.stringify({ csvPath, globalCfg, parts }) : ""),
-      [csvPath, globalCfg, parts]
-    );
+    const diskBaselineJson = useMemo(() => (diskSnapshot ? JSON.stringify(diskSnapshot) : ""), [diskSnapshot]);
+    const currentDraftJson = useMemo(() => (globalCfg ? JSON.stringify({ csvPath, globalCfg, parts }) : ""), [csvPath, globalCfg, parts]);
     const isDirty = Boolean(globalCfg && (!diskBaselineJson || diskBaselineJson !== currentDraftJson));
-    const layoutGeomKey = useMemo(
-      () => buildLayoutGeomKey(csvPath, globalCfg, parts),
-      [csvPath, globalCfg, parts]
-    );
+    const layoutGeomKey = useMemo(() => buildLayoutGeomKey(csvPath, globalCfg, parts), [csvPath, globalCfg, parts]);
 
     useImperativeHandle(ref, () => ({
       selectPartById: (partId: number) => {
@@ -339,9 +286,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       },
       movePartById: (partId: number, cx: number, cy: number) => {
         setParts((prev) =>
-          prev.map((p) =>
-            p.part_id === partId ? { ...p, cx_mm: Number(cx.toFixed(3)), cy_mm: Number(cy.toFixed(3)) } : p
-          )
+          prev.map((p) => (p.part_id === partId ? { ...p, cx_mm: Number(cx.toFixed(3)), cy_mm: Number(cy.toFixed(3)) } : p))
         );
       },
       hasUnsavedChanges: () => isDirty,
@@ -354,37 +299,23 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       }
       let cancelled = false;
       void inspectCliFile(currentPart.cli_file_path, csvPath)
-        .then((info) => {
-          if (!cancelled) setCliInfo(info);
-        })
-        .catch(() => {
-          if (!cancelled) setCliInfo(null);
-        });
-      return () => {
-        cancelled = true;
-      };
+        .then((info) => { if (!cancelled) setCliInfo(info); })
+        .catch(() => { if (!cancelled) setCliInfo(null); });
+      return () => { cancelled = true; };
     }, [activeIdx, currentPart?.geometry_source, currentPart?.cli_file_path, csvPath]);
 
     // 仅在几何/坐标/策略等影响排布的字段变更时触发防抖内存排布预览，避免改功率时重复算包围盒
     useEffect(() => {
       if (!globalCfg || parts.length === 0) return;
-      if (skipNextDebounceRef.current) {
-        skipNextDebounceRef.current = false;
-        return;
-      }
+      if (skipNextDebounceRef.current) { skipNextDebounceRef.current = false; return; }
       const skipLayout = layoutGeomKey !== "" && layoutGeomKey === lastLayoutGeomKeyRef.current;
-      const timer = window.setTimeout(() => {
-        void runInMemoryPreview(globalCfg, parts, csvPath, false, skipLayout);
-      }, 250);
+      const timer = window.setTimeout(() => { void runInMemoryPreview(globalCfg, parts, csvPath, false, skipLayout); }, 250);
       return () => window.clearTimeout(timer);
     }, [globalCfg, parts, csvPath, layoutGeomKey]);
 
-    const guardDirtyAction = (confirm: PendingConfirm) => {
-      if (!isDirty) {
-        confirm.action();
-        return;
-      }
-      setPendingConfirm(confirm);
+    const guardDirtyAction = (confirm: ConfirmRequest) => {
+      if (!isDirty) confirm.action();
+      else setPendingConfirm(confirm);
     };
 
     const handleRevertToDisk = () => {
@@ -412,23 +343,17 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
         const info = await inspectCliFile(cliPath, csvPath);
         const baseTemplate = nextParts[activeIdx] || currentPart || (await fetchDefaultConfig()).parts[0];
         const presetRes = await applyPresetToPartConfig(
-          { ...baseTemplate },
-          selectedPreset || "adaptive_line",
-          globalCfg?.time_decimal_places
+          { ...baseTemplate }, presetsDoe.selectedPreset || "adaptive_line", globalCfg?.time_decimal_places
         );
         const insertedIdx = partsLengthRef.current;
-        setParts((prev) => {
-          const newPart: PartConfigForm = {
-            ...presetRes.part,
-            part_id: prev.length + 1,
-            geometry_source: "cli",
-            cli_file_path: info.file_path,
-            support_cli_file_path: info.suggested_support_cli || "",
-            coordinate_mode: prev.length === 0 ? "keep_magics" : "override",
-            export_editable_vectors: "all",
-          };
-          return [...prev, newPart];
-        });
+        setParts((prev) => [
+          ...prev,
+          {
+            ...presetRes.part, part_id: prev.length + 1, geometry_source: "cli",
+            cli_file_path: info.file_path, support_cli_file_path: info.suggested_support_cli || "",
+            coordinate_mode: prev.length === 0 ? "keep_magics" : "override", export_editable_vectors: "all",
+          },
+        ]);
         setActiveIdx(insertedIdx);
         setCliInfo(info);
         onLog(
@@ -450,18 +375,10 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       setParts([
         ...nextParts,
         {
-          ...basePart,
-          part_id: nextParts.length + 1,
-          geometry_source: "rect",
-          cli_file_path: "",
-          support_cli_file_path: "",
-          coordinate_mode: "override",
-          cx_mm: Number((basePart.cx_mm + 12).toFixed(2)),
-          sample_size_x_mm: 5,
-          sample_size_y_mm: 5,
-          layer_start: 1,
-          layer_end: 5,
-          export_editable_vectors: "all",
+          ...basePart, part_id: nextParts.length + 1, geometry_source: "rect",
+          cli_file_path: "", support_cli_file_path: "", coordinate_mode: "override",
+          cx_mm: Number((basePart.cx_mm + 12).toFixed(2)), sample_size_x_mm: 5, sample_size_y_mm: 5,
+          layer_start: 1, layer_end: 5, export_editable_vectors: "all",
         },
       ]);
       setActiveIdx(nextParts.length);
@@ -473,12 +390,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       const basePart = nextParts[activeIdx] || currentPart;
       setParts([
         ...nextParts,
-        {
-          ...basePart,
-          part_id: nextParts.length + 1,
-          coordinate_mode: "override",
-          cx_mm: Number((basePart.cx_mm + 12).toFixed(2)),
-        },
+        { ...basePart, part_id: nextParts.length + 1, coordinate_mode: "override", cx_mm: Number((basePart.cx_mm + 12).toFixed(2)) },
       ]);
       setActiveIdx(nextParts.length);
     };
@@ -486,184 +398,9 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     const handleDeleteCurrent = () => {
       if (busy) return;
       const { nextParts } = flushDraftsToConfig();
-      if (nextParts.length <= 1) {
-        onLog("WARN", "至少保留 1 个零件");
-        return;
-      }
-      const next = nextParts
-        .filter((_, idx) => idx !== activeIdx)
-        .map((p, idx) => ({ ...p, part_id: idx + 1 }));
-      setParts(next);
+      if (nextParts.length <= 1) { onLog("WARN", "至少保留 1 个零件"); return; }
+      setParts(nextParts.filter((_, idx) => idx !== activeIdx).map((p, idx) => ({ ...p, part_id: idx + 1 })));
       setActiveIdx(Math.max(0, activeIdx - 1));
-    };
-
-    useEffect(() => {
-      setPathMode(defaultPathMode);
-    }, [defaultPathMode]);
-
-    const handleSaveUserPreset = async (label: string, description: string) => {
-      if (!currentPart || busy) return;
-      const { nextParts } = flushDraftsToConfig();
-      const targetPart = nextParts[activeIdx] || currentPart;
-      setBusy(true);
-      try {
-        const res = await saveUserPreset({
-          label,
-          description,
-          base_preset: selectedPreset,
-          fields: targetPart as unknown as Record<string, unknown>,
-          overwrite: true,
-        });
-        setPresets(res.presets);
-        setSelectedPreset(res.preset.key);
-        onLog("INFO", `已保存自定义工艺预设「${res.preset.label}」(${res.preset.key})`);
-      } catch (e) {
-        onLog("ERROR", `保存自定义预设失败: ${e instanceof Error ? e.message : String(e)}`);
-      } finally {
-        setBusy(false);
-      }
-    };
-
-    const handleDeleteUserPreset = (preset: PresetOption) => {
-      setPendingConfirm({
-        title: "删除自定义预设",
-        message: `确认从 ~/.solidifyx/presets 永久删除预设「${preset.label}」？已生成的工程 CSV 不受影响。`,
-        confirmLabel: "删除",
-        danger: true,
-        action: () => {
-          void (async () => {
-            setBusy(true);
-            try {
-              const res = await deleteUserPreset(preset.key);
-              setPresets(res.presets);
-              setSelectedPreset("adaptive_line");
-              onLog("INFO", `已删除自定义预设「${preset.label}」`);
-            } catch (e) {
-              onLog("ERROR", `删除自定义预设失败: ${e instanceof Error ? e.message : String(e)}`);
-            } finally {
-              setBusy(false);
-            }
-          })();
-        },
-      });
-    };
-
-    const handleExportPreset = async (presetKey: string) => {
-      try {
-        const bundle = await exportUserPreset(presetKey);
-        const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `${bundle.preset.slug || "preset"}.solidifyx-preset.json`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-        onLog("INFO", `已导出预设包: ${a.download}`);
-      } catch (e) {
-        onLog("ERROR", `导出预设失败: ${e instanceof Error ? e.message : String(e)}`);
-      }
-    };
-
-    /** 执行外部预设包导入；遇到 HTTP 409 同名冲突且未允许覆盖时弹出确认对话框。 */
-    const runImportBundle = async (bundle: Record<string, unknown>, overwrite: boolean) => {
-      setBusy(true);
-      try {
-        const res = await importUserPreset(bundle, overwrite);
-        setPresets(res.presets);
-        setSelectedPreset(res.preset.key);
-        onLog("INFO", `已导入自定义预设「${res.preset.label}」(${res.preset.key})`);
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        if (!overwrite && e instanceof ApiError && e.status === 409) {
-          setPendingConfirm({
-            title: "预设标识已存在",
-            message: "已存在同名自定义预设，是否用导入文件覆盖？",
-            confirmLabel: "覆盖导入",
-            danger: true,
-            action: () => void runImportBundle(bundle, true),
-          });
-        } else {
-          onLog("ERROR", `导入预设失败: ${msg}`);
-        }
-      } finally {
-        setBusy(false);
-      }
-    };
-
-    const handleImportPresetFile = (file: File) => {
-      void file
-        .text()
-        .then((txt) => JSON.parse(txt) as Record<string, unknown>)
-        .then((parsed) => runImportBundle(parsed, false))
-        .catch((e) => onLog("ERROR", `读取预设 JSON 失败: ${e instanceof Error ? e.message : String(e)}`));
-    };
-
-    const handleApplyPreset = async () => {
-      if (!currentPart || busy) return;
-      const { nextParts } = flushDraftsToConfig();
-      const targetPart = nextParts[activeIdx] || currentPart;
-      const targetPartId = targetPart.part_id;
-      const keepExport = targetPart.export_editable_vectors || "all";
-      const presetToApply = selectedPreset;
-      setBusy(true);
-      try {
-        const res = await applyPresetToPartConfig(
-          targetPart,
-          presetToApply,
-          globalCfg?.time_decimal_places
-        );
-        setParts((prev) =>
-          prev.map((p) =>
-            p.part_id === targetPartId
-              ? { ...p, ...res.part, part_id: targetPartId, export_editable_vectors: keepExport }
-              : p
-          )
-        );
-        const presetLabel = presets.find((pr) => pr.key === presetToApply)?.label || presetToApply;
-        onLog("INFO", `Part ${targetPartId} 已应用预设「${presetLabel}」`);
-      } catch (e) {
-        onLog("ERROR", `套用预设失败: ${e instanceof Error ? e.message : String(e)}`);
-      } finally {
-        setBusy(false);
-      }
-    };
-
-    const handleGenerateDoe = async (replaceAll: boolean) => {
-      if (!currentPart || busy) return;
-      if (!Number.isInteger(doeRows) || !Number.isInteger(doeCols) || doeRows < 1 || doeCols < 1 || doeRows * doeCols > 100) {
-        onLog("ERROR", `DoE 阵列规模 (${doeRows}×${doeCols}=${doeRows * doeCols}) 非法或超过上限 100 件`);
-        return;
-      }
-      const { nextParts } = flushDraftsToConfig();
-      const targetPart = nextParts[activeIdx] || currentPart;
-      setBusy(true);
-      try {
-        const isLineStrategy = [1, 4, 5].includes(targetPart.melt_strategy);
-        const res = await generateDoeGrid({
-          part: targetPart,
-          rows: doeRows,
-          cols: doeCols,
-          gap_x_mm: doeGapX,
-          gap_y_mm: doeGapY,
-          delta_power_row_w: doeDeltaPower,
-          delta_speed_col: isLineStrategy ? doeDeltaSpeed : doeDeltaDwell,
-          start_part_id: replaceAll ? 1 : nextParts.length + 1,
-          csv_path: csvPath,
-        });
-        if (replaceAll) {
-          setParts(res.parts);
-          setActiveIdx(0);
-        } else {
-          setParts((prev) => [...prev, ...res.parts].map((p, idx) => ({ ...p, part_id: idx + 1 })));
-        }
-        onLog("INFO", `已生成 ${doeRows}×${doeCols} = ${res.parts.length} 件 DoE 正交试样阵列`);
-      } catch (e) {
-        onLog("ERROR", `DoE 生成失败: ${e instanceof Error ? e.message : String(e)}`);
-      } finally {
-        setBusy(false);
-      }
     };
 
     const saveAndPreview = async (compileAfter: boolean) => {
@@ -701,19 +438,14 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
 
     const fieldErrorMap = useMemo(() => {
       const m = new Map<string, string>();
-      for (const err of validationErrors) {
-        m.set(`${err.scope}:${err.part_id || 0}:${err.field}`, err.message);
-      }
+      for (const err of validationErrors) m.set(`${err.scope}:${err.part_id || 0}:${err.field}`, err.message);
       return m;
     }, [validationErrors]);
 
     const jumpToError = (err: ConfigValidationError) => {
       if (err.scope === "part" && err.part_id) {
         const targetIdx = parts.findIndex((p) => p.part_id === err.part_id);
-        if (targetIdx >= 0 && targetIdx !== activeIdx) {
-          flushDraftsToConfig();
-          setActiveIdx(targetIdx);
-        }
+        if (targetIdx >= 0 && targetIdx !== activeIdx) { flushDraftsToConfig(); setActiveIdx(targetIdx); }
         const fMeta = partFields.find((f) => f.field === err.field);
         if (fMeta) {
           setActiveGroup(fMeta.group);
@@ -723,28 +455,12 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       } else if (err.scope === "global" && GLOBAL_ADVANCED_FIELDS.has(err.field) && advDetailsRef.current) {
         advDetailsRef.current.open = true;
       }
-      const key = `${err.scope}:${err.part_id || 0}:${err.field}`;
-      setHighlightedFieldKey(key);
+      setHighlightedFieldKey(`${err.scope}:${err.part_id || 0}:${err.field}`);
       window.setTimeout(() => {
-        const refKey = err.scope === "global" ? `global:${err.field}` : err.field;
-        const el = fieldWrapRefs.current[refKey];
+        const el = fieldWrapRefs.current[err.scope === "global" ? `global:${err.field}` : err.field];
         if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
       }, 60);
     };
-
-    const visibleGroupFields = useMemo(() => {
-      if (!currentPart) return [];
-      return partFields.filter(
-        (f) => f.field !== "part_id" && f.group === activeGroup && isFieldVisible(f, currentPart, showHiddenFields)
-      );
-    }, [partFields, activeGroup, currentPart, showHiddenFields]);
-
-    const hiddenCountInGroup = useMemo(() => {
-      if (!currentPart) return 0;
-      return partFields.filter(
-        (f) => f.field !== "part_id" && f.group === activeGroup && !isFieldVisible(f, currentPart, false)
-      ).length;
-    }, [partFields, activeGroup, currentPart]);
 
     if (!globalCfg || !currentPart) {
       return (
@@ -753,14 +469,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
             {initError ? (
               <div className="validation-bar" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <div>配置工作台初始化失败：{initError}</div>
-                <button
-                  className="btn"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void loadFromPathOrDefault(initialCsvPath)}
-                >
-                  重新加载
-                </button>
+                <button className="btn" type="button" disabled={busy} onClick={() => void loadFromPathOrDefault(initialCsvPath)}>重新加载</button>
               </div>
             ) : (
               <div style={{ color: "var(--text-muted)" }}>正在初始化配置工作台...</div>
@@ -773,330 +482,65 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     return (
       <aside className="config-panel" style={hidden ? { display: "none" } : width ? { width } : undefined}>
         <div className="config-scroll">
-          <div className="card">
-            <div className="card-title">
-              <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <span>工艺参数配置</span>
-                {isDirty && <span className="badge warn-badge">未保存 ●</span>}
-              </span>
-              <div style={{ display: "flex", gap: 4 }}>
-                {diskSnapshot && isDirty && (
-                  <button
-                    className="btn"
-                    style={{ padding: "2px 7px", fontSize: 11 }}
-                    onClick={() =>
-                      guardDirtyAction({
-                        title: "恢复已保存版本",
-                        message: "确认放弃当前未保存的内存修改，恢复为磁盘上的 CSV 快照？",
-                        confirmLabel: "恢复",
-                        danger: true,
-                        action: handleRevertToDisk,
-                      })
-                    }
-                  >
-                    恢复已保存版本
-                  </button>
-                )}
-                <button
-                  className="btn"
-                  style={{ padding: "2px 8px", fontSize: 11, display: "inline-flex", alignItems: "center", gap: 3 }}
-                  onClick={() =>
-                    guardDirtyAction({
-                      title: "离开配置工作台",
-                      message: "当前存在未保存的 CSV 草稿修改，返回后未保存修改将丢失，确定离开？",
-                      confirmLabel: "确定返回",
-                      danger: true,
-                      action: onClose,
-                    })
-                  }
-                >
-                  <IconChevronLeft size={12} />
-                  <span>返回</span>
-                </button>
-              </div>
-            </div>
-
-            {(validationErrors.length > 0 || layoutError) && (
-              <div className="validation-bar">
-                {validationErrors.map((err, i) => (
-                  <button
-                    key={`${err.scope}-${err.part_id}-${err.field}-${i}`}
-                    type="button"
-                    className="validation-item-btn"
-                    onClick={() => jumpToError(err)}
-                  >
-                    • {err.scope === "global" ? "[全局]" : `[P${err.part_id}]`} {err.message} (点击定位)
-                  </button>
-                ))}
-                {layoutError && <div style={{ fontSize: 11 }}>• [排布] {layoutError}</div>}
-              </div>
-            )}
-
-            <div className="field-row">
-              <label>配置文件路径 (.csv)</label>
-              <div className="input-group">
-                <input type="text" value={csvPath} onChange={(e) => setCsvPath(e.target.value)} />
-                <button
-                  className="btn"
-                  onClick={() =>
-                    guardDirtyAction({
-                      title: "打开其他 CSV",
-                      message: "当前存在未保存修改，打开新 CSV 后将替换当前草稿，是否继续？",
-                      confirmLabel: "继续浏览",
-                      danger: true,
-                      action: () => setPickerTarget({ mode: "csv", target: "csv_load" }),
-                    })
-                  }
-                >
-                  打开
-                </button>
-                <button
-                  className="btn"
-                  onClick={() => setPickerTarget({ mode: "csv_save", target: "csv_save" })}
-                >
-                  另存为
-                </button>
-              </div>
-            </div>
-            <div style={{ display: "flex", gap: 6 }}>
-              <button
-                className="btn"
-                style={{ flex: 1 }}
-                onClick={() =>
-                  guardDirtyAction({
-                    title: "重新加载 CSV",
-                    message: "当前存在未保存修改，重新从磁盘读取将覆盖草稿，是否继续？",
-                    confirmLabel: "重新加载",
-                    danger: true,
-                    action: () => void loadFromPathOrDefault(csvPath),
-                  })
-                }
-              >
-                重新加载
-              </button>
-              <button
-                className="btn"
-                style={{ flex: 1 }}
-                onClick={() =>
-                  guardDirtyAction({
-                    title: "恢复默认模板",
-                    message: "确认重置为默认空白配置模板？当前未保存修改将丢失。",
-                    confirmLabel: "确认恢复",
-                    danger: true,
-                    action: () => void loadFromPathOrDefault(undefined),
-                  })
-                }
-              >
-                恢复默认模板
-              </button>
-              <button
-                className="btn primary"
-                style={{ flex: 1.2 }}
-                onClick={() => {
-                  flushDraftsToConfig();
-                  setMatrixOpen(true);
-                }}
-              >
-                多零件表格视图
-              </button>
-            </div>
-          </div>
+          <ConfigHeaderCard
+            csvPath={csvPath} isDirty={isDirty} hasDiskSnapshot={Boolean(diskSnapshot)}
+            validationErrors={validationErrors} layoutError={layoutError}
+            onCsvPathChange={setCsvPath} onGuardDirtyAction={guardDirtyAction}
+            onRevertToDisk={handleRevertToDisk} onClose={onClose} onJumpToError={jumpToError}
+            onOpenCsvPicker={() => setPickerTarget({ mode: "csv", target: "csv_load" })}
+            onSaveAsCsvPicker={() => setPickerTarget({ mode: "csv_save", target: "csv_save" })}
+            onReloadCsv={() => void loadFromPathOrDefault(csvPath)}
+            onRestoreDefaultTemplate={() => void loadFromPathOrDefault(undefined)}
+            onOpenMatrixView={() => { flushDraftsToConfig(); setMatrixOpen(true); }}
+          />
 
           <GlobalConfigCard
-            globalCfg={globalCfg}
-            layerThicknessDraft={layerThicknessDraft}
-            waitAfterDraft={waitAfterDraft}
-            waitBeforeDraft={waitBeforeDraft}
-            fieldErrorMap={fieldErrorMap}
-            highlightedFieldKey={highlightedFieldKey}
-            fieldWrapRefs={fieldWrapRefs}
-            advDetailsRef={advDetailsRef}
-            onLayerThicknessDraftChange={setLayerThicknessDraft}
-            onWaitAfterDraftChange={setWaitAfterDraft}
+            globalCfg={globalCfg} layerThicknessDraft={layerThicknessDraft}
+            waitAfterDraft={waitAfterDraft} waitBeforeDraft={waitBeforeDraft}
+            fieldErrorMap={fieldErrorMap} highlightedFieldKey={highlightedFieldKey}
+            fieldWrapRefs={fieldWrapRefs} advDetailsRef={advDetailsRef}
+            onLayerThicknessDraftChange={setLayerThicknessDraft} onWaitAfterDraftChange={setWaitAfterDraft}
             onWaitBeforeDraftChange={setWaitBeforeDraft}
             onUpdateGlobalCfg={(patch) => setGlobalCfg((prev) => (prev ? { ...prev, ...patch } : prev))}
           />
 
-          <div className="card">
-            <div className="card-title">
-              <span>零件列表 ({parts.length} 个)</span>
-              <div style={{ display: "flex", gap: 4 }}>
-                <button
-                  className="btn"
-                  disabled={busy}
-                  style={{ padding: "2px 6px", fontSize: 11 }}
-                  onClick={() => setPickerTarget({ mode: "cli", target: "cli_add" })}
-                >
-                  + 切片
-                </button>
-                <button className="btn" disabled={busy} style={{ padding: "2px 6px", fontSize: 11 }} onClick={handleAddRectPart}>
-                  + 矩形
-                </button>
-                <button className="btn" disabled={busy} style={{ padding: "2px 6px", fontSize: 11 }} onClick={handleDuplicateCurrent}>
-                  复制
-                </button>
-                <button className="btn" disabled={busy} style={{ padding: "2px 6px", fontSize: 11 }} onClick={handleDeleteCurrent}>
-                  删除
-                </button>
-              </div>
-            </div>
-
-            <div className="part-pills">
-              {parts.map((p, idx) => (
-                <button
-                  key={p.part_id}
-                  className={`btn ${idx === activeIdx ? "primary" : ""}`}
-                  style={{ padding: "3px 8px", fontSize: 11 }}
-                  onClick={() => {
-                    if (idx !== activeIdx) {
-                      flushDraftsToConfig();
-                      setActiveIdx(idx);
-                    }
-                  }}
-                >
-                  P{p.part_id} · {p.geometry_source === "cli" ? "切片" : "矩形"}
-                </button>
-              ))}
-            </div>
-
-            {cliInfo && (
-              <div
-                style={{
-                  background: "var(--bg-input)",
-                  border: `1px solid ${cliInfo.is_floating_z ? "var(--warn)" : "var(--border)"}`,
-                  borderRadius: 6,
-                  padding: "6px 8px",
-                  fontSize: 11,
-                  fontFamily: "var(--font-mono)",
-                }}
-              >
-                <div>
-                  CLI: {cliInfo.layer_count}层 · {cliInfo.size_x_mm}×{cliInfo.size_y_mm}mm · Z=[
-                  {cliInfo.z_min_mm}, {cliInfo.z_max_mm}] · dz≈{cliInfo.inferred_thickness_um}um
-                </div>
-                <div style={{ color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  <span>Entity IDs: [{cliInfo.closed_entity_ids.join(", ") || "none"}]</span>
-                  {cliInfo.is_floating_z && (
-                    <span style={{ color: "var(--warn)", display: "inline-flex", alignItems: "center", gap: 3 }}>
-                      <IconAlert size={12} />
-                      <span>悬空起始 Z</span>
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-
-            <UserPresetBar
-              presets={presets}
-              selectedPreset={selectedPreset}
-              busy={busy}
-              onSelectPreset={setSelectedPreset}
-              onApplyPreset={() => void handleApplyPreset()}
-              onSavePreset={handleSaveUserPreset}
-              onDeletePreset={handleDeleteUserPreset}
-              onExportPreset={(k) => void handleExportPreset(k)}
-              onImportPresetFile={handleImportPresetFile}
-            />
-
-            {groups.length > 0 && (
-              <>
-                <div className="schema-tabs">
-                  {groups.map((g) => {
-                    const grpErr = validationErrors.some((err) => {
-                      if (err.scope !== "part" || err.part_id !== currentPart.part_id) return false;
-                      return partFields.find((f) => f.field === err.field)?.group === g.key;
-                    });
-                    return (
-                      <button
-                        key={g.key}
-                        className={`schema-tab ${activeGroup === g.key ? "active" : ""} ${grpErr ? "err-tab" : ""}`}
-                        onClick={() => setActiveGroup(g.key)}
-                        title={g.description}
-                      >
-                        {g.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="grid-2" style={{ gap: 7 }}>
-                  {visibleGroupFields.map((f) => (
-                    <SchemaFieldControl
-                      key={f.field}
-                      field={f}
-                      part={currentPart}
-                      activeIdx={activeIdx}
-                      cliInfo={cliInfo}
-                      errMsg={fieldErrorMap.get(`part:${currentPart.part_id}:${f.field}`)}
-                      isFlash={highlightedFieldKey === `part:${currentPart.part_id}:${f.field}`}
-                      lockSpotXY={lockSpotXY}
-                      spotDwellDraft={spotDwellDraft}
-                      supportIdsDraft={supportIdsDraft}
-                      fieldWrapRefs={fieldWrapRefs}
-                      onLockSpotXYChange={setLockSpotXY}
-                      onSpotDwellDraftChange={setSpotDwellDraft}
-                      onSupportIdsDraftChange={setSupportIdsDraft}
-                      onUpdatePart={updateCurrentPart}
-                      onOpenPicker={(mode, target) => setPickerTarget({ mode, target })}
-                    />
-                  ))}
-                </div>
-
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    borderTop: "1px solid var(--border)",
-                    paddingTop: 6,
-                  }}
-                >
-                  <label className="check-label" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                    <input
-                      type="checkbox"
-                      checked={showHiddenFields}
-                      onChange={(e) => setShowHiddenFields(e.target.checked)}
-                    />
-                    显示其余隐藏参数 ({hiddenCountInGroup})
-                  </label>
-                  <span style={{ fontSize: 10, color: "var(--text-muted)" }}>悬停参数名查看详细说明</span>
-                </div>
-              </>
-            )}
-
-            <DoeGeneratorSection
-              meltStrategy={currentPart.melt_strategy}
-              busy={busy}
-              doeRows={doeRows}
-              doeCols={doeCols}
-              doeGapX={doeGapX}
-              doeDeltaPower={doeDeltaPower}
-              doeDeltaSpeed={doeDeltaSpeed}
-              doeDeltaDwell={doeDeltaDwell}
-              onDoeRowsChange={setDoeRows}
-              onDoeColsChange={setDoeCols}
-              onDoeGapChange={(v) => {
-                setDoeGapX(v);
-                setDoeGapY(v);
-              }}
-              onDoeDeltaPowerChange={setDoeDeltaPower}
-              onDoeDeltaSpeedChange={setDoeDeltaSpeed}
-              onDoeDeltaDwellChange={setDoeDeltaDwell}
-              onGenerateDoe={(replaceAll) => void handleGenerateDoe(replaceAll)}
-            />
-          </div>
+          <ConfigPartsCard
+            parts={parts} currentPart={currentPart} activeIdx={activeIdx} busy={busy} cliInfo={cliInfo}
+            presets={presetsDoe.presets} selectedPreset={presetsDoe.selectedPreset}
+            groups={groups} partFields={partFields} activeGroup={activeGroup}
+            showHiddenFields={showHiddenFields} validationErrors={validationErrors}
+            fieldErrorMap={fieldErrorMap} highlightedFieldKey={highlightedFieldKey}
+            lockSpotXY={lockSpotXY} spotDwellDraft={spotDwellDraft} supportIdsDraft={supportIdsDraft}
+            fieldWrapRefs={fieldWrapRefs} doeRows={presetsDoe.doeRows} doeCols={presetsDoe.doeCols}
+            doeGapX={presetsDoe.doeGapX} doeDeltaPower={presetsDoe.doeDeltaPower}
+            doeDeltaSpeed={presetsDoe.doeDeltaSpeed} doeDeltaDwell={presetsDoe.doeDeltaDwell}
+            onAddCliPart={() => setPickerTarget({ mode: "cli", target: "cli_add" })}
+            onAddRectPart={handleAddRectPart} onDuplicatePart={handleDuplicateCurrent} onDeletePart={handleDeleteCurrent}
+            onSelectPartIndex={(idx) => { if (idx !== activeIdx) { flushDraftsToConfig(); setActiveIdx(idx); } }}
+            onSelectPreset={presetsDoe.setSelectedPreset} onApplyPreset={() => void presetsDoe.handleApplyPreset()}
+            onSavePreset={presetsDoe.handleSaveUserPreset} onDeletePreset={presetsDoe.handleDeleteUserPreset}
+            onExportPreset={(k) => void presetsDoe.handleExportPreset(k)} onImportPresetFile={presetsDoe.handleImportPresetFile}
+            onActiveGroupChange={setActiveGroup} onShowHiddenFieldsChange={setShowHiddenFields}
+            onLockSpotXYChange={setLockSpotXY} onSpotDwellDraftChange={setSpotDwellDraft}
+            onSupportIdsDraftChange={setSupportIdsDraft} onUpdatePart={updateCurrentPart}
+            onOpenPicker={(mode, target) => setPickerTarget({ mode, target })}
+            onDoeRowsChange={presetsDoe.setDoeRows} onDoeColsChange={presetsDoe.setDoeCols}
+            onDoeGapChange={(v) => { presetsDoe.setDoeGapX(v); presetsDoe.setDoeGapY(v); }}
+            onDoeDeltaPowerChange={presetsDoe.setDoeDeltaPower}
+            onDoeDeltaSpeedChange={presetsDoe.setDoeDeltaSpeed}
+            onDoeDeltaDwellChange={presetsDoe.setDoeDeltaDwell}
+            onGenerateDoe={(replaceAll) => void presetsDoe.handleGenerateDoe(replaceAll)}
+          />
         </div>
 
         <div className="config-footer" style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "stretch" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11 }}>
             <span style={{ color: "var(--text-muted)" }}>路径保存格式</span>
             <select
-              style={{ width: 150, padding: "2px 6px", fontSize: 11 }}
-              value={pathMode}
+              style={{ width: 150, padding: "2px 6px", fontSize: 11 }} value={pathMode}
               onChange={(e) => {
                 const nextMode = e.target.value as "relative" | "absolute";
-                setPathMode(nextMode);
-                onDefaultPathModeChange?.(nextMode);
+                setPathMode(nextMode); onDefaultPathModeChange?.(nextMode);
               }}
             >
               <option value="relative">相对路径（推荐）</option>
@@ -1104,64 +548,40 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
             </select>
           </div>
           <div style={{ display: "flex", gap: 6 }}>
-            <button className="btn" style={{ flex: 1 }} disabled={busy} onClick={() => void saveAndPreview(false)}>
-              保存配置
-            </button>
-            <button
-              className="btn primary"
-              style={{ flex: 1 }}
-              disabled={busy}
-              onClick={() => void saveAndPreview(true)}
-            >
-              保存并编译
-            </button>
+            <button className="btn" style={{ flex: 1 }} disabled={busy} onClick={() => void saveAndPreview(false)}>保存配置</button>
+            <button className="btn primary" style={{ flex: 1 }} disabled={busy} onClick={() => void saveAndPreview(true)}>保存并编译</button>
           </div>
         </div>
 
         <ConfirmModal
-          open={Boolean(pendingConfirm)}
-          title={pendingConfirm?.title || ""}
-          message={pendingConfirm?.message || ""}
-          confirmLabel={pendingConfirm?.confirmLabel || "确认"}
-          danger={pendingConfirm?.danger}
+          open={Boolean(pendingConfirm)} title={pendingConfirm?.title || ""} message={pendingConfirm?.message || ""}
+          confirmLabel={pendingConfirm?.confirmLabel || "确认"} danger={pendingConfirm?.danger}
           onCancel={() => setPendingConfirm(null)}
-          onConfirm={() => {
-            const act = pendingConfirm?.action;
-            setPendingConfirm(null);
-            if (act) act();
-          }}
+          onConfirm={() => { const act = pendingConfirm?.action; setPendingConfirm(null); if (act) act(); }}
         />
 
         {matrixOpen && (
-          <CsvMatrixModal
-            groups={groups}
-            partFields={partFields}
-            parts={parts}
-            validationErrors={validationErrors}
-            onChangeParts={(nextParts) => setParts(nextParts)}
-            onSelectPart={(idx) => setActiveIdx(idx)}
-            onClose={() => setMatrixOpen(false)}
-          />
+          <React.Suspense fallback={null}>
+            <LazyCsvMatrixModal
+              groups={groups} partFields={partFields} parts={parts} validationErrors={validationErrors}
+              onChangeParts={setParts} onSelectPart={setActiveIdx} onClose={() => setMatrixOpen(false)}
+            />
+          </React.Suspense>
         )}
 
         {pickerTarget && (
           <FsPickerModal
             mode={pickerTarget.mode}
             initialPath={
-              pickerTarget.target === "cli_cur"
-                ? currentPart.cli_file_path || lastBrowseDir || csvPath
-                : pickerTarget.target === "support_cur"
-                  ? currentPart.support_cli_file_path || currentPart.cli_file_path || lastBrowseDir || csvPath
-                  : pickerTarget.target === "cli_add"
-                    ? currentPart.cli_file_path || lastBrowseDir || csvPath
-                    : pickerTarget.target === "rules_cur"
-                      ? currentPart.override_rules_path || lastBrowseDir || csvPath
+              pickerTarget.target === "cli_cur" ? currentPart.cli_file_path || lastBrowseDir || csvPath
+                : pickerTarget.target === "support_cur" ? currentPart.support_cli_file_path || currentPart.cli_file_path || lastBrowseDir || csvPath
+                  : pickerTarget.target === "cli_add" ? currentPart.cli_file_path || lastBrowseDir || csvPath
+                    : pickerTarget.target === "rules_cur" ? currentPart.override_rules_path || lastBrowseDir || csvPath
                       : lastBrowseDir || csvPath
             }
             onClose={() => setPickerTarget(null)}
             onSelect={(sel) => {
-              const tgt = pickerTarget.target;
-              setPickerTarget(null);
+              const tgt = pickerTarget.target; setPickerTarget(null);
               const parentDir = sel.replace(/[\\/][^\\/]+$/, "");
               if (parentDir && parentDir !== sel) onBrowseDirUsed?.(parentDir);
               if (tgt === "csv_load") void loadFromPathOrDefault(sel);

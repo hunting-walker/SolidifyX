@@ -1,7 +1,26 @@
 /**
  * Three.js 视口通用辅助库：色带映射、基板网格与气流标识、资源释放与二维几何拾取判定。
  */
-import * as THREE from "three";
+import {
+  BoxGeometry,
+  BufferAttribute,
+  BufferGeometry,
+  CanvasTexture,
+  DoubleSide,
+  Float32BufferAttribute,
+  Group,
+  LineBasicMaterial,
+  LineLoop,
+  LineSegments,
+  LinearFilter,
+  Mesh,
+  MeshBasicMaterial,
+  PlaneGeometry,
+  Vector3,
+  type Line,
+  type Points,
+  type PointsMaterial,
+} from "three";
 import type { ColorMode, LayoutPartPreview, ZoneKey } from "../types";
 
 /** 分区着色固定调色板（RGB 0~1），与右侧抽屉分区徽章色系保持一致。 */
@@ -61,7 +80,7 @@ export function turboColor(t: number): [number, number, number] {
 }
 
 /** 生成柔和径向渐变圆形纹理，用于渲染点熔激光光斑点云。 */
-export function createSpotSpriteTexture(): THREE.CanvasTexture {
+export function createSpotSpriteTexture(): CanvasTexture {
   const cv = document.createElement("canvas");
   cv.width = 64;
   cv.height = 64;
@@ -73,7 +92,7 @@ export function createSpotSpriteTexture(): THREE.CanvasTexture {
   grad.addColorStop(1.0, "rgba(255,255,255,0.0)");
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 64, 64);
-  const tex = new THREE.CanvasTexture(cv);
+  const tex = new CanvasTexture(cv);
   tex.needsUpdate = true;
   return tex;
 }
@@ -84,7 +103,7 @@ function makeTextPlane(
   heightMm: number,
   color = "#9ca3af",
   fontPx = 28
-): THREE.Mesh {
+): Mesh {
   const cv = document.createElement("canvas");
   cv.width = 256;
   cv.height = 64;
@@ -95,17 +114,17 @@ function makeTextPlane(
   ctx.textBaseline = "middle";
   ctx.fillStyle = color;
   ctx.fillText(text, cv.width / 2, cv.height / 2);
-  const tex = new THREE.CanvasTexture(cv);
-  tex.minFilter = THREE.LinearFilter;
+  const tex = new CanvasTexture(cv);
+  tex.minFilter = LinearFilter;
   tex.userData.disposeWithGroup = true;
-  const geom = new THREE.PlaneGeometry(widthMm, heightMm);
-  const mat = new THREE.MeshBasicMaterial({
+  const geom = new PlaneGeometry(widthMm, heightMm);
+  const mat = new MeshBasicMaterial({
     map: tex,
     transparent: true,
     depthWrite: false,
-    side: THREE.DoubleSide,
+    side: DoubleSide,
   });
-  return new THREE.Mesh(geom, mat);
+  return new Mesh(geom, mat);
 }
 
 export interface BuildPlateOptions {
@@ -119,13 +138,13 @@ export function buildChamberEnvelopeGroup(
   basePlateX: number,
   basePlateY: number,
   chamberHeightMm?: number
-): THREE.Group {
+): Group {
   const bpX = Math.max(basePlateX || 100, 10);
   const bpY = Math.max(basePlateY || 100, 10);
   const hx = bpX / 2;
   const hy = bpY / 2;
   const ch = Math.max(12, chamberHeightMm ?? Math.max(bpX, bpY) * 0.45);
-  const grp = new THREE.Group();
+  const grp = new Group();
   const envVerts = new Float32Array([
     -hx, -hy, 0, -hx, -hy, ch,
     hx, -hy, 0, hx, -hy, ch,
@@ -136,12 +155,12 @@ export function buildChamberEnvelopeGroup(
     hx, hy, ch, -hx, hy, ch,
     -hx, hy, ch, -hx, -hy, ch,
   ]);
-  const eg = new THREE.BufferGeometry();
-  eg.setAttribute("position", new THREE.BufferAttribute(envVerts, 3));
+  const eg = new BufferGeometry();
+  eg.setAttribute("position", new BufferAttribute(envVerts, 3));
   grp.add(
-    new THREE.LineSegments(
+    new LineSegments(
       eg,
-      new THREE.LineBasicMaterial({ color: 0x4b5563, transparent: true, opacity: 0.4 })
+      new LineBasicMaterial({ color: 0x4b5563, transparent: true, opacity: 0.4 })
     )
   );
   return grp;
@@ -152,43 +171,43 @@ export function buildBuildPlateGroup(
   bpX: number,
   bpY: number,
   options?: BuildPlateOptions
-): THREE.Group {
-  const grp = new THREE.Group();
+): Group {
+  const grp = new Group();
   const hx = bpX / 2;
   const hy = bpY / 2;
   const thickness = 1.8;
 
   // 带物理厚度的石墨金属基板主体（顶面沉降 -0.05 mm 避免 z=0 深度冲突）
-  const plateGeom = new THREE.BoxGeometry(bpX, bpY, thickness);
-  const plateMat = new THREE.MeshBasicMaterial({ color: 0x16181d });
-  const plateMesh = new THREE.Mesh(plateGeom, plateMat);
+  const plateGeom = new BoxGeometry(bpX, bpY, thickness);
+  const plateMat = new MeshBasicMaterial({ color: 0x16181d });
+  const plateMesh = new Mesh(plateGeom, plateMat);
   plateMesh.position.set(0, 0, -0.05 - thickness / 2);
   grp.add(plateMesh);
 
   // 顶面与底面金属倒角边框线
   const topBorderPts = [
-    new THREE.Vector3(-hx, -hy, -0.02),
-    new THREE.Vector3(hx, -hy, -0.02),
-    new THREE.Vector3(hx, hy, -0.02),
-    new THREE.Vector3(-hx, hy, -0.02),
+    new Vector3(-hx, -hy, -0.02),
+    new Vector3(hx, -hy, -0.02),
+    new Vector3(hx, hy, -0.02),
+    new Vector3(-hx, hy, -0.02),
   ];
   grp.add(
-    new THREE.LineLoop(
-      new THREE.BufferGeometry().setFromPoints(topBorderPts),
-      new THREE.LineBasicMaterial({ color: 0x525a66 })
+    new LineLoop(
+      new BufferGeometry().setFromPoints(topBorderPts),
+      new LineBasicMaterial({ color: 0x525a66 })
     )
   );
   const botZ = -0.05 - thickness;
   const botBorderPts = [
-    new THREE.Vector3(-hx, -hy, botZ),
-    new THREE.Vector3(hx, -hy, botZ),
-    new THREE.Vector3(hx, hy, botZ),
-    new THREE.Vector3(-hx, hy, botZ),
+    new Vector3(-hx, -hy, botZ),
+    new Vector3(hx, -hy, botZ),
+    new Vector3(hx, hy, botZ),
+    new Vector3(-hx, hy, botZ),
   ];
   grp.add(
-    new THREE.LineLoop(
-      new THREE.BufferGeometry().setFromPoints(botBorderPts),
-      new THREE.LineBasicMaterial({ color: 0x2a2e36 })
+    new LineLoop(
+      new BufferGeometry().setFromPoints(botBorderPts),
+      new LineBasicMaterial({ color: 0x2a2e36 })
     )
   );
 
@@ -205,14 +224,14 @@ export function buildBuildPlateGroup(
     target.push(-hx, y, -0.04, hx, y, -0.04);
   }
   if (minorVerts.length) {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.Float32BufferAttribute(minorVerts, 3));
-    grp.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x20232a })));
+    const g = new BufferGeometry();
+    g.setAttribute("position", new Float32BufferAttribute(minorVerts, 3));
+    grp.add(new LineSegments(g, new LineBasicMaterial({ color: 0x20232a })));
   }
   if (majorVerts.length) {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.Float32BufferAttribute(majorVerts, 3));
-    grp.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x313640 })));
+    const g = new BufferGeometry();
+    g.setAttribute("position", new Float32BufferAttribute(majorVerts, 3));
+    grp.add(new LineSegments(g, new LineBasicMaterial({ color: 0x313640 })));
   }
 
   // 基板边缘刻度线与数字标尺（自适应步长）
@@ -236,9 +255,9 @@ export function buildBuildPlateGroup(
     grp.add(lbl);
   }
   if (tickVerts.length) {
-    const tg = new THREE.BufferGeometry();
-    tg.setAttribute("position", new THREE.Float32BufferAttribute(tickVerts, 3));
-    grp.add(new THREE.LineSegments(tg, new THREE.LineBasicMaterial({ color: 0x6b7280 })));
+    const tg = new BufferGeometry();
+    tg.setAttribute("position", new Float32BufferAttribute(tickVerts, 3));
+    grp.add(new LineSegments(tg, new LineBasicMaterial({ color: 0x6b7280 })));
   }
 
   // 保护气流向矢量箭头（体现 PBF-LB 逆风带序工艺方向）
@@ -269,12 +288,12 @@ export function buildBuildPlateGroup(
         ex - headLen * (ux * 0.85 + uy * 0.5), ey - headLen * (uy * 0.85 - ux * 0.5), 0.02
       );
     }
-    const gg = new THREE.BufferGeometry();
-    gg.setAttribute("position", new THREE.Float32BufferAttribute(gasVerts, 3));
+    const gg = new BufferGeometry();
+    gg.setAttribute("position", new Float32BufferAttribute(gasVerts, 3));
     grp.add(
-      new THREE.LineSegments(
+      new LineSegments(
         gg,
-        new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.72 })
+        new LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.72 })
       )
     );
     const gasLbl = makeTextPlane(`GAS ${Math.round(angDeg)}°`, labelW * 1.4, labelH * 1.1, "#38bdf8", 24);
@@ -302,22 +321,22 @@ export function buildBuildPlateGroup(
     0.13, 0.77, 0.37, 0.13, 0.77, 0.37,
     0.22, 0.74, 0.97, 0.22, 0.74, 0.97,
   ]);
-  const axGeom = new THREE.BufferGeometry();
-  axGeom.setAttribute("position", new THREE.BufferAttribute(axesVerts, 3));
-  axGeom.setAttribute("color", new THREE.BufferAttribute(axesCols, 3));
-  grp.add(new THREE.LineSegments(axGeom, new THREE.LineBasicMaterial({ vertexColors: true })));
+  const axGeom = new BufferGeometry();
+  axGeom.setAttribute("position", new BufferAttribute(axesVerts, 3));
+  axGeom.setAttribute("color", new BufferAttribute(axesCols, 3));
+  grp.add(new LineSegments(axGeom, new LineBasicMaterial({ vertexColors: true })));
 
   return grp;
 }
 
-export function disposeThreeGroup(group: THREE.Group): void {
+export function disposeThreeGroup(group: Group): void {
   group.traverse((obj) => {
-    const m = obj as THREE.Mesh | THREE.Line | THREE.Points;
+    const m = obj as Mesh | Line | Points;
     if (m.geometry) m.geometry.dispose();
     if (m.material) {
       const mats = Array.isArray(m.material) ? m.material : [m.material];
       for (const mat of mats) {
-        const basic = mat as THREE.MeshBasicMaterial | THREE.PointsMaterial;
+        const basic = mat as MeshBasicMaterial | PointsMaterial;
         if (basic.map && basic.map.userData?.disposeWithGroup === true) {
           basic.map.dispose();
         }
