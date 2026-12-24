@@ -28,16 +28,16 @@ from .compiler import (
     audit_single_layer_file,
     write_layer_txt,
 )
-from .csv_parser import parse_csv_config
-from .csv_serializer import serialize_project_csv
-from .geometry_ops import SlidingSliceWindow
-from .io_utils import atomic_write_json
-from .tx_utils import FileRollbackGuard
-from .layout import prepare_project_layout
-from .models import AuditReport, GlobalConfig, PartConfig, ScanVector
+from ..config.csv_parser import parse_csv_config
+from ..config.csv_serializer import serialize_project_csv
+from ..geometry.geometry_ops import SlidingSliceWindow
+from ..utils.io_utils import atomic_write_json
+from ..utils.tx_utils import FileRollbackGuard
+from ..geometry.layout import prepare_project_layout
+from ..models import AuditReport, GlobalConfig, PartConfig, ScanVector
 from .override_rules import apply_ruleset_to_layer
-from .planner.adaptive_layer import plan_single_cli_layer, plan_single_rect_layer
-from .planner.region_replan import check_pure_scan_promotion
+from ..planner.adaptive_layer import plan_single_cli_layer, plan_single_rect_layer
+from ..planner.region_replan import check_pure_scan_promotion
 from .region_rules import OverrideRuleSet, layer_matches_parity
 from .vector_io import (
     export_layer_vectors_csv,

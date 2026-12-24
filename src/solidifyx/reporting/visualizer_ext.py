@@ -28,10 +28,10 @@ from matplotlib.figure import Figure
 import numpy as np
 from PIL import Image
 
-from .compiler import _parse_kv_blocks
-from .io_utils import atomic_write_text
-from .models import GlobalConfig, ScanVector
-from .vector_io import import_machine_txt_to_vectors
+from ..engine.compiler import _parse_kv_blocks
+from ..utils.io_utils import atomic_write_text
+from ..models import GlobalConfig, ScanVector
+from ..engine.vector_io import import_machine_txt_to_vectors
 
 _TXT_LAYER_RE = re.compile(r"^laser_1_part_(\d+)_layer_(\d+)\.txt$")
 

@@ -10,8 +10,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from solidifyx.cli import main as cli_main
-from solidifyx.csv_parser import parse_csv_config
-from solidifyx.pipeline import compile_project_from_csv
+from solidifyx.config.csv_parser import parse_csv_config
+from solidifyx.engine.pipeline import compile_project_from_csv
 from solidifyx.web import create_app
 
 
@@ -179,8 +179,8 @@ def test_p1_cli_init_subcommand_end_to_end(tmp_path: Path) -> None:
 def test_p2_csv_schema_completeness_and_api_endpoint(tmp_path: Path) -> None:
     """P2 验收：csv_schema.py 全部 csv_key 与 csv_serializer.py 写出键集合严格 1:1 相等，且覆盖全部模型字段。"""
     from dataclasses import fields
-    from solidifyx.csv_schema import GLOBAL_SCHEMA, PART_SCHEMA, get_config_schema
-    from solidifyx.csv_serializer import serialize_project_csv
+    from solidifyx.config.csv_schema import GLOBAL_SCHEMA, PART_SCHEMA, get_config_schema
+    from solidifyx.config.csv_serializer import serialize_project_csv
     from solidifyx.models import GlobalConfig, PartConfig
 
     tmp_csv = tmp_path / "schema_probe.csv"

@@ -15,9 +15,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, AsyncGenerator, Deque, Dict, Generator, List, Optional, Sequence, Tuple
 
-from ..benchmark_runner import DEFAULT_BENCHMARK_SCHEMES, run_ablation_benchmark
-from ..io_utils import validate_project_name
-from ..pipeline import compile_project_from_csv
+from ..reporting.benchmark_runner import DEFAULT_BENCHMARK_SCHEMES, run_ablation_benchmark
+from ..utils.io_utils import validate_project_name
+from ..engine.pipeline import compile_project_from_csv
 from .security import ProjectLockManager
 
 

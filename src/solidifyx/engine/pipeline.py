@@ -24,15 +24,15 @@ from .compiler import (
     write_layer_txt,
     write_project_manifest,
 )
-from .csv_parser import parse_csv_config, parse_layer_selection, write_template_csv
-from .geometry_ops import SlidingSliceWindow
-from .io_utils import validate_project_name
-from .tx_utils import FileRollbackGuard
-from .layout import prepare_project_layout
-from .models import GlobalConfig, ScanVector
+from ..config.csv_parser import parse_csv_config, parse_layer_selection, write_template_csv
+from ..geometry.geometry_ops import SlidingSliceWindow
+from ..utils.io_utils import validate_project_name
+from ..utils.tx_utils import FileRollbackGuard
+from ..geometry.layout import prepare_project_layout
+from ..models import GlobalConfig, ScanVector
 from .override_rules import OverrideRuleSet, apply_ruleset_to_layer, load_override_ruleset, save_override_ruleset
-from .planner.adaptive_layer import plan_single_cli_layer, plan_single_rect_layer
-from .planner.region_replan import check_pure_scan_promotion
+from ..planner.adaptive_layer import plan_single_cli_layer, plan_single_rect_layer
+from ..planner.region_replan import check_pure_scan_promotion
 from .project_replan import save_project_source_snapshot
 from .vector_io import (
     export_layer_vectors_csv,
@@ -130,7 +130,7 @@ def build_project_from_csv(
     generated_plots: List[str] = []
     overview_path = ""
     if generate_visuals:
-        from .visualizer import render_overview_layout
+        from ..reporting.visualizer import render_overview_layout
         os.makedirs(vis_dir, exist_ok=True)
         overview_path = os.path.join(vis_dir, "Overview_Part_Layout.png")
         render_overview_layout(placements, global_cfg, conflict_report, overview_path)
@@ -341,7 +341,7 @@ def build_project_from_csv(
                 )
 
     if generate_visuals and any(p.switch_create_3d_html == 1 for p in part_configs):
-        from .visualizer_ext import render_3d_interactive_html
+        from ..reporting.visualizer_ext import render_3d_interactive_html
 
         html_path = os.path.join(vis_dir, "Interactive_3D_Preview.html")
         generated_plots.append(render_3d_interactive_html(project_dir, out_path=html_path))
@@ -399,7 +399,7 @@ def _render_layer_visuals(
     generated_plots: List[str],
 ) -> None:
     """按零件可视化开关惰性导入渲染器并输出单层检查图与扫描动画。"""
-    from .visualizer import (
+    from ..reporting.visualizer import (
         render_jump_comparison,
         render_layer_heatmap,
         render_scan_animation,
@@ -474,7 +474,7 @@ def export_vectors_from_project(
     selected_layers = None if layer_spec == "all" else parse_layer_selection(layer_spec, 1, 999999)
     render_vec_map = None
     if generate_visuals:
-        from .visualizer import render_vector_id_map as render_vec_map
+        from ..reporting.visualizer import render_vector_id_map as render_vec_map
     exported: List[str] = []
     layer_files = (
         sorted(os.path.join(laser1_dir, name) for name in os.listdir(laser1_dir) if _LAYER_TXT_RE.match(name))
@@ -514,7 +514,7 @@ def recompile_edited_vectors(
         raise FileNotFoundError(f"在 '{edit_dir}' 中未找到任何可回编的 *_vectors.csv 文件。")
     render_hm = render_vm = None
     if refresh_visuals:
-        from .visualizer import render_layer_heatmap as render_hm, render_vector_id_map as render_vm
+        from ..reporting.visualizer import render_layer_heatmap as render_hm, render_vector_id_map as render_vm
     recompiled_files: List[str] = []
     layer_updates: List[Dict[str, Any]] = []
     min_dwell_map: Dict[int, float] = {

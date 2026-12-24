@@ -27,8 +27,8 @@ from shapely.ops import unary_union
 
 from .cli_loader import CliFileIndex, CliLayerSpan, SliceGeometry, read_cli_slice
 from .cli_topology import _ensure_multipolygon as _canon_ensure_multipolygon
-from .models import EPSILON, PartConfig, ScanVector
-from .planner.contour import extract_contours_and_infill_domain
+from ..models import EPSILON, PartConfig, ScanVector
+from ..planner.contour import extract_contours_and_infill_domain
 
 
 def _ensure_multipolygon(geom) -> MultiPolygon:

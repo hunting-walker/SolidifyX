@@ -11,17 +11,17 @@ import pytest
 from matplotlib.path import Path as MplPath
 from shapely.geometry import Polygon
 
-from solidifyx.benchmark_runner import _clone_csv_with_scheme
+from solidifyx.reporting.benchmark_runner import _clone_csv_with_scheme
 from solidifyx.cli import main as cli_main
-from solidifyx.config_validation import validate_global_config, validate_part_config
-from solidifyx.csv_presets import align_part_dwell_decimals, apply_preset_to_part
-from solidifyx.metrics import evaluate_compiled_project
+from solidifyx.config.config_validation import validate_global_config, validate_part_config
+from solidifyx.config.csv_presets import align_part_dwell_decimals, apply_preset_to_part
+from solidifyx.reporting.metrics import evaluate_compiled_project
 from solidifyx.models import GlobalConfig, PartConfig
-from solidifyx.project_init import _apply_quick_overrides, sanitize_project_stem
-from solidifyx.user_presets import save_user_preset, slugify_preset_name
-from solidifyx.user_store import configure_user_logging, load_recent_items, load_user_preferences, remove_recent_item
-from solidifyx.visualizer import _polygon_to_path_patch
-from solidifyx.visualizer_ext import render_3d_interactive_html
+from solidifyx.config.project_init import _apply_quick_overrides, sanitize_project_stem
+from solidifyx.user.user_presets import save_user_preset, slugify_preset_name
+from solidifyx.user.user_store import configure_user_logging, load_recent_items, load_user_preferences, remove_recent_item
+from solidifyx.reporting.visualizer import _polygon_to_path_patch
+from solidifyx.reporting.visualizer_ext import render_3d_interactive_html
 
 
 def test_config_validation_strict_ints_hex_and_thinwall_spots() -> None:

@@ -23,7 +23,7 @@ from shapely.geometry import LineString, MultiPolygon, Polygon
 from shapely.ops import unary_union
 from shapely.validation import make_valid
 
-from .models import POLYLINE_CLEAN_EPS_MM
+from ..models import POLYLINE_CLEAN_EPS_MM
 
 # Binary CLI 2.0 命令字常量（小端 uint16）
 BIN_CMD_LAYER_LONG = 127    # float32 z

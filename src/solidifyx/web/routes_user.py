@@ -7,8 +7,8 @@ from typing import Any, Dict, Literal, Optional
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 
-from ..io_utils import validate_local_path_safe
-from ..user_store import (
+from ..utils.io_utils import validate_local_path_safe
+from ..user.user_store import (
     clear_recent_items,
     configure_user_logging,
     delete_user_preset,

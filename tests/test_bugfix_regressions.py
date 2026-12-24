@@ -12,24 +12,24 @@ import pytest
 from PIL import Image
 from shapely.geometry import MultiPolygon, box
 
-from solidifyx.cli_loader import reconstruct_multipolygon
-from solidifyx.csv_parser import parse_csv_config
-from solidifyx.csv_serializer import (
+from solidifyx.geometry.cli_loader import reconstruct_multipolygon
+from solidifyx.config.csv_parser import parse_csv_config
+from solidifyx.config.csv_serializer import (
     PROCESS_PRESETS,
     apply_preset_to_part,
     serialize_project_csv,
     validate_part_config,
 )
-from solidifyx.layout import compute_part_placement, detect_layout_conflicts, prepare_project_layout
-from solidifyx.metrics import _clone_csv_with_scheme, evaluate_compiled_project
+from solidifyx.geometry.layout import compute_part_placement, detect_layout_conflicts, prepare_project_layout
+from solidifyx.reporting.metrics import _clone_csv_with_scheme, evaluate_compiled_project
 from solidifyx.models import GlobalConfig, PartConfig, ScanVector
-from solidifyx.override_rules import (
+from solidifyx.engine.override_rules import (
     OverrideRuleSet,
     RoiOverrideRule,
     apply_batch_edit_to_vectors,
     apply_ruleset_to_project,
 )
-from solidifyx.pipeline import build_project_from_csv
+from solidifyx.engine.pipeline import build_project_from_csv
 from solidifyx.planner.hatch_spiral import (
     _polyline_to_safe_vectors,
     plan_polygon_spiral_hatch,
@@ -38,7 +38,7 @@ from solidifyx.planner.optimizer import (
     apply_short_vector_and_thermal_control,
     optimize_scan_path,
 )
-from solidifyx.visualizer_ext import render_scan_animation
+from solidifyx.reporting.visualizer_ext import render_scan_animation
 
 
 def _write_ascii_cli_layers(path: Path, layers: dict[float, list[list[tuple[float, float]]]]) -> str:

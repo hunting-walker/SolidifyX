@@ -10,17 +10,17 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, model_validator
 
-from ..benchmark_runner import resolve_scheme_name
-from ..csv_presets import DEFAULT_PRESET_KEY
-from ..csv_schema import get_config_schema
-from ..io_utils import validate_local_path_safe, validate_project_name
-from ..project_init import (
+from ..reporting.benchmark_runner import resolve_scheme_name
+from ..config.csv_presets import DEFAULT_PRESET_KEY
+from ..config.csv_schema import get_config_schema
+from ..utils.io_utils import validate_local_path_safe, validate_project_name
+from ..config.project_init import (
     create_project_from_cli_specs,
     inspect_cli_batch,
     preview_project_from_cli_specs,
     sanitize_project_stem,
 )
-from ..user_store import record_recent_csv, resolve_preset_for_init
+from ..user.user_store import record_recent_csv, resolve_preset_for_init
 from .config_service import (
     apply_preset_payload,
     generate_doe_grid_payload,

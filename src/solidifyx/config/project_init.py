@@ -10,7 +10,7 @@ import shutil
 from dataclasses import asdict
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
-from .cli_loader import inspect_cli_summary
+from ..geometry.cli_loader import inspect_cli_summary
 from .csv_presets import DEFAULT_PRESET_KEY, apply_preset_fields_to_part, apply_preset_to_part, resolve_preset_key
 from .csv_serializer import (
     clone_part_as_doe_grid,
@@ -18,10 +18,10 @@ from .csv_serializer import (
     validate_global_config,
     validate_part_config,
 )
-from .io_utils import validate_local_path_safe
-from .layout_preview import preview_layout_from_configs
-from .models import LINE_MELT_STRATEGIES, GlobalConfig, PartConfig
-from .path_utils import (
+from ..utils.io_utils import validate_local_path_safe
+from ..geometry.layout import preview_layout_from_configs
+from ..models import LINE_MELT_STRATEGIES, GlobalConfig, PartConfig
+from ..utils.path_utils import (
     find_suggested_support,
     match_support_target,
     normalize_path_for_csv,

@@ -19,13 +19,13 @@ import tracemalloc
 from dataclasses import asdict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .csv_parser import parse_csv_config, serialize_project_csv
-from .io_utils import atomic_write_csv_rows, atomic_write_json, validate_project_name
+from ..config.csv_parser import parse_csv_config, serialize_project_csv
+from ..utils.io_utils import atomic_write_csv_rows, atomic_write_json, validate_project_name
 from .metrics import evaluate_compiled_project
-from .models import GlobalConfig, PartConfig
-from .path_utils import resolve_path_against_csv
-from .pipeline import compile_project_from_csv
-from .version_info import get_resource_root
+from ..models import GlobalConfig, PartConfig
+from ..utils.path_utils import resolve_path_against_csv
+from ..engine.pipeline import compile_project_from_csv
+from ..version_info import get_resource_root
 
 # tracemalloc 为进程级全局状态，加互斥锁避免并发任务互相 reset_peak / stop
 _TRACEMALLOC_LOCK = threading.Lock()

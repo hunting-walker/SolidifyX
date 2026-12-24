@@ -10,7 +10,7 @@ from typing import Deque, List, Sequence, Tuple
 import numpy as np
 from scipy.spatial import cKDTree
 
-from ..io_utils import ceil_to_decimals
+from ..utils.io_utils import ceil_to_decimals
 from ..models import DEFAULT_TIME_DECIMALS, SUSPICIOUS_DWELL_MAX_S, PartConfig, ScanVector
 
 

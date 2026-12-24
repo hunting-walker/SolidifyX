@@ -28,8 +28,8 @@ from .csv_presets import (
     resolve_preset_key,
     write_template_csv,
 )
-from .io_utils import atomic_write_csv_rows
-from .models import (
+from ..utils.io_utils import atomic_write_csv_rows
+from ..models import (
     GlobalConfig,
     LINE_MELT_STRATEGIES,
     PartConfig,
@@ -217,7 +217,7 @@ def clone_part_as_doe_grid(
     if footprint_size_xy_mm is not None:
         w_mm, h_mm = footprint_size_xy_mm
     elif source_part.geometry_source == "rect":
-        from .layout import build_rect_footprint
+        from ..geometry.layout import build_rect_footprint
 
         fp = build_rect_footprint(source_part)
         bxmin, bymin, bxmax, bymax = fp.bounds

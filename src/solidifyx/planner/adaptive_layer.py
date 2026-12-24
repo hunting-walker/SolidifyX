@@ -39,8 +39,8 @@ from .region_replan import (
 )
 from .support import plan_cli_support_layer
 from .thin_wall import plan_thin_wall_zone
-from ..cli_loader import CliFileIndex, CliLayerSpan
-from ..geometry_ops import LayerZones, SlidingSliceWindow, classify_layer_zones
+from ..geometry.cli_loader import CliFileIndex, CliLayerSpan
+from ..geometry.geometry_ops import LayerZones, SlidingSliceWindow, classify_layer_zones
 from ..models import (
     DEFAULT_TIME_DECIMALS,
     EPSILON,
@@ -49,7 +49,7 @@ from ..models import (
     ScanVector,
     ZoneType,
 )
-from ..region_rules import RegionStrategyRule
+from ..engine.region_rules import RegionStrategyRule
 
 
 @dataclass

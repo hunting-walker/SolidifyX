@@ -9,7 +9,7 @@ from shapely.geometry import LineString, Polygon, box
 from shapely.ops import unary_union
 
 from solidifyx.models import PartConfig, ScanVector
-from solidifyx.override_rules import apply_batch_edit_to_vectors
+from solidifyx.engine.override_rules import apply_batch_edit_to_vectors
 from solidifyx.planner.hatch_line import plan_partitioned_line_hatch
 from solidifyx.planner.hatch_spiral import plan_rect_spiral_hatch
 from solidifyx.planner.hatch_spot import _generate_rect_spot_rounds
@@ -17,7 +17,7 @@ from solidifyx.planner.optimizer import optimize_scan_path
 from solidifyx.planner.region_replan import split_zone_by_region_rules
 from solidifyx.planner.thermal_control import apply_short_vector_and_thermal_control
 from solidifyx.planner.thin_wall import _extend_leaf_chains, plan_thin_wall_zone
-from solidifyx.region_rules import OverrideRuleSet, RegionStrategyRule, apply_direction_and_order
+from solidifyx.engine.region_rules import OverrideRuleSet, RegionStrategyRule, apply_direction_and_order
 
 
 def test_override_ruleset_rejects_bad_enum_and_nan() -> None:

@@ -26,10 +26,10 @@ from matplotlib.path import Path as MplPath
 import numpy as np
 from shapely.geometry.polygon import orient
 
-from .geometry_ops import LayerZones
-from .layout import LayoutConflictReport, PartPlacement
-from .models import GlobalConfig, ScanVector
-from .planner.optimizer import compute_total_jump_distance_mm
+from ..geometry.geometry_ops import LayerZones
+from ..geometry.layout import LayoutConflictReport, PartPlacement
+from ..models import GlobalConfig, ScanVector
+from ..planner.optimizer import compute_total_jump_distance_mm
 
 _FONT_FAMILIES = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 

@@ -12,20 +12,20 @@ import pytest
 from fastapi.testclient import TestClient
 
 from solidifyx.cli import main as cli_main
-from solidifyx.compiler import audit_project_directory
-from solidifyx.csv_parser import parse_csv_config
-from solidifyx.benchmark_runner import resolve_scheme_name
-from solidifyx.csv_presets import PROCESS_PRESETS, TEMPLATE_ROWS, apply_preset_to_part, resolve_preset_key
-from solidifyx.csv_schema import get_config_schema
-from solidifyx.csv_serializer import (
+from solidifyx.engine.compiler import audit_project_directory
+from solidifyx.config.csv_parser import parse_csv_config
+from solidifyx.reporting.benchmark_runner import resolve_scheme_name
+from solidifyx.config.csv_presets import PROCESS_PRESETS, TEMPLATE_ROWS, apply_preset_to_part, resolve_preset_key
+from solidifyx.config.csv_schema import get_config_schema
+from solidifyx.config.csv_serializer import (
     clone_part_as_doe_grid,
     serialize_project_csv,
     validate_part_config,
 )
 from solidifyx.models import GlobalConfig, PartConfig
-from solidifyx.override_rules import OverrideRuleSet, apply_ruleset_to_project
-from solidifyx.pipeline import compile_project_from_csv
-from solidifyx.project_init import create_project_from_cli_specs, inspect_cli_batch
+from solidifyx.engine.override_rules import OverrideRuleSet, apply_ruleset_to_project
+from solidifyx.engine.pipeline import compile_project_from_csv
+from solidifyx.config.project_init import create_project_from_cli_specs, inspect_cli_batch
 from solidifyx.web import create_app
 
 

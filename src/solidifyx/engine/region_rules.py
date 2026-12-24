@@ -20,8 +20,8 @@ from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 from shapely import make_valid, prepare as shapely_prepare
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box as shapely_box
 
-from .cli_topology import _ensure_multipolygon
-from .models import ScanVector
+from ..geometry.cli_topology import _ensure_multipolygon
+from ..models import ScanVector
 
 EditMode = Literal["keep", "set", "scale", "ramp"]
 RoiMatchMode = Literal["midpoint", "any_endpoint", "intersects_box"]

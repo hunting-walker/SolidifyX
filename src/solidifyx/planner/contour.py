@@ -19,7 +19,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from shapely.geometry import LineString, LinearRing, MultiPolygon
 
-from ..cli_topology import _ensure_multipolygon
+from ..geometry.cli_topology import _ensure_multipolygon
 from ..models import EPSILON, LINE_MELT_STRATEGIES, PartConfig, ScanVector, quantize_coord_mm
 
 _GOLDEN_RATIO = 0.6180339887498949

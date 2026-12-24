@@ -15,10 +15,10 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from scripts.make_sample_cli import generate_default_samples
-from solidifyx.cli_loader import build_global_z_grid, index_cli_file, map_index_to_global_layers
-from solidifyx.geometry_ops import SlidingSliceWindow
+from solidifyx.geometry.cli_loader import build_global_z_grid, index_cli_file, map_index_to_global_layers
+from solidifyx.geometry.geometry_ops import SlidingSliceWindow
 from solidifyx.models import PartConfig, ScanVector
-from solidifyx.pipeline import build_project_from_csv
+from solidifyx.engine.pipeline import build_project_from_csv
 from solidifyx.planner.adaptive_layer import plan_single_cli_layer
 from solidifyx.planner.hatch_line import partition_into_merged_islands, plan_partitioned_line_hatch
 from solidifyx.planner.optimizer import (

@@ -5,9 +5,9 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, Optional, Sequence
 
-from .io_utils import atomic_write_json
-from .layout import LayoutConflictReport, PartPlacement
-from .models import GlobalConfig, PartConfig, quantize_coord_mm
+from ..utils.io_utils import atomic_write_json
+from ..geometry.layout import LayoutConflictReport, PartPlacement
+from ..models import GlobalConfig, PartConfig, quantize_coord_mm
 
 
 def _expand_to_length(values: Sequence[float], length: int) -> list[float]:

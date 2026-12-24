@@ -13,10 +13,10 @@ from .audit import (
     audit_project_directory,
     audit_single_layer_file,
 )
-from .io_utils import atomic_write_json, atomic_write_text, ceil_to_decimals
-from .layout import PartPlacement
+from ..utils.io_utils import atomic_write_json, atomic_write_text, ceil_to_decimals
+from ..geometry.layout import PartPlacement
 from .manifest import write_project_manifest
-from .models import (
+from ..models import (
     GlobalConfig,
     LAYER_SETTING_WAIT_AFTER_KEY,
     PartConfig,

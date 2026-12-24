@@ -18,7 +18,7 @@ import threading
 from logging.handlers import RotatingFileHandler
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from .io_utils import atomic_write_json, validate_local_path_safe
+from ..utils.io_utils import atomic_write_json, validate_local_path_safe
 from .user_presets import (
     MAX_PRESET_JSON_BYTES,
     USER_PRESET_PREFIX,

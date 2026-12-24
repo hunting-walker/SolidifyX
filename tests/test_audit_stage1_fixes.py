@@ -11,15 +11,15 @@ from unittest import mock
 
 import pytest
 
-from solidifyx.audit import _has_at_most_decimals, audit_project_directory, audit_single_layer_file
-from solidifyx.cli_topology import parse_binary_layer_payload, parse_header_bytes, reconstruct_multipolygon
-from solidifyx.csv_parser import parse_csv_config
-from solidifyx.io_utils import atomic_write_json, validate_project_name
+from solidifyx.engine.audit import _has_at_most_decimals, audit_project_directory, audit_single_layer_file
+from solidifyx.geometry.cli_topology import parse_binary_layer_payload, parse_header_bytes, reconstruct_multipolygon
+from solidifyx.config.csv_parser import parse_csv_config
+from solidifyx.utils.io_utils import atomic_write_json, validate_project_name
 from solidifyx.models import quantize_coord_mm
-from solidifyx.path_utils import resolve_path_against_csv, select_mode_thickness_um
-from solidifyx.pipeline import compile_project_from_csv
-from solidifyx.tx_utils import FileRollbackGuard
-from solidifyx.vector_io import _clean_float, load_edited_vectors_csv, refresh_manifest_layer_summaries
+from solidifyx.utils.path_utils import resolve_path_against_csv, select_mode_thickness_um
+from solidifyx.engine.pipeline import compile_project_from_csv
+from solidifyx.utils.tx_utils import FileRollbackGuard
+from solidifyx.engine.vector_io import _clean_float, load_edited_vectors_csv, refresh_manifest_layer_summaries
 
 
 def test_template_csv_parses_cleanly() -> None:
@@ -114,7 +114,7 @@ def test_rollback_guard_continues_on_error_and_preserves_original_exc(tmp_path: 
             raise OSError("simulated restore failure")
         real_replace(src, dst)
 
-    with mock.patch("solidifyx.tx_utils.os.replace", side_effect=flaky_replace):
+    with mock.patch("solidifyx.utils.tx_utils.os.replace", side_effect=flaky_replace):
         with pytest.raises(RuntimeError, match="original boom"):
             with FileRollbackGuard("test") as g:
                 g.backup(str(f1))

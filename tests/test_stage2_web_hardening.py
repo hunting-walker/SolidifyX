@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from solidifyx.models import GlobalConfig, ScanVector
-from solidifyx.pipeline import compile_project_from_csv
+from solidifyx.engine.pipeline import compile_project_from_csv
 from solidifyx.web.app import create_app
 from solidifyx.web.jobs import BuildJob, BuildJobManager, TooManyJobsError, iter_sse_events, iter_sse_events_async
 from solidifyx.web.security import MaxBodySizeMiddleware, ProjectLockManager, _LocalOriginGuardMiddleware
@@ -196,7 +196,7 @@ def test_project_lock_manager_and_unc_and_validation(tmp_path: Path) -> None:
     assert bad_roi.status_code == 422
 
     # Mixed line + spot edit with 600s speed_val rejected (400) cleanly without mutating live file
-    from solidifyx.vector_io import export_layer_vectors_csv
+    from solidifyx.engine.vector_io import export_layer_vectors_csv
     csv_p = proj_dir / "laser1" / "EditableVectors" / "part_1_layer_1_vectors.csv"
     txt_p = proj_dir / "laser1" / "laser_1_part_1_layer_1.txt"
     mixed = [

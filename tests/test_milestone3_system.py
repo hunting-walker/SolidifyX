@@ -24,18 +24,18 @@ from PIL import Image
 from shapely.geometry import MultiPolygon, box
 
 from solidifyx.cli import main as cli_main
-from solidifyx.cli_loader import (
+from solidifyx.geometry.cli_loader import (
     build_global_z_grid,
     index_cli_file,
     map_index_to_global_layers,
     read_cli_slice,
 )
-from solidifyx.compiler import audit_project_directory
-from solidifyx.geometry_ops import SlidingSliceWindow
-from solidifyx.layout import PartPlacement, compute_part_placement, detect_layout_conflicts
-from solidifyx.metrics import _discover_default_archetypes, evaluate_compiled_project, run_ablation_benchmark
+from solidifyx.engine.compiler import audit_project_directory
+from solidifyx.geometry.geometry_ops import SlidingSliceWindow
+from solidifyx.geometry.layout import PartPlacement, compute_part_placement, detect_layout_conflicts
+from solidifyx.reporting.metrics import _discover_default_archetypes, evaluate_compiled_project, run_ablation_benchmark
 from solidifyx.models import GlobalConfig, PartConfig, ScanVector
-from solidifyx.override_rules import (
+from solidifyx.engine.override_rules import (
     LayerTemplateRule,
     OverrideRuleSet,
     RoiOverrideRule,
@@ -44,16 +44,16 @@ from solidifyx.override_rules import (
     load_override_ruleset,
     save_override_ruleset,
 )
-from solidifyx.pipeline import build_project_from_csv
+from solidifyx.engine.pipeline import build_project_from_csv
 from solidifyx.planner.support import plan_cli_support_layer
-from solidifyx.vector_io import import_machine_txt_to_vectors, load_edited_vectors_csv, save_and_audit_editor_layer
+from solidifyx.engine.vector_io import import_machine_txt_to_vectors, load_edited_vectors_csv, save_and_audit_editor_layer
 from solidifyx.version_info import get_resource_root
-from solidifyx.visualizer import (
+from solidifyx.reporting.visualizer import (
     render_layer_heatmap,
     render_overview_layout,
     render_vector_id_map,
 )
-from solidifyx.visualizer_ext import render_3d_interactive_html, render_scan_animation
+from solidifyx.reporting.visualizer_ext import render_3d_interactive_html, render_scan_animation
 
 
 def _write_single_file_support_cli(path: Path) -> None:

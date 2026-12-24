@@ -19,8 +19,8 @@ from typing import List, Optional, Sequence, Tuple
 
 from shapely.geometry import MultiPolygon
 
-from ..cli_topology import _ensure_multipolygon
-from ..io_utils import ceil_to_decimals
+from ..geometry.cli_topology import _ensure_multipolygon
+from ..utils.io_utils import ceil_to_decimals
 from ..models import (
     DEFAULT_TIME_DECIMALS,
     EPSILON,
@@ -30,7 +30,7 @@ from ..models import (
     ScanVector,
     ZoneType,
 )
-from ..region_rules import (
+from ..engine.region_rules import (
     RegionStrategyRule,
     STRATEGY_TARGET_TO_INT,
     apply_direction_and_order,

@@ -26,8 +26,8 @@ from .csv_serializer import (
     validate_part_config,
     write_template_csv,
 )
-from .path_utils import resolve_path_against_csv
-from .models import (
+from ..utils.path_utils import resolve_path_against_csv
+from ..models import (
     ContourOrder, CoordinateMode, DEFAULT_TIME_DECIMALS, EmptyLayerPolicy,
     GeometrySource, GlobalConfig, LineInterlaceMode, PartConfig, PureScanMode,
     ThinwallStrategy,

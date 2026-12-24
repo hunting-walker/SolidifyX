@@ -9,11 +9,11 @@ from pathlib import Path
 from shapely.geometry import LineString, MultiPolygon, Polygon, box
 from shapely.ops import unary_union
 
-from solidifyx.csv_presets import apply_preset_to_part
-from solidifyx.csv_serializer import serialize_project_csv
-from solidifyx.geometry_ops import SlidingSliceWindow, classify_layer_zones
+from solidifyx.config.csv_presets import apply_preset_to_part
+from solidifyx.config.csv_serializer import serialize_project_csv
+from solidifyx.geometry.geometry_ops import SlidingSliceWindow, classify_layer_zones
 from solidifyx.models import GlobalConfig, PartConfig, ScanVector
-from solidifyx.pipeline import compile_project_from_csv
+from solidifyx.engine.pipeline import compile_project_from_csv
 from solidifyx.planner.contour import extract_contours_and_infill_domain
 from solidifyx.planner.hatch_line import plan_polygon_line_hatch
 from solidifyx.planner.hatch_spiral import plan_polygon_spiral_hatch

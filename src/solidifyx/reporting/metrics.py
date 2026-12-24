@@ -25,11 +25,11 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Tuple
 
-from .compiler import audit_project_directory
-from .io_utils import atomic_write_csv_rows, atomic_write_json
-from .models import AuditReport, ScanVector
-from .planner.optimizer import compute_total_jump_distance_mm
-from .vector_io import import_machine_txt_to_vectors, load_edited_vectors_csv
+from ..engine.compiler import audit_project_directory
+from ..utils.io_utils import atomic_write_csv_rows, atomic_write_json
+from ..models import AuditReport, ScanVector
+from ..planner.optimizer import compute_total_jump_distance_mm
+from ..engine.vector_io import import_machine_txt_to_vectors, load_edited_vectors_csv
 
 _TXT_LAYER_RE = re.compile(r"^laser_1_part_(\d+)_layer_(\d+)\.txt$")
 

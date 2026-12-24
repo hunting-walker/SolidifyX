@@ -54,7 +54,7 @@
    - 核心编译链路（`compile_project_from_csv`、`solidifyx build` 默认模式）严禁在顶层或编译路径中导入 `tkinter`、`matplotlib` 或 `visualizer*`；
    - 所有 `src/solidifyx/**/*.py` 模块严禁导入 `tkinter`，全包严禁使用 `matplotlib.pyplot` 与 `matplotlib.use()`，单文件篇幅维持在 `<= 600` 行。
 2. **只读契约输出**：
-   - 编译内核仅输出机器文件、`manifest.json`、`audit_report.json` 与按需 `EditableVectors/*.csv`；离线可视化（`solidifyx visualize`、`--with-visuals`）与本地 Web 工作台（`web/`、`frontend/`）基于工程目录与 `manifest.json` 消费只读产物，修改操作仅通过受控回编与 `audit.py` 重审计写回。
+   - 编译内核仅输出机器文件、`manifest.json`、`audit_report.json` 与按需 `EditableVectors/*.csv`；离线可视化（`solidifyx visualize`、`--with-visuals`）与本地 Web 工作台（`web/`、`frontend/`）基于工程目录与 `manifest.json` 消费只读产物，修改操作仅通过受控回编与 `engine/audit.py` 重审计写回。
 3. **排布与安全边界 Single Source of Truth**：
-   - `pipeline.py` 与 `web/`（经由 `layout_preview.py` / `config_service.py`）必须共同调用 `layout.prepare_project_layout(...)` 完成 CLI 索引、全局 Z 网格对齐、实体+支撑联合层区间计算及逐层碰撞检测，严禁在前端或 Web 层重复实现几何排布逻辑；
-   - 配置校验与路径解析统一收敛至 `config_validation.py`、`path_utils.py` 与 `io_utils.py`，本地 Web 服务通过 `web/security.py` 强制回环来源校验（防 DNS 重绑定）、请求体上限与工程级并发写锁。
+   - `engine/pipeline.py` 与 `web/`（经由 `web/config_service.py` / `web/serializers.py` 调用 `preview_layout_from_configs`）必须共同调用 `geometry/layout.py` 中的 `prepare_project_layout(...)` 完成 CLI 索引、全局 Z 网格对齐、实体+支撑联合层区间计算及逐层碰撞检测，严禁在前端或 Web 层重复实现几何排布逻辑；
+   - 配置校验与路径解析统一收敛至 `config/config_validation.py`、`utils/path_utils.py` 与 `utils/io_utils.py`，本地 Web 服务通过 `web/security.py` 强制回环来源校验（防 DNS 重绑定）、请求体上限与工程级并发写锁。

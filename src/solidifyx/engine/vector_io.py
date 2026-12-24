@@ -25,9 +25,9 @@ import tempfile
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .compiler import audit_project_directory, audit_single_layer_file, write_layer_txt
-from .io_utils import atomic_write_csv_rows, atomic_write_json
-from .tx_utils import FileRollbackGuard
-from .models import (
+from ..utils.io_utils import atomic_write_csv_rows, atomic_write_json
+from ..utils.tx_utils import FileRollbackGuard
+from ..models import (
     AuditReport,
     COORD_DECIMALS,
     DEFAULT_TIME_DECIMALS,

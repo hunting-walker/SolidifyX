@@ -17,8 +17,8 @@ import re
 from dataclasses import fields
 from typing import Any, Dict, List, Optional, Tuple
 
-from .config_validation import validate_part_config
-from .csv_presets import (
+from ..config.config_validation import validate_part_config
+from ..config.csv_presets import (
     DEFAULT_PRESET_KEY,
     LEGACY_PRESET_ALIASES,
     PRESET_EXCLUDED_FIELDS,
@@ -29,8 +29,8 @@ from .csv_presets import (
     resolve_preset_key,
     summarize_part_preset_defaults,
 )
-from .io_utils import atomic_write_json
-from .models import PartConfig
+from ..utils.io_utils import atomic_write_json
+from ..models import PartConfig
 
 USER_PRESET_PREFIX = "user:"
 MAX_PRESET_JSON_BYTES = 65536

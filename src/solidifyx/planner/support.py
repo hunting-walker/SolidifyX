@@ -20,8 +20,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from .contour import plan_rect_bottom_support_layer
 from .hatch_line import plan_partitioned_line_hatch
-from ..cli_loader import CliFileIndex, CliLayerSpan, read_cli_slice
-from ..geometry_ops import SlidingSliceWindow
+from ..geometry.cli_loader import CliFileIndex, CliLayerSpan, read_cli_slice
+from ..geometry.geometry_ops import SlidingSliceWindow
 from ..models import PartConfig, ScanVector, quantize_coord_mm
 
 

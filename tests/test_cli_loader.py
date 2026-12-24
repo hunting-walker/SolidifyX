@@ -13,7 +13,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from scripts.make_sample_cli import generate_default_samples
-from solidifyx.cli_loader import (
+from solidifyx.geometry.cli_loader import (
     build_global_z_grid,
     index_cli_file,
     map_index_to_global_layers,

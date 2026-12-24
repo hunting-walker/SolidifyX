@@ -7,10 +7,10 @@ import os
 from dataclasses import asdict
 from typing import Any, Dict, List, Optional, Sequence
 
-from ..io_utils import validate_local_path_safe
-from ..metrics import evaluate_compiled_project
+from ..utils.io_utils import validate_local_path_safe
+from ..reporting.metrics import evaluate_compiled_project
 from ..models import AuditReport
-from ..override_rules import (
+from ..engine.override_rules import (
     DirectionMode,
     EditMode,
     LayerTemplateRule,
@@ -25,8 +25,8 @@ from ..override_rules import (
     normalize_polygon_points,
     save_override_ruleset,
 )
-from ..project_replan import check_project_replan_capability, replan_project_layers
-from ..vector_io import (
+from ..engine.project_replan import check_project_replan_capability, replan_project_layers
+from ..engine.vector_io import (
     export_layer_vectors_csv,
     import_machine_txt_to_vectors,
     load_edited_vectors_csv,
@@ -181,7 +181,7 @@ def _collect_region_layers(
     bounds_by_part: Dict[int, tuple[int, int]] = {}
     if project_dir:
         try:
-            from ..vector_io import load_project_meta_dict
+            from ..engine.vector_io import load_project_meta_dict
 
             meta = load_project_meta_dict(project_dir)
             for k, v in (meta.get("parts") or {}).items():

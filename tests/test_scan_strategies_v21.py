@@ -14,12 +14,12 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from scripts.make_sample_cli import build_archetype1_planar_topology, write_ascii_cli
-from solidifyx.cli_loader import build_global_z_grid, index_cli_file, map_index_to_global_layers
-from solidifyx.csv_parser import parse_csv_config
-from solidifyx.csv_serializer import serialize_project_csv, validate_part_config
-from solidifyx.geometry_ops import SlidingSliceWindow
+from solidifyx.geometry.cli_loader import build_global_z_grid, index_cli_file, map_index_to_global_layers
+from solidifyx.config.csv_parser import parse_csv_config
+from solidifyx.config.csv_serializer import serialize_project_csv, validate_part_config
+from solidifyx.geometry.geometry_ops import SlidingSliceWindow
 from solidifyx.models import GlobalConfig, PartConfig
-from solidifyx.pipeline import build_project_from_csv
+from solidifyx.engine.pipeline import build_project_from_csv
 from solidifyx.planner.adaptive_layer import plan_single_cli_layer, plan_single_rect_layer
 from solidifyx.planner.hatch_spiral import build_interlace_pass_order
 from solidifyx.planner.optimizer import compute_total_jump_distance_mm

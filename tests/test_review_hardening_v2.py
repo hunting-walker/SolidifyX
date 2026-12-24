@@ -12,25 +12,25 @@ from pathlib import Path
 import pytest
 from shapely.geometry import MultiPolygon, Polygon, box
 
-from solidifyx.audit import audit_project_directory, audit_single_layer_file
-from solidifyx.cli_topology import parse_ascii_layer_payload, parse_header_bytes, reconstruct_multipolygon
-from solidifyx.compiler import _format_wait_csv
-from solidifyx.config_validation import validate_global_config, validate_part_config
-from solidifyx.csv_presets import PROCESS_PRESETS, apply_preset_to_part
-from solidifyx.csv_serializer import serialize_project_csv
-from solidifyx.geometry_ops import SlidingSliceWindow, classify_layer_zones
-from solidifyx.io_utils import validate_local_path_safe, validate_project_name
-from solidifyx.metrics import evaluate_compiled_project
+from solidifyx.engine.audit import audit_project_directory, audit_single_layer_file
+from solidifyx.geometry.cli_topology import parse_ascii_layer_payload, parse_header_bytes, reconstruct_multipolygon
+from solidifyx.engine.compiler import _format_wait_csv
+from solidifyx.config.config_validation import validate_global_config, validate_part_config
+from solidifyx.config.csv_presets import PROCESS_PRESETS, apply_preset_to_part
+from solidifyx.config.csv_serializer import serialize_project_csv
+from solidifyx.geometry.geometry_ops import SlidingSliceWindow, classify_layer_zones
+from solidifyx.utils.io_utils import validate_local_path_safe, validate_project_name
+from solidifyx.reporting.metrics import evaluate_compiled_project
 from solidifyx.models import GlobalConfig, PartConfig, ScanVector
-from solidifyx.override_rules import (
+from solidifyx.engine.override_rules import (
     OverrideRuleSet,
     RegionStrategyRule,
     RoiOverrideRule,
     apply_ruleset_to_project,
     save_override_ruleset,
 )
-from solidifyx.path_utils import resolve_path_against_csv
-from solidifyx.pipeline import (
+from solidifyx.utils.path_utils import resolve_path_against_csv
+from solidifyx.engine.pipeline import (
     compile_project_from_csv,
     export_vectors_from_project,
     recompile_edited_vectors,
@@ -39,8 +39,8 @@ from solidifyx.planner.hatch_spiral import discretize_vectors_to_spots, plan_rec
 from solidifyx.planner.optimizer import optimize_scan_path
 from solidifyx.planner.region_replan import plan_region_override_vectors
 from solidifyx.planner.thin_wall import plan_thin_wall_zone
-from solidifyx.project_replan import replan_project_layers
-from solidifyx.vector_io import export_layer_vectors_csv, import_machine_txt_to_vectors
+from solidifyx.engine.project_replan import replan_project_layers
+from solidifyx.engine.vector_io import export_layer_vectors_csv, import_machine_txt_to_vectors
 from solidifyx.web.edit_service import _collect_region_layers
 from solidifyx.web.security import ProjectLockManager, _extract_host_port, _is_allowed_local_origin
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Optional, Set, Tuple
 
-from .models import (
+from ..models import (
     GlobalConfig,
     LINE_MELT_STRATEGIES,
     PartConfig,

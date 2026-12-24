@@ -7,7 +7,7 @@ import os
 from collections import Counter
 from typing import Literal, Optional, Sequence, Tuple
 
-from .cli_loader import inspect_cli_summary
+from ..geometry.cli_loader import inspect_cli_summary
 from .io_utils import validate_local_path_safe
 
 # 基板自动推荐的标准尺寸档位（单位：mm）

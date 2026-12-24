@@ -20,7 +20,7 @@ import numpy as np
 from shapely import contains_xy
 from shapely.geometry import MultiPolygon
 
-from ..io_utils import ceil_to_decimals
+from ..utils.io_utils import ceil_to_decimals
 from ..models import DEFAULT_TIME_DECIMALS, EPSILON, PartConfig, ScanVector, ZoneType
 
 

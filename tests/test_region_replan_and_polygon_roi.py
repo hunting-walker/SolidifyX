@@ -14,9 +14,9 @@ import pytest
 from fastapi.testclient import TestClient
 from shapely.geometry import Point, Polygon
 
-from solidifyx.csv_serializer import serialize_project_csv
+from solidifyx.config.csv_serializer import serialize_project_csv
 from solidifyx.models import GlobalConfig, PartConfig, ScanVector
-from solidifyx.override_rules import (
+from solidifyx.engine.override_rules import (
     OverrideRuleSet,
     RegionStrategyRule,
     RoiOverrideRule,
@@ -25,9 +25,9 @@ from solidifyx.override_rules import (
     build_roi_multipolygon,
     normalize_polygon_points,
 )
-from solidifyx.pipeline import compile_project_from_csv
-from solidifyx.project_replan import check_project_replan_capability, replan_project_layers
-from solidifyx.vector_io import import_machine_txt_to_vectors
+from solidifyx.engine.pipeline import compile_project_from_csv
+from solidifyx.engine.project_replan import check_project_replan_capability, replan_project_layers
+from solidifyx.engine.vector_io import import_machine_txt_to_vectors
 from solidifyx.web.app import create_app
 
 
@@ -379,7 +379,7 @@ def test_new_modules_zero_gui_and_line_limit() -> None:
         "import sys; "
         "sys.modules['tkinter'] = None; "
         "sys.modules['matplotlib'] = None; "
-        "import solidifyx.region_rules, solidifyx.planner.region_replan, solidifyx.project_replan; "
+        "import solidifyx.engine.region_rules, solidifyx.planner.region_replan, solidifyx.engine.project_replan; "
         "print('OK')"
     )
     proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)

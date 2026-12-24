@@ -16,8 +16,8 @@ from scripts.make_sample_cli import (
     build_archetype2_overhang_bracket,
     write_ascii_cli,
 )
-from solidifyx.cli_loader import build_global_z_grid, index_cli_file, map_index_to_global_layers
-from solidifyx.geometry_ops import SlidingSliceWindow, _extract_thin_wall_region, classify_layer_zones
+from solidifyx.geometry.cli_loader import build_global_z_grid, index_cli_file, map_index_to_global_layers
+from solidifyx.geometry.geometry_ops import SlidingSliceWindow, _extract_thin_wall_region, classify_layer_zones
 from solidifyx.models import PartConfig
 
 

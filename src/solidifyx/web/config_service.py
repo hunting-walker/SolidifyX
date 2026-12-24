@@ -8,26 +8,26 @@ import os
 from dataclasses import asdict, fields
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
-from ..cli_loader import inspect_cli_summary
-from ..csv_parser import parse_csv_config
-from ..csv_presets import DEFAULT_PRESET_KEY, apply_preset_to_part
-from ..csv_schema import CSV_KEY_TO_FIELD
-from ..csv_serializer import (
+from ..geometry.cli_loader import inspect_cli_summary
+from ..config.csv_parser import parse_csv_config
+from ..config.csv_presets import DEFAULT_PRESET_KEY, apply_preset_to_part
+from ..config.csv_schema import CSV_KEY_TO_FIELD
+from ..config.csv_serializer import (
     clone_part_as_doe_grid,
     serialize_project_csv,
     validate_global_config,
     validate_part_config,
 )
-from ..io_utils import validate_local_path_safe
-from ..layout_preview import preview_layout_from_configs
+from ..utils.io_utils import validate_local_path_safe
+from ..geometry.layout import preview_layout_from_configs
 from ..models import LINE_MELT_STRATEGIES, GlobalConfig, PartConfig
-from ..path_utils import (
+from ..utils.path_utils import (
     compute_combined_cli_footprint,
     find_suggested_support,
     normalize_path_for_csv,
     resolve_path_against_csv,
 )
-from ..user_store import apply_any_preset_to_part, load_user_preferences
+from ..user.user_store import apply_any_preset_to_part, load_user_preferences
 from ..version_info import get_resource_root
 from .serializers import preview_csv_layout
 

@@ -31,19 +31,19 @@ def _out(msg: str, err: bool = False) -> None:
     if stream is not None and getattr(stream, "write", None) is not None:
         print(msg, file=stream, flush=err)
 
-from .compiler import audit_project_directory
-from .csv_presets import DEFAULT_PRESET_KEY
-from .metrics import evaluate_compiled_project, run_ablation_benchmark
-from .override_rules import apply_ruleset_to_project, load_override_ruleset
-from .pipeline import (
+from .engine.compiler import audit_project_directory
+from .config.csv_presets import DEFAULT_PRESET_KEY
+from .reporting.metrics import evaluate_compiled_project, run_ablation_benchmark
+from .engine.override_rules import apply_ruleset_to_project, load_override_ruleset
+from .engine.pipeline import (
     build_project_from_csv,
     compile_project_from_csv,
     export_starter_template,
     export_vectors_from_project,
     recompile_edited_vectors,
 )
-from .project_init import create_project_from_cli_specs, inspect_cli_batch
-from .vector_io import import_machine_txt_to_vectors
+from .config.project_init import create_project_from_cli_specs, inspect_cli_batch
+from .engine.vector_io import import_machine_txt_to_vectors
 from .version_info import get_app_title
 
 
@@ -148,7 +148,7 @@ def _handle_init(args: argparse.Namespace) -> int:
         py = plate_toks[1] if len(plate_toks) >= 2 else px
 
     from .models import SPOT_MELT_STRATEGIES, PartConfig
-    from .user_store import apply_any_preset_to_part, resolve_preset_for_init
+    from .user.user_store import apply_any_preset_to_part, resolve_preset_for_init
 
     eff_preset, custom_fields = resolve_preset_for_init(args.preset)
     doe_params = None
@@ -206,8 +206,8 @@ def _handle_init(args: argparse.Namespace) -> int:
 
 def _handle_visualize(args: argparse.Namespace) -> int:
     """执行离线工程图、GIF 动画与 3D HTML 生成子命令（惰性加载可视化器）。"""
-    from .visualizer import render_layer_heatmap, render_vector_id_map
-    from .visualizer_ext import render_3d_interactive_html, render_scan_animation
+    from .reporting.visualizer import render_layer_heatmap, render_vector_id_map
+    from .reporting.visualizer_ext import render_3d_interactive_html, render_scan_animation
 
     proj = os.path.abspath(args.project_dir)
     vis_dir = os.path.join(proj, "laser1", "VisualOutput")

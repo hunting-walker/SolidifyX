@@ -12,15 +12,15 @@ if _REPO_ROOT not in sys.path:
 
 from scripts.make_sample_cli import generate_default_samples
 from solidifyx.cli import main as cli_main
-from solidifyx.csv_parser import parse_csv_config, write_template_csv
-from solidifyx.csv_serializer import serialize_project_csv
+from solidifyx.config.csv_parser import parse_csv_config, write_template_csv
+from solidifyx.config.csv_serializer import serialize_project_csv
 from solidifyx.models import GlobalConfig, PartConfig
-from solidifyx.pipeline import (
+from solidifyx.engine.pipeline import (
     build_project_from_csv,
     export_vectors_from_project,
     recompile_edited_vectors,
 )
-from solidifyx.vector_io import import_machine_txt_to_vectors
+from solidifyx.engine.vector_io import import_machine_txt_to_vectors
 
 
 def test_v1_csv_backward_compatibility(tmp_path) -> None:

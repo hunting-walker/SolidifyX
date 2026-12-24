@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 
 from solidifyx.cli import main as cli_main
-from solidifyx.csv_presets import PRESET_EXCLUDED_FIELDS, apply_preset_to_part
+from solidifyx.config.csv_presets import PRESET_EXCLUDED_FIELDS, apply_preset_to_part
 from solidifyx.models import PartConfig
-from solidifyx.pipeline import compile_project_from_csv
-from solidifyx.user_store import (
+from solidifyx.engine.pipeline import compile_project_from_csv
+from solidifyx.user.user_store import (
     MAX_RECENT_ITEMS,
     apply_any_preset_to_part,
     clear_recent_items,
@@ -69,13 +69,13 @@ def _write_min_cli(path: Path) -> str:
 
 
 def test_iron_rule1_compiler_kernel_zero_user_store_dependency() -> None:
-    """铁律 1：纯编译内核与规划/校验/初始化模块严禁导入 user_store/user_presets 或读取 SOLIDIFYX_HOME/.solidifyx。"""
+    """铁律 1：纯编译内核与规划/校验/初始化模块严禁导入 user/user_store/user_presets 或读取 SOLIDIFYX_HOME/.solidifyx。"""
     src_root = Path(__file__).resolve().parents[1] / "src" / "solidifyx"
-    allowed_files = {"cli.py", "user_store.py", "user_presets.py"}
+    allowed_files = {"cli.py"}
 
     for py_file in src_root.rglob("*.py"):
         rel = py_file.relative_to(src_root)
-        if rel.parts[0] == "web" or (len(rel.parts) == 1 and rel.name in allowed_files):
+        if rel.parts[0] in {"web", "user"} or (len(rel.parts) == 1 and rel.name in allowed_files):
             continue
         text = py_file.read_text(encoding="utf-8")
         tree = ast.parse(text, filename=str(py_file))
@@ -83,9 +83,12 @@ def test_iron_rule1_compiler_kernel_zero_user_store_dependency() -> None:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     assert "user_store" not in alias.name and "user_presets" not in alias.name, rel
+                    assert alias.name != "solidifyx.user" and not alias.name.startswith("solidifyx.user."), rel
             elif isinstance(node, ast.ImportFrom):
                 mod = node.module or ""
                 assert "user_store" not in mod and "user_presets" not in mod, rel
+                assert mod != "user" and not mod.startswith("user."), rel
+                assert mod != "solidifyx.user" and not mod.startswith("solidifyx.user."), rel
         assert "SOLIDIFYX_HOME" not in text, f"{rel} 不得读取 SOLIDIFYX_HOME"
         assert ".solidifyx" not in text, f"{rel} 不得引用 .solidifyx"
 

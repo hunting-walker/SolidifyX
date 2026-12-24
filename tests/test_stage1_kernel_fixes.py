@@ -10,26 +10,26 @@ from pathlib import Path
 import pytest
 from shapely.geometry import MultiPolygon, box
 
-from solidifyx.audit import audit_project_directory, audit_single_layer_file
+from solidifyx.engine.audit import audit_project_directory, audit_single_layer_file
 from solidifyx.cli import main as cli_main
-from solidifyx.cli_loader import (
+from solidifyx.geometry.cli_loader import (
     build_global_z_grid,
     index_cli_file,
     map_index_to_global_layers,
     read_cli_slice,
 )
-from solidifyx.cli_topology import clean_polyline_points, reconstruct_multipolygon
-from solidifyx.compiler import write_layer_txt
-from solidifyx.config_validation import parse_layer_selection, validate_global_config, validate_part_config
-from solidifyx.csv_presets import apply_preset_to_part
-from solidifyx.io_utils import (
+from solidifyx.geometry.cli_topology import clean_polyline_points, reconstruct_multipolygon
+from solidifyx.engine.compiler import write_layer_txt
+from solidifyx.config.config_validation import parse_layer_selection, validate_global_config, validate_part_config
+from solidifyx.config.csv_presets import apply_preset_to_part
+from solidifyx.utils.io_utils import (
     atomic_write_text,
     ceil_to_decimals,
     validate_local_path_safe,
     validate_project_name,
 )
 from solidifyx.models import GlobalConfig, PartConfig, ScanVector
-from solidifyx.override_rules import (
+from solidifyx.engine.override_rules import (
     LayerTemplateRule,
     OverrideRuleSet,
     apply_batch_edit_to_vectors,
@@ -42,8 +42,8 @@ from solidifyx.planner.hatch_line import plan_partitioned_line_hatch, plan_rect_
 from solidifyx.planner.hatch_spiral import plan_rect_spiral_hatch
 from solidifyx.planner.optimizer import optimize_scan_path
 from solidifyx.planner.thermal_control import apply_short_vector_and_thermal_control
-from solidifyx.project_init import inspect_cli_batch
-from solidifyx.vector_io import export_layer_vectors_csv, save_and_audit_editor_layer
+from solidifyx.config.project_init import inspect_cli_batch
+from solidifyx.engine.vector_io import export_layer_vectors_csv, save_and_audit_editor_layer
 from solidifyx.version_info import get_display_version, resolve_display_version
 
 

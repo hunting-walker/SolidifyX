@@ -36,7 +36,7 @@ from .cli_topology import (
     parse_header_bytes,
     reconstruct_multipolygon,
 )
-from .models import Z_MERGE_TOLERANCE_MM
+from ..models import Z_MERGE_TOLERANCE_MM
 
 _BIN_CMD_LAYER_LONG = BIN_CMD_LAYER_LONG
 _BIN_CMD_LAYER_SHORT = BIN_CMD_LAYER_SHORT

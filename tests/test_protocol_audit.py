@@ -7,14 +7,14 @@ import os
 
 import pytest
 
-from solidifyx.compiler import (
+from solidifyx.engine.compiler import (
     audit_project_directory,
     write_global_and_position_files,
     write_layer_txt,
 )
-from solidifyx.csv_parser import parse_csv_config
-from solidifyx.csv_serializer import serialize_project_csv
-from solidifyx.layout import PartPlacement
+from solidifyx.config.csv_parser import parse_csv_config
+from solidifyx.config.csv_serializer import serialize_project_csv
+from solidifyx.geometry.layout import PartPlacement
 from solidifyx.models import GlobalConfig, PartConfig, ScanVector
 from shapely.geometry import MultiPolygon, box
 

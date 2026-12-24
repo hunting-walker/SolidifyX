@@ -11,12 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from solidifyx.cli_loader import build_global_z_grid, index_cli_file, map_index_to_global_layers
-from solidifyx.csv_serializer import PROCESS_PRESETS, apply_preset_to_part, serialize_project_csv, validate_part_config
-from solidifyx.geometry_ops import SlidingSliceWindow, classify_layer_zones
-from solidifyx.layout import prepare_project_layout
+from solidifyx.geometry.cli_loader import build_global_z_grid, index_cli_file, map_index_to_global_layers
+from solidifyx.config.csv_serializer import PROCESS_PRESETS, apply_preset_to_part, serialize_project_csv, validate_part_config
+from solidifyx.geometry.geometry_ops import SlidingSliceWindow, classify_layer_zones
+from solidifyx.geometry.layout import prepare_project_layout
 from solidifyx.models import GlobalConfig, PartConfig, ScanVector
-from solidifyx.pipeline import compile_project_from_csv
+from solidifyx.engine.pipeline import compile_project_from_csv
 from solidifyx.planner.adaptive_layer import plan_single_cli_layer
 from solidifyx.planner.hatch_spiral import plan_polygon_spiral_hatch
 from solidifyx.planner.optimizer import optimize_scan_path

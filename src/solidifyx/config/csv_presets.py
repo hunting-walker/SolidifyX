@@ -15,8 +15,8 @@ from dataclasses import fields
 import os
 from typing import Any, Dict, FrozenSet, List, Optional
 
-from .io_utils import atomic_write_csv_rows, ceil_to_decimals
-from .models import SPOT_MELT_STRATEGIES, PartConfig
+from ..utils.io_utils import atomic_write_csv_rows, ceil_to_decimals
+from ..models import SPOT_MELT_STRATEGIES, PartConfig
 
 # 默认推荐预设（供 CLI、Web API、配置服务与前端向导共同引用）
 DEFAULT_PRESET_KEY = "adaptive_line"

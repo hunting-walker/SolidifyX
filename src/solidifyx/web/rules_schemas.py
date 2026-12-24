@@ -8,7 +8,7 @@ from typing import List, Literal, Optional, Tuple
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ..models import SUSPICIOUS_DWELL_MAX_S
-from ..region_rules import (
+from ..engine.region_rules import (
     ALLOWED_REGION_ZONES,
     AngleMode,
     DEFAULT_REGION_ZONES,

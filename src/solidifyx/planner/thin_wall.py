@@ -24,8 +24,8 @@ from shapely import contains_xy
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.ops import unary_union
 
-from ..cli_topology import _ensure_multipolygon
-from ..io_utils import ceil_to_decimals
+from ..geometry.cli_topology import _ensure_multipolygon
+from ..utils.io_utils import ceil_to_decimals
 from ..models import DEFAULT_TIME_DECIMALS, EPSILON, PartConfig, ScanVector, quantize_coord_mm
 from .hatch_spot import plan_polygon_spot_hatch
 

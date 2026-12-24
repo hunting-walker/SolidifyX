@@ -11,15 +11,15 @@ import string
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from ..compiler import _parse_kv_blocks, audit_project_directory
-from ..csv_parser import parse_csv_config
-from ..io_utils import validate_local_path_safe
-from ..layout_preview import preview_layout_from_configs
+from ..engine.compiler import _parse_kv_blocks, audit_project_directory
+from ..config.csv_parser import parse_csv_config
+from ..utils.io_utils import validate_local_path_safe
+from ..geometry.layout import preview_layout_from_configs
 from ..models import GlobalConfig, PartConfig, ScanVector
 from ..planner.optimizer import compute_total_jump_distance_mm
-from ..project_replan import check_project_replan_capability
-from ..user_store import load_user_preferences
-from ..vector_io import import_machine_txt_to_vectors, load_edited_vectors_csv
+from ..engine.project_replan import check_project_replan_capability
+from ..user.user_store import load_user_preferences
+from ..engine.vector_io import import_machine_txt_to_vectors, load_edited_vectors_csv
 from ..version_info import get_resource_root
 
 # 轨迹分区名称与前端 Compact TypedArray 整型编码的双向映射（须与前端 types.ts 一致）

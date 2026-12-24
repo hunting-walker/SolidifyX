@@ -16,16 +16,16 @@ import ast
 import os
 from pathlib import Path
 
-from solidifyx.cli_loader import build_global_z_grid, index_cli_file, inspect_cli_summary
-from solidifyx.csv_parser import parse_csv_config
-from solidifyx.csv_serializer import (
+from solidifyx.geometry.cli_loader import build_global_z_grid, index_cli_file, inspect_cli_summary
+from solidifyx.config.csv_parser import parse_csv_config
+from solidifyx.config.csv_serializer import (
     apply_preset_to_part,
     clone_part_as_doe_grid,
     serialize_project_csv,
 )
-from solidifyx.metrics import evaluate_compiled_project
+from solidifyx.reporting.metrics import evaluate_compiled_project
 from solidifyx.models import GlobalConfig, PartConfig
-from solidifyx.pipeline import build_project_from_csv
+from solidifyx.engine.pipeline import build_project_from_csv
 
 
 def _write_demo_cli(path: Path, box_size: float = 6.0, thin_wall: bool = False) -> None:

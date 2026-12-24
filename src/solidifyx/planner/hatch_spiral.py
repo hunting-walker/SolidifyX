@@ -20,8 +20,8 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from shapely.geometry import LinearRing, MultiPolygon, Point, Polygon
 
-from ..cli_topology import _ensure_multipolygon
-from ..io_utils import ceil_to_decimals
+from ..geometry.cli_topology import _ensure_multipolygon
+from ..utils.io_utils import ceil_to_decimals
 from ..models import (
     DEFAULT_TIME_DECIMALS,
     EPSILON,

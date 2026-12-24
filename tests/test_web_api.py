@@ -11,9 +11,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from solidifyx.csv_serializer import serialize_project_csv
+from solidifyx.config.csv_serializer import serialize_project_csv
 from solidifyx.models import GlobalConfig, PartConfig
-from solidifyx.vector_io import import_machine_txt_to_vectors
+from solidifyx.engine.vector_io import import_machine_txt_to_vectors
 from solidifyx.version_info import resolve_display_version
 from solidifyx.web import create_app
 
@@ -517,8 +517,8 @@ def test_web_api_p0_preview_layout_bool_coerce_and_relative_path_save(tmp_path: 
     """P0 验收：_coerce_value bool 解析、无落盘内存排布预览（含碰撞与非法参数 200）、相对路径保存。"""
     import csv as _csv
     import pytest
-    from solidifyx.csv_parser import parse_csv_config
-    from solidifyx.pipeline import compile_project_from_csv
+    from solidifyx.config.csv_parser import parse_csv_config
+    from solidifyx.engine.pipeline import compile_project_from_csv
     from solidifyx.web.config_service import _coerce_value
 
     # 1) _coerce_value bool 字符串解析修复
