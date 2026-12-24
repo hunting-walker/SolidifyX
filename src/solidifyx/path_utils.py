@@ -18,8 +18,15 @@ def resolve_path_against_csv(raw_path: str, csv_path: str = "") -> str:
     cleaned = str(raw_path or "").replace('"', "").strip()
     if not cleaned:
         return ""
-    validate_local_path_safe(cleaned, allow_empty=False)
-    is_drive_abs = len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha()
+    if "\0" in cleaned:
+        raise ValueError("文件路径包含非法空字节。")
+    slash_norm = cleaned.replace("/", "\\")
+    if slash_norm.startswith("\\\\"):
+        raise ValueError(f"出于本地安全策略，禁止访问 UNC/设备命名空间路径: '{cleaned}'")
+    has_drive = len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha()
+    is_drive_abs = has_drive and len(cleaned) >= 3 and cleaned[2] in ("\\", "/")
+    if has_drive and not is_drive_abs:
+        raise ValueError(f"不支持盘符相对路径，请使用完整绝对路径或相对 CSV 路径: '{cleaned}'")
     if os.path.isabs(cleaned) or is_drive_abs:
         return validate_local_path_safe(cleaned, allow_empty=False)
     if csv_path and csv_path.strip():
@@ -100,7 +107,7 @@ def select_mode_thickness_um(
     fallback: float = 30.0,
 ) -> float:
     """按 0.1 um 四舍五入后的众数选取推荐名义层厚；平局取首次出现值。"""
-    rounded = [round(float(t), 1) for t in inferred_thicks if float(t) > 0.0]
+    rounded = [round(float(t), 1) for t in inferred_thicks if math.isfinite(float(t)) and float(t) > 0.0]
     if not rounded:
         return float(fallback)
     counts = Counter(rounded)

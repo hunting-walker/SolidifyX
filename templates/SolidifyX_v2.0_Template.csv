@@ -23,10 +23,10 @@ Melt_strategy,# 熔融策略: 1=线扫 | 2=矩形点熔 | 3=蜂窝点熔 | 4=回
 Line_interlace_mode,# 隔行线扫轮次序: sequential | halving (对半最大间距),sequential,
 Pure_scan_mode,# 纯度约束: adaptive | full_spot | full_line,adaptive,adaptive
 Power_hatch,# 填充激光功率 (W),120,100
-Scan_speed_hatch,# 填充线扫速度 (mm/s; Melt_strategy in {1,4,5}),600,
+Scan_speed_hatch,"# 填充线扫速度 (mm/s; Melt_strategy in {1,4,5})",600,
 Line_offset_hatch,# 扫描线间距 (mm),0.25,
 Line_order_hatch,# 跳线子轮次 (>=1),2,
-Spot_dwell_time,# 单点驻留出光时间 (s; Melt_strategy in {2,3}),,0.002
+Spot_dwell_time,"# 单点驻留出光时间 (s; Melt_strategy in {2,3})",,0.002
 Spot_offset_x,# 相邻点 X 间距 (mm),,0.25
 Spot_offset_y,# 相邻点 Y 间距 (mm; Hex 模式忽略),,0.25
 Spot_order_x,# X 向跳点步数 (>=1),,2

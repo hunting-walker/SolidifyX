@@ -189,6 +189,8 @@ def index_cli_file(file_path: str) -> CliFileIndex:
                 if curr_z is not None:
                     spans.append(CliLayerSpan(z_mm=curr_z, start_offset=curr_start, end_offset=cmd_pos))
                 curr_z = float(z_raw) * units_mm
+                if not math.isfinite(curr_z):
+                    raise ValueError("Binary CLI LAYER_SHORT Z 高度为 NaN/Inf。")
                 curr_start = pos
             elif ci == _BIN_CMD_POLY_SHORT:
                 if pos + 6 > total_len:

@@ -17,7 +17,6 @@ import tempfile
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from .cli_loader import CliLayerSpan
 from .compiler import (
     audit_project_directory,
     audit_single_layer_file,
@@ -29,11 +28,7 @@ from .csv_parser import parse_csv_config, parse_layer_selection, write_template_
 from .geometry_ops import SlidingSliceWindow
 from .io_utils import validate_project_name
 from .tx_utils import FileRollbackGuard
-from .layout import (
-    LayoutConflictReport,
-    PartPlacement,
-    prepare_project_layout,
-)
+from .layout import prepare_project_layout
 from .models import GlobalConfig, ScanVector
 from .override_rules import OverrideRuleSet, apply_ruleset_to_layer, load_override_ruleset, save_override_ruleset
 from .planner.adaptive_layer import plan_single_cli_layer, plan_single_rect_layer
@@ -141,15 +136,19 @@ def build_project_from_csv(
     merged_region_rules: List[Any] = []
     merged_roi_rules: List[Any] = []
     merged_tpl_rules: List[Any] = []
+    seen_rule_paths: set[str] = set()
     for p in part_configs:
         if p.override_rules_path:
             rs_loaded = load_override_ruleset(p.override_rules_path)
             rulesets_by_pid[p.part_id] = rs_loaded
             p_eff, _, _ = check_pure_scan_promotion(p, rs_loaded.region_strategy_rules, time_decimals=global_cfg.time_decimal_places)
             eff_part_configs.append(p_eff)
-            merged_region_rules.extend(rs_loaded.region_strategy_rules)
-            merged_roi_rules.extend(rs_loaded.roi_rules)
-            merged_tpl_rules.extend(rs_loaded.template_rules)
+            rk = os.path.normcase(os.path.abspath(p.override_rules_path))
+            if rk not in seen_rule_paths:
+                seen_rule_paths.add(rk)
+                merged_region_rules.extend(rs_loaded.region_strategy_rules)
+                merged_roi_rules.extend(rs_loaded.roi_rules)
+                merged_tpl_rules.extend(rs_loaded.template_rules)
         else:
             rulesets_by_pid[p.part_id] = None
             eff_part_configs.append(p)
@@ -157,12 +156,15 @@ def build_project_from_csv(
     write_global_and_position_files(project_dir=project_dir, global_cfg=global_cfg, part_configs=eff_part_configs, placements=placements, effective_thickness_um=eff_thick)
     # 始终保留未升格的原始配置快照，确保删除 region_strategy 规则后可无损还原 pure_scan_mode
     save_project_source_snapshot(project_dir, global_cfg, part_configs)
+    proj_rules_path = os.path.join(project_dir, "override_rules.json")
     if merged_region_rules or merged_roi_rules or merged_tpl_rules:
         save_override_ruleset(
             OverrideRuleSet(roi_rules=merged_roi_rules, template_rules=merged_tpl_rules, region_strategy_rules=merged_region_rules),
-            os.path.join(project_dir, "override_rules.json"),
+            proj_rules_path,
         )
-    # 清理同名输出目录下可能残留的旧层轨迹与旧导出 CSV（使用 os.listdir 避免路径含 [] 失效）
+    elif os.path.exists(proj_rules_path):
+        os.remove(proj_rules_path)
+    # 清理同名输出目录下可能残留的旧层轨迹、旧导出 CSV 与旧离线可视化文件
     if os.path.isdir(laser1_dir):
         for name in os.listdir(laser1_dir):
             if _LAYER_TXT_RE.match(name):
@@ -171,6 +173,11 @@ def build_project_from_csv(
         for name in os.listdir(edit_dir):
             if _VECTOR_CSV_RE.match(name):
                 os.remove(os.path.join(edit_dir, name))
+    if os.path.isdir(vis_dir):
+        keep = os.path.basename(overview_path) if overview_path else ""
+        for name in os.listdir(vis_dir):
+            if name != keep and name.lower().endswith((".png", ".gif", ".html")):
+                os.remove(os.path.join(vis_dir, name))
 
     # --------------------------------------------------------------------------
     # Pass 2: 滑动/单层流式编译、写盘、按需导出可编辑 CSV 与（可选）渲染工程图
@@ -443,12 +450,14 @@ def recompile_edited_vectors(
             if not pre_rep.passed:
                 return {"project_dir": project_dir, "recompiled_files": [], "audit_report": pre_rep}
             staged.append((pid, lyr, os.path.join(laser1_dir, f"laser_1_part_{pid}_layer_{lyr}.txt"), raw_vectors, edited_vecs, min_dwell, pure_mode))
-    manifest_path = os.path.join(os.path.abspath(project_dir), "manifest.json")
+    abs_proj = os.path.abspath(project_dir)
+    guard_meta = [os.path.join(abs_proj, "manifest.json"), os.path.join(abs_proj, "audit_report.json"), os.path.join(vis_dir, "audit_report.json")]
     with FileRollbackGuard("recompile_csv") as guard:
         for _, _, out_txt, _, _, _, _ in staged:
             guard.backup(out_txt)
-        if os.path.exists(manifest_path):
-            guard.backup(manifest_path)
+        for mp in guard_meta:
+            if os.path.exists(mp):
+                guard.backup(mp)
         for pid, lyr, out_txt, raw_vectors, edited_vecs, min_dwell, pure_mode in staged:
             write_layer_txt(out_txt, edited_vecs, global_cfg=global_cfg, min_spot_dwell_s=min_dwell, pure_scan_mode=pure_mode)
             recompiled_files.append(out_txt)

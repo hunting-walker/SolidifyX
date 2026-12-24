@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import math
+import re
 import struct
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
@@ -36,9 +37,10 @@ BIN_CMD_HATCH_LONG = 132    # int32 id, n, float32 coords...
 def parse_header_bytes(raw_bytes: bytes) -> Tuple[bool, float, int]:
     """解析 CLI 文件头部（ASCII 与 Binary 共用），返回 `(is_binary, units_mm, geom_start_offset)`。"""
     end_marker = b"$$HEADEREND"
-    idx = raw_bytes.find(end_marker)
-    if idx < 0:
+    match = re.search(rb"\$\$HEADEREND", raw_bytes, flags=re.IGNORECASE)
+    if match is None:
         raise ValueError("非法 CLI 文件：缺少 $$HEADEREND 标记。")
+    idx = match.start()
 
     header_text = raw_bytes[:idx].decode("ascii", errors="ignore")
     is_binary = False
@@ -60,9 +62,9 @@ def parse_header_bytes(raw_bytes: bytes) -> Tuple[bool, float, int]:
             if not math.isfinite(units_mm) or units_mm <= 0.0:
                 raise ValueError(f"CLI $$UNITS 必须为大于 0 的有限数值（当前为 {units_mm}）。")
 
-    # 跳过 $$HEADEREND 紧随的换行符，确保二进制流指针准确对齐首条 CI 记录
+    # 跳过 $$HEADEREND 紧随的空白与换行符，确保二进制流指针准确对齐首条 CI 记录
     geom_start = idx + len(end_marker)
-    while geom_start < len(raw_bytes) and raw_bytes[geom_start : geom_start + 1] in (b"\r", b"\n"):
+    while geom_start < len(raw_bytes) and raw_bytes[geom_start : geom_start + 1] in (b" ", b"\t", b"\r", b"\n"):
         geom_start += 1
 
     return is_binary, units_mm, geom_start
@@ -210,10 +212,11 @@ def parse_binary_layer_payload(
                 raise ValueError(f"Binary CLI POLYLINE 顶点数/长度非法: n_pts={n_pts}。")
             coords = struct.unpack_from(f"<{2 * n_pts}{val_fmt}", payload, pos)
             pos += 2 * n_pts * val_size
-            if not all(math.isfinite(float(c)) for c in coords):
+            scaled = [float(c) * units_mm for c in coords]
+            if not all(math.isfinite(v) for v in scaled):
                 raise ValueError("Binary CLI POLYLINE 包含 NaN 或 Inf 坐标。")
             pts = [
-                (coords[k] * units_mm - sx, coords[k + 1] * units_mm - sy)
+                (scaled[k] - sx, scaled[k + 1] - sy)
                 for k in range(0, 2 * n_pts, 2)
             ]
             _route_polyline(
@@ -233,15 +236,16 @@ def parse_binary_layer_payload(
                 raise ValueError(f"Binary CLI HATCHES 线段数/长度非法: n_hatches={n_hatches}。")
             coords = struct.unpack_from(f"<{4 * n_hatches}{val_fmt}", payload, pos)
             pos += 4 * n_hatches * val_size
-            if not all(math.isfinite(float(c)) for c in coords):
+            scaled = [float(c) * units_mm for c in coords]
+            if not all(math.isfinite(v) for v in scaled):
                 raise ValueError("Binary CLI HATCHES 包含 NaN 或 Inf 坐标。")
             for k in range(0, 4 * n_hatches, 4):
                 hatch_segments.append(
                     (
-                        coords[k] * units_mm - sx,
-                        coords[k + 1] * units_mm - sy,
-                        coords[k + 2] * units_mm - sx,
-                        coords[k + 3] * units_mm - sy,
+                        scaled[k] - sx,
+                        scaled[k + 1] - sy,
+                        scaled[k + 2] - sx,
+                        scaled[k + 3] - sy,
                     )
                 )
         else:
@@ -350,7 +354,7 @@ def reconstruct_multipolygon(rings: Sequence[Sequence[Tuple[float, float]]]) -> 
         ca, _, cp = cand
         cb = cp.bounds
         is_dup = False
-        for ka, _, kp in dedup_rings:
+        for ka, _, kp in reversed(dedup_rings):
             if ca < 0.999 * ka:
                 break
             kb = kp.bounds

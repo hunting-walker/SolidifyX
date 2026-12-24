@@ -28,9 +28,12 @@ def _parse_kv_blocks(txt_path: str) -> Dict[str, str]:
     return out
 
 
+_FIXED_DECIMAL_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
+
+
 def _has_at_most_decimals(token: str, max_decimals: int) -> bool:
     """检查数值字符串是否为定点十进制且小数位数不超过协议指定精度（拒绝负零与科学计数法）。"""
-    if "e" in token or "E" in token:
+    if not token or not token.isascii() or not _FIXED_DECIMAL_RE.match(token):
         return False
     if token.startswith("-"):
         stripped = token[1:]
@@ -84,8 +87,10 @@ def audit_single_layer_file(
     bp_hx_mm: Optional[float] = None,
     bp_hy_mm: Optional[float] = None,
     pure_scan_mode: Optional[str] = None,
+    time_decimal_places: int = 6,
 ) -> AuditReport:
     """对单层 8 列机器 `.txt` 指令文件执行全项协议规范审计（独立单文件与全目录通用）。"""
+    t_dec = int(time_decimal_places) if isinstance(time_decimal_places, int) and not isinstance(time_decimal_places, bool) and 3 <= time_decimal_places <= 6 else 6
     errors: List[str] = []
     warnings: List[str] = []
     fname = os.path.basename(txt_path)
@@ -119,8 +124,8 @@ def audit_single_layer_file(
         if not _has_at_most_decimals(toks[4], 3):
             errors.append(f"{fname}:{line_no} 第 5 列功率 '{toks[4]}' 非定点、含负零或超过 3 位小数。")
         for c_idx in (6, 7):
-            if not _has_at_most_decimals(toks[c_idx], 6):
-                errors.append(f"{fname}:{line_no} 第 {c_idx + 1} 列等待 '{toks[c_idx]}' 非定点、含负零或超过 6 位小数。")
+            if not _has_at_most_decimals(toks[c_idx], t_dec):
+                errors.append(f"{fname}:{line_no} 第 {c_idx + 1} 列等待 '{toks[c_idx]}' 非定点、含负零或超过 {t_dec} 位小数。")
 
         x1, y1, x2, y2, pwr, col6, bw, aw = vals
         if pwr < 0.0 or col6 <= 0.0 or bw < 0.0 or aw < 0.0:
@@ -130,8 +135,8 @@ def audit_single_layer_file(
         total_vectors += 1
         if is_spot:
             spot_vectors += 1
-            if not _has_at_most_decimals(toks[5], 6):
-                errors.append(f"{fname}:{line_no} 第 6 列驻留 '{toks[5]}' 非定点、含负零或超过 6 位小数。")
+            if not _has_at_most_decimals(toks[5], t_dec):
+                errors.append(f"{fname}:{line_no} 第 6 列驻留 '{toks[5]}' 非定点、含负零或超过 {t_dec} 位小数。")
             if pure_scan_mode == "full_line":
                 errors.append(f"{fname}:{line_no} 处于 full_line 模式却存在点熔指令！")
             if col6 < min_spot_dwell_s - 1e-9:
@@ -233,6 +238,23 @@ def audit_project_directory(
     if base_plate_y_mm is None:
         base_plate_y_mm = sidecar.get("base_plate_y_mm")
 
+    time_dec = 6
+    raw_td = sidecar.get("time_decimal_places")
+    if raw_td is not None:
+        if isinstance(raw_td, bool) or not isinstance(raw_td, (int, float)) or not math.isfinite(float(raw_td)) or int(raw_td) != float(raw_td) or not (3 <= int(raw_td) <= 6):
+            errors.append(f"元数据 time_decimal_places='{raw_td}' 非法（必须为 3~6 的整数）。")
+        else:
+            time_dec = int(raw_td)
+
+    if override_min_spot_dwell_s is not None:
+        try:
+            ov_dwell = float(override_min_spot_dwell_s)
+            if not math.isfinite(ov_dwell) or ov_dwell < 0.0:
+                raise ValueError("must be finite and >= 0")
+        except (TypeError, ValueError):
+            errors.append(f"override_min_spot_dwell_s 非法: {override_min_spot_dwell_s!r}")
+            override_min_spot_dwell_s = None
+
     ls_kv = _parse_kv_blocks(ls_path)
     pos_kv = _parse_kv_blocks(pos_path)
 
@@ -285,6 +307,9 @@ def audit_project_directory(
         return _finish_early()
     if part_num < 1:
         errors.append(f"laser_1_position.txt 中 part_number={part_num} 必须 >= 1。")
+    if not all(math.isfinite(v) for v in px_list + py_list):
+        errors.append("laser_1_position.txt 中零件坐标包含 NaN 或 Inf。")
+        return _finish_early()
 
     if not (len(px_list) == len(py_list) == len(ls_list) == len(le_list) == part_num):
         errors.append("laser_1_position.txt 中各零件属性列表长度与 part_number 不一致。")
@@ -299,31 +324,49 @@ def audit_project_directory(
     bp_hx: Optional[float] = None
     bp_hy: Optional[float] = None
     if base_plate_x_mm is not None and base_plate_y_mm is not None:
-        if float(base_plate_x_mm) <= 0.0 or float(base_plate_y_mm) <= 0.0:
+        try:
+            bpx = float(base_plate_x_mm)
+            bpy = float(base_plate_y_mm)
+            if not math.isfinite(bpx) or not math.isfinite(bpy) or bpx <= 0.0 or bpy <= 0.0:
+                raise ValueError("must be finite and > 0")
+            bp_hx = bpx / 2.0
+            bp_hy = bpy / 2.0
+        except (TypeError, ValueError):
             errors.append(
-                f"基板尺寸非法: ({base_plate_x_mm}, {base_plate_y_mm}) mm 必须均 > 0。"
+                f"基板尺寸非法: ({base_plate_x_mm}, {base_plate_y_mm}) mm 必须均为有限正数。"
             )
-        else:
-            bp_hx = float(base_plate_x_mm) / 2.0
-            bp_hy = float(base_plate_y_mm) / 2.0
 
-    part_meta_map = sidecar.get("parts", {})
+    raw_parts_meta = sidecar.get("parts", {})
+    if raw_parts_meta is None:
+        part_meta_map: Dict = {}
+    elif not isinstance(raw_parts_meta, dict):
+        errors.append("元数据 parts 字段必须为对象字典。")
+        part_meta_map = {}
+    else:
+        part_meta_map = raw_parts_meta
     part_count = min(part_num, len(px_list), len(py_list), len(ls_list), len(le_list))
     for idx in range(part_count):
         pid = idx + 1
         cx, cy = px_list[idx], py_list[idx]
         l_start, l_end = ls_list[idx], le_list[idx]
-        p_meta = part_meta_map.get(str(pid), {})
-        part_min_dwell = (
-            float(override_min_spot_dwell_s)
+        raw_pm = part_meta_map.get(str(pid), {})
+        if not isinstance(raw_pm, dict):
+            errors.append(f"元数据 parts['{pid}'] 必须为对象字典。")
+            p_meta: Dict = {}
+        else:
+            p_meta = raw_pm
+        raw_part_dwell = (
+            override_min_spot_dwell_s
             if override_min_spot_dwell_s is not None
-            else float(
-                (min_spot_dwell_by_part or {}).get(
-                    pid,
-                    p_meta.get("min_spot_dwell_s", min_spot_dwell_s),
-                )
-            )
+            else (min_spot_dwell_by_part or {}).get(pid, p_meta.get("min_spot_dwell_s", min_spot_dwell_s))
         )
+        try:
+            part_min_dwell = float(raw_part_dwell)
+            if not math.isfinite(part_min_dwell) or part_min_dwell < 0.0:
+                raise ValueError("invalid dwell")
+        except (TypeError, ValueError):
+            errors.append(f"Part {pid} min_spot_dwell_s 非法: {raw_part_dwell!r}，已回退默认校验阈值。")
+            part_min_dwell = float(min_spot_dwell_s)
         part_pure_mode = p_meta.get("pure_scan_mode")
 
         if l_start < 1 or l_end < l_start:
@@ -344,6 +387,7 @@ def audit_project_directory(
                 bp_hx_mm=bp_hx,
                 bp_hy_mm=bp_hy,
                 pure_scan_mode=part_pure_mode,
+                time_decimal_places=time_dec,
             )
             checked_files += layer_rep.checked_files
             total_vectors += layer_rep.total_vectors

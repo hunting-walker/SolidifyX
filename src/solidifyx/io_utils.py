@@ -7,7 +7,20 @@ import json
 import math
 import os
 import tempfile
+import time
 from typing import Any, Optional, Sequence, Tuple
+
+
+def _replace_with_retry(src: str, dst: str, retries: int = 5) -> None:
+    """在 Windows 杀软/索引器瞬时占用目标文件时重试 `os.replace`。"""
+    for attempt in range(retries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt + 1 >= retries:
+                raise
+            time.sleep(0.02 * (attempt + 1))
 
 _WINDOWS_RESERVED_STEMS = {
     "CON", "PRN", "AUX", "NUL",
@@ -35,7 +48,7 @@ def validate_project_name(name: str) -> str:
         raise ValueError("工程名称不能为空。")
     if cleaned in (".", "..") or ".." in cleaned.split("/") or ".." in cleaned.split("\\"):
         raise ValueError(f"工程名称不能包含相对路径跳转: '{name}'")
-    if any(ord(ch) < 32 or ch in _INVALID_NAME_CHARS for ch in cleaned):
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch in _INVALID_NAME_CHARS for ch in cleaned):
         raise ValueError(f"工程名称包含非法路径字符: '{name}'")
     stem = cleaned.split(".", 1)[0].strip().upper()
     if stem in _WINDOWS_RESERVED_STEMS:
@@ -70,6 +83,14 @@ def validate_local_path_safe(
         raise ValueError(f"出于本地安全策略，禁止访问 UNC/设备命名空间路径: '{raw}'")
     if os.name == "nt" and ":" in tail:
         raise ValueError(f"出于本地安全策略，禁止访问 NTFS 备用数据流路径: '{raw}'")
+
+    real_p = os.path.realpath(abs_p)
+    if real_p != abs_p:
+        r_drive, r_tail = os.path.splitdrive(real_p)
+        if real_p.startswith("\\\\") or r_drive.startswith("\\\\"):
+            raise ValueError(f"出于本地安全策略，禁止通过符号链接/联接跳转至 UNC/设备路径: '{raw}'")
+        if os.name == "nt" and ":" in r_tail:
+            raise ValueError(f"出于本地安全策略，禁止通过符号链接/联接跳转至 NTFS 备用数据流路径: '{raw}'")
 
     for seg in tail.replace("/", "\\").split("\\"):
         if not seg or seg in (".", ".."):
@@ -114,7 +135,7 @@ def atomic_write_text(
             tmp_path = tf.name
             tf.write(content)
             tf.flush()
-        os.replace(tmp_path, abs_path)
+        _replace_with_retry(tmp_path, abs_path)
         tmp_path = ""
         return abs_path
     finally:
@@ -127,7 +148,7 @@ def atomic_write_text(
 
 def atomic_write_json(path: str, payload: Any, *, indent: int = 2) -> str:
     """原子化序列化并写入 UTF-8 JSON 文件。"""
-    text = json.dumps(payload, indent=indent, ensure_ascii=False)
+    text = json.dumps(payload, indent=indent, ensure_ascii=False, allow_nan=False)
     return atomic_write_text(path, text, encoding="utf-8")
 
 
@@ -156,7 +177,7 @@ def atomic_write_csv_rows(
             tmp_path = tf.name
             csv.writer(tf).writerows(rows)
             tf.flush()
-        os.replace(tmp_path, abs_path)
+        _replace_with_retry(tmp_path, abs_path)
         tmp_path = ""
         return abs_path
     finally:

@@ -62,7 +62,10 @@ def quantize_coord_mm(value_mm: float, decimals: int = COORD_DECIMALS) -> float:
     返回：
         量化后的标准浮点数（保证不会返回 `-0.0`）。
     """
-    rounded = round(float(value_mm), decimals)
+    fval = float(value_mm)
+    if not math.isfinite(fval):
+        raise ValueError(f"坐标值必须为有限数值: {value_mm!r}")
+    rounded = round(fval, decimals)
     return 0.0 if rounded == 0.0 else rounded
 
 

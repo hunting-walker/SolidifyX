@@ -169,23 +169,27 @@ def refresh_manifest_layer_summaries(
             by_key[key] = cleaned
     manifest["layers"] = [by_key[k] for k in sorted(by_key.keys())]
     if exported_vector_csvs:
-        existing_csvs = [os.path.abspath(p) for p in manifest.get("exported_vector_csvs", []) if isinstance(p, str)]
-        seen = {os.path.normcase(p) for p in existing_csvs}
+        abs_proj = os.path.abspath(project_dir)
+        existing_abs = [
+            os.path.abspath(p) if os.path.isabs(p) else os.path.abspath(os.path.join(abs_proj, p))
+            for p in manifest.get("exported_vector_csvs", []) if isinstance(p, str) and p.strip()
+        ]
+        seen = {os.path.normcase(p) for p in existing_abs}
         for cp in exported_vector_csvs:
-            ap = os.path.abspath(cp)
-            nk = os.path.normcase(ap)
-            if nk not in seen:
-                seen.add(nk)
-                existing_csvs.append(ap)
-        manifest["exported_vector_csvs"] = sorted(existing_csvs)
+            ap = os.path.abspath(cp) if os.path.isabs(cp) else os.path.abspath(os.path.join(abs_proj, cp))
+            if os.path.normcase(ap) not in seen:
+                seen.add(os.path.normcase(ap))
+                existing_abs.append(ap)
+        manifest["exported_vector_csvs"] = sorted(os.path.relpath(p, abs_proj) for p in existing_abs)
     atomic_write_json(manifest_path, manifest)
 
 
 def _clean_float(val: float, decimals: int, field_name: str) -> str:
     fv = _check_finite(val, field_name)
-    if abs(fv) < 0.5 * (10.0 ** (-decimals)):
+    if abs(fv) <= 0.5 * (10.0 ** (-decimals)):
         fv = 0.0
-    return f"{fv:.{decimals}f}"
+    out = f"{fv:.{decimals}f}"
+    return out[1:] if out.startswith("-") and all(c in "0." for c in out[1:]) else out
 
 
 def export_layer_vectors_csv(
@@ -250,6 +254,8 @@ def load_edited_vectors_csv(
             raise ValueError(f"轨迹 CSV '{csv_path}' 缺少必需列: {sorted(missing)}")
 
         for row_idx, row in enumerate(reader, start=1):
+            if any(row.get(col) is None for col in required):
+                raise ValueError(f"轨迹 CSV '{csv_path}' 第 {row_idx} 行存在缺失列。")
             enabled = _parse_bool_flag(row["enabled"], default=True)
             if not enabled and not keep_disabled:
                 continue
@@ -386,7 +392,7 @@ def save_and_audit_editor_layer(
     layer_num: int,
 ) -> AuditReport:
     """智能双模式回写机器 `.txt`、同步 `_vectors.csv` 并执行暂存预审计保护（未过审绝不覆盖原文件）。"""
-    ordered = sorted([v for v in vectors if v.enabled], key=lambda item: item.exec_order)
+    ordered = sorted([v for v in vectors if v.enabled], key=lambda item: (item.exec_order, item.vec_id))
     active = [v.with_applied_direction() for v in ordered]
     if standalone_mode:
         with tempfile.TemporaryDirectory(prefix="sfx_stage_") as tmp_dir:
@@ -397,9 +403,11 @@ def save_and_audit_editor_layer(
                 return pre_rep
         with FileRollbackGuard("standalone_edit") as guard:
             guard.backup(standalone_txt_path)
-            guard.backup(standalone_csv_path)
+            if standalone_csv_path:
+                guard.backup(standalone_csv_path)
             write_layer_txt(standalone_txt_path, active, global_cfg=global_cfg, min_spot_dwell_s=0.000050)
-            export_layer_vectors_csv(standalone_csv_path, vectors, time_decimals=global_cfg.time_decimal_places)
+            if standalone_csv_path:
+                export_layer_vectors_csv(standalone_csv_path, vectors, time_decimals=global_cfg.time_decimal_places)
             rep = audit_single_layer_file(standalone_txt_path, min_spot_dwell_s=0.000050)
             if rep.passed:
                 guard.commit()
@@ -440,13 +448,19 @@ def save_and_audit_editor_layer(
         if not pre_rep.passed:
             return pre_rep
 
-    manifest_path = os.path.join(os.path.abspath(project_dir), "manifest.json")
+    abs_proj = os.path.abspath(project_dir)
+    audit_paths = [
+        os.path.join(abs_proj, "manifest.json"),
+        os.path.join(abs_proj, "audit_report.json"),
+        os.path.join(abs_proj, "laser1", "VisualOutput", "audit_report.json"),
+    ]
     with FileRollbackGuard("project_edit") as guard:
         guard.backup(txt_path)
         if os.path.exists(csv_path):
             guard.backup(csv_path)
-        if os.path.exists(manifest_path):
-            guard.backup(manifest_path)
+        for ap in audit_paths:
+            if os.path.exists(ap):
+                guard.backup(ap)
         write_layer_txt(
             txt_path, active, global_cfg=global_cfg,
             min_spot_dwell_s=min_dwell, pure_scan_mode=pure_mode,

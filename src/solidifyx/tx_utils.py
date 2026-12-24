@@ -5,7 +5,20 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+import time
 from typing import Optional
+
+
+def _replace_with_retry(src: str, dst: str, retries: int = 5) -> None:
+    """在 Windows 杀软/索引器瞬时占用目标文件时重试 `os.replace`。"""
+    for attempt in range(retries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt + 1 >= retries:
+                raise
+            time.sleep(0.02 * (attempt + 1))
 
 
 class FileRollbackGuard:
@@ -51,36 +64,45 @@ class FileRollbackGuard:
         self._committed = True
         self._cleanup()
 
-    def rollback(self) -> None:
-        """按逆序恢复已备份文件并删除本次新建文件。"""
+    def rollback(self, *, raise_on_error: bool = True) -> None:
+        """按逆序恢复已备份文件并删除本次新建文件；单文件失败不阻断其余回滚与清理。"""
         if self._committed or self._rolled_back:
             return
         self._rolled_back = True
-        for orig_path, bak_path in reversed(self._backups):
-            if not os.path.exists(bak_path):
-                continue
-            parent = os.path.dirname(orig_path)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            fd, tmp_path = tempfile.mkstemp(prefix=".rb_", dir=parent or None)
-            os.close(fd)
-            try:
-                shutil.copy2(bak_path, tmp_path)
-                os.replace(tmp_path, orig_path)
-            except Exception:
-                if os.path.exists(tmp_path):
-                    try:
-                        os.unlink(tmp_path)
-                    except OSError:
-                        pass
-                raise
-        for created_path in reversed(self._created):
-            if os.path.isfile(created_path) or os.path.islink(created_path):
+        first_err: Optional[Exception] = None
+        try:
+            for orig_path, bak_path in reversed(self._backups):
+                if not os.path.exists(bak_path):
+                    continue
+                tmp_path = ""
                 try:
-                    os.unlink(created_path)
-                except OSError:
-                    pass
-        self._cleanup()
+                    parent = os.path.dirname(orig_path)
+                    if parent:
+                        os.makedirs(parent, exist_ok=True)
+                    fd, tmp_path = tempfile.mkstemp(prefix=".rb_", dir=parent or None)
+                    os.close(fd)
+                    shutil.copy2(bak_path, tmp_path)
+                    _replace_with_retry(tmp_path, orig_path)
+                    tmp_path = ""
+                except Exception as exc:
+                    if tmp_path and os.path.exists(tmp_path):
+                        try:
+                            os.unlink(tmp_path)
+                        except OSError:
+                            pass
+                    if first_err is None:
+                        first_err = exc
+            for created_path in reversed(self._created):
+                if os.path.isfile(created_path) or os.path.islink(created_path):
+                    try:
+                        os.unlink(created_path)
+                    except OSError as exc:
+                        if first_err is None:
+                            first_err = exc
+        finally:
+            self._cleanup()
+        if first_err is not None and raise_on_error:
+            raise first_err
 
     def _cleanup(self) -> None:
         if self._backup_dir and os.path.isdir(self._backup_dir):
@@ -92,4 +114,4 @@ class FileRollbackGuard:
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         if not self._committed:
-            self.rollback()
+            self.rollback(raise_on_error=(exc_type is None))
