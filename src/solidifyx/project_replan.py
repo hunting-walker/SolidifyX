@@ -216,23 +216,28 @@ def replan_project_layers(
             targets[pid] = sorted(set(targets[pid]))
 
     if not targets:
-        _persist_promoted_parts_meta(abs_proj, eff_parts, promoted_parts, guard=tx_guard)
-        rep = audit_project_directory(
-            abs_proj,
-            global_cfg.base_plate_x_mm,
-            global_cfg.base_plate_y_mm,
-            min_spot_dwell_by_part={p.part_id: p.min_spot_dwell_s for p in eff_parts},
-            write_report=False,
-        )
+        owns_meta_guard = tx_guard is None
+        meta_guard = FileRollbackGuard("replan_meta") if owns_meta_guard else tx_guard
+        try:
+            _persist_promoted_parts_meta(abs_proj, eff_parts, promoted_parts, guard=meta_guard)
+            rep = audit_project_directory(
+                abs_proj, global_cfg.base_plate_x_mm, global_cfg.base_plate_y_mm,
+                min_spot_dwell_by_part={p.part_id: p.min_spot_dwell_s for p in eff_parts},
+                write_report=False,
+            )
+            if owns_meta_guard:
+                if rep.passed:
+                    meta_guard.commit()
+                else:
+                    meta_guard.rollback()
+        except Exception:
+            if owns_meta_guard:
+                meta_guard.rollback()
+            raise
         return {
-            "project_dir": abs_proj,
-            "replanned_layers": {},
-            "replanned_keys": set(),
-            "updated_files": [],
-            "total_hits": 0,
-            "warnings": warnings,
-            "promoted_parts": [],
-            "audit_report": rep,
+            "project_dir": abs_proj, "replanned_layers": {}, "replanned_keys": set(),
+            "updated_files": [], "total_hits": 0, "warnings": warnings,
+            "promoted_parts": promoted_parts if rep.passed else [], "audit_report": rep,
         }
 
     staged: List[Tuple[str, Optional[str], List[ScanVector], List[ScanVector], float, str, int, int]] = []
@@ -403,6 +408,11 @@ def replan_project_layers(
                 guard.commit()
             else:
                 guard.rollback()
+                return {
+                    "project_dir": abs_proj, "replanned_layers": {}, "replanned_keys": set(),
+                    "updated_files": [], "total_hits": 0, "warnings": warnings,
+                    "promoted_parts": [], "audit_report": audit_report,
+                }
     except Exception:
         if owns_guard:
             guard.rollback()

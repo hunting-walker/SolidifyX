@@ -117,7 +117,7 @@ def apply_short_vector_and_thermal_control(
                 excess_wait = v.after_wait_s - part_cfg.wait_after_melt_s
                 if excess_wait > 1e-9:
                     for prev_v in reversed(regulated):
-                        if prev_v.zone == v.zone and prev_v.round_id == v.round_id:
+                        if prev_v.zone == v.zone and prev_v.round_id == v.round_id and prev_v.island_id == v.island_id:
                             prev_v.after_wait_s += excess_wait
                             break
                 continue
@@ -142,7 +142,7 @@ def apply_short_vector_and_thermal_control(
             excess_wait = v.after_wait_s - part_cfg.wait_after_melt_s
             if excess_wait > 1e-9:
                 for prev_v in reversed(regulated):
-                    if prev_v.zone == v.zone and prev_v.round_id == v.round_id:
+                    if prev_v.zone == v.zone and prev_v.round_id == v.round_id and prev_v.island_id == v.island_id:
                         prev_v.after_wait_s += excess_wait
                         break
             continue
@@ -196,15 +196,20 @@ def apply_short_vector_and_thermal_control(
                     if adj_reverse or adj_parallel:
                         dt_adj = t_cur_start - prev_t_start
                         if dt_adj < relax_thresh:
-                            need = relax_thresh - dt_adj
+                            need = ceil_to_decimals(relax_thresh - dt_adj, td)
                             prev_v.after_wait_s += need
                             t_cur_start += need
 
-                if d_jump > 0.02 and len(history) >= 2:
+                if len(history) >= 2:
                     hist_items = list(history)[:-1]
                     max_need_2d = 0.0
                     for old_t_start, _, ox1, oy1, ox2, oy2, old_spot, _ in hist_items:
                         if old_spot:
+                            continue
+                        if (
+                            math.hypot(sx - ox1, sy - oy1) <= 1e-4
+                            or math.hypot(sx - ox2, sy - oy2) <= 1e-4
+                        ):
                             continue
                         dt_2d = t_cur_start - old_t_start
                         if dt_2d >= relax_thresh:
@@ -214,8 +219,9 @@ def apply_short_vector_and_thermal_control(
                             if need_2d > max_need_2d:
                                 max_need_2d = need_2d
                     if max_need_2d > 1e-9:
-                        prev_v.after_wait_s += max_need_2d
-                        t_cur_start += max_need_2d
+                        need_aligned = ceil_to_decimals(max_need_2d, td)
+                        prev_v.after_wait_s += need_aligned
+                        t_cur_start += need_aligned
 
             while history and (t_cur_start - history[0][0]) >= relax_thresh:
                 history.popleft()

@@ -311,20 +311,32 @@ def classify_layer_zones(
     cot_alpha = 1.0 / math.tan(math.radians(alpha_deg))
     present_layers = sorted(window.layer_spans.keys())
     cur_pos = present_layers.index(layer_num) if layer_num in window.layer_spans else -1
+    part_dz_vals = sorted(
+        float(window.layer_spans[present_layers[i]].z_mm - window.layer_spans[present_layers[i - 1]].z_mm)
+        for i in range(1, len(present_layers))
+        if hasattr(window.layer_spans[present_layers[i]], "z_mm")
+        and hasattr(window.layer_spans[present_layers[i - 1]], "z_mm")
+        and window.layer_spans[present_layers[i]].z_mm > window.layer_spans[present_layers[i - 1]].z_mm + 1e-6
+    )
+    part_dz_mm = part_dz_vals[len(part_dz_vals) // 2] if part_dz_vals else h_nom
+    gap_limit_mm = max(1.8 * part_dz_mm, 1.8 * h_nom, 0.005)
 
     # 3) 悬垂下表面（Down-skin）：同基准外轮廓判悬垂 + 连续斜壁物理深度穿透 + 悬垂轮廓降载
     downskin = MultiPolygon()
     if m_down >= 1 and layer_num > 1:
-        max_avail = cur_pos if cur_pos > 0 else (layer_num - 1)
+        max_avail = layer_num - 1
         n_check = min(m_down, max_avail)
         supported_m: Optional[MultiPolygon] = None
         cum_thick_mm, upper_lyr, last_ref = 0.0, layer_num, layer_num
         for step in range(1, n_check + 1):
-            last_ref = present_layers[cur_pos - step] if (cur_pos > 0 and cur_pos - step >= 0) else (layer_num - step)
-            if last_ref < 1:
+            cand_ref = present_layers[cur_pos - step] if (cur_pos > 0 and cur_pos - step >= 0) else (layer_num - step)
+            if cand_ref < 1:
                 break
-            for k in range(last_ref + 1, upper_lyr + 1):
-                cum_thick_mm += _layer_thickness_mm(effective_thickness_um, k)
+            step_dz = sum(_layer_thickness_mm(effective_thickness_um, k) for k in range(cand_ref + 1, upper_lyr + 1))
+            if step_dz > gap_limit_mm:
+                break
+            last_ref = cand_ref
+            cum_thick_mm += step_dz
             upper_lyr = last_ref
             prev_poly = _down_ref_union(window, support_window, last_ref)
             env_i = _ensure_multipolygon(prev_poly.buffer(cum_thick_mm * cot_alpha, join_style="round")) if not prev_poly.is_empty else MultiPolygon()
@@ -346,9 +358,11 @@ def classify_layer_zones(
                         cand_ref = present_layers[cur_pos - step] if (cur_pos > 0 and cur_pos - step >= 0) else (layer_num - step)
                         if cand_ref < 1:
                             break
+                        step_dz = sum(_layer_thickness_mm(effective_thickness_um, k) for k in range(cand_ref + 1, up_l + 1))
+                        if step_dz > gap_limit_mm:
+                            break
                         ref_deep = cand_ref
-                        for k in range(ref_deep + 1, up_l + 1):
-                            cum_z += _layer_thickness_mm(effective_thickness_um, k)
+                        cum_z += step_dz
                         up_l = ref_deep
                         if cum_z >= target_z_mm - 1e-6:
                             break
@@ -378,10 +392,12 @@ def classify_layer_zones(
             is_beyond = (cur_pos >= 0 and cur_pos + step >= len(present_layers)) or (cur_pos < 0 and target_lyr > part_cfg.layer_end)
             if is_beyond and not treat_beyond_end_as_air:
                 continue
+            step_dz = sum(_layer_thickness_mm(effective_thickness_um, k) for k in range(lower_lyr + 1, target_lyr + 1))
+            if not is_beyond and step_dz > gap_limit_mm:
+                break
             checked_any = True
             last_up_lyr, last_beyond = target_lyr, is_beyond
-            for k in range(lower_lyr + 1, target_lyr + 1):
-                cum_up_mm += _layer_thickness_mm(effective_thickness_um, k)
+            cum_up_mm += step_dz
             lower_lyr = target_lyr
             next_poly = MultiPolygon() if is_beyond else window.get_slice(target_lyr)
             env_j = _ensure_multipolygon(next_poly.buffer(cum_up_mm * cot_alpha, join_style="round")) if not next_poly.is_empty else MultiPolygon()
@@ -404,9 +420,11 @@ def classify_layer_zones(
                         is_b = (cur_pos >= 0 and cur_pos + step >= len(present_layers)) or (cur_pos < 0 and t_lyr > part_cfg.layer_end)
                         if is_b and not treat_beyond_end_as_air:
                             break
+                        step_dz = sum(_layer_thickness_mm(effective_thickness_um, k) for k in range(lo_l + 1, t_lyr + 1))
+                        if not is_b and step_dz > gap_limit_mm:
+                            break
                         deep_up_lyr, deep_beyond = t_lyr, is_b
-                        for k in range(lo_l + 1, t_lyr + 1):
-                            cum_z_up += _layer_thickness_mm(effective_thickness_um, k)
+                        cum_z_up += step_dz
                         lo_l = t_lyr
                         if is_b or cum_z_up >= target_z_mm - 1e-6:
                             break
@@ -437,7 +455,15 @@ def classify_layer_zones(
 
     if part_cfg.core_combine_layers > 1:
         d_layer = layer_num - part_cfg.layer_start + 1
-        if d_layer % part_cfg.core_combine_layers != 0 and layer_num != part_cfg.layer_end:
+        next_sl = window.get_slice(layer_num + 1)
+        exposes_next = next_sl.is_empty or (not core.is_empty and not next_sl.buffer(1e-4).covers(core))
+        if (
+            d_layer % part_cfg.core_combine_layers != 0
+            and layer_num != part_cfg.layer_start
+            and layer_num != part_cfg.layer_end
+            and upskin.is_empty
+            and not exposes_next
+        ):
             core = MultiPolygon()
 
     return contour_vecs, LayerZones(slice_poly, thick_body, infill_domain, thinwall, downskin, upskin, core)

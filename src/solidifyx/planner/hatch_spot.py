@@ -60,17 +60,19 @@ def _generate_rect_spot_rounds(
     macro_x = micro_x * o_x
     macro_y = micro_y * o_y
 
-    n_min = int(math.floor((xmin - macro_x) / macro_x)) - 1
-    n_max = int(math.ceil((xmax + macro_x) / macro_x)) + 1
-    m_min = int(math.floor((ymin - macro_y) / macro_y)) - 1
-    m_max = int(math.ceil((ymax + macro_y) / macro_y)) + 1
-
-    x_base = np.arange(n_min, n_max + 1, dtype=np.float64) * macro_x
-    y_base = np.arange(m_min, m_max + 1, dtype=np.float64) * macro_y
-
     mode = (d_layer % 4) if part_cfg.switch_interlayer_rotate == 1 else 0
     shift_x = part_cfg.interlayer_offset_x_mm if d_layer % 2 == 1 else 0.0
     shift_y = part_cfg.interlayer_offset_y_mm if d_layer % 2 == 1 else 0.0
+
+    pad_x = macro_x + abs(shift_x)
+    pad_y = macro_y + abs(shift_y)
+    n_min = int(math.floor((xmin - pad_x) / macro_x)) - 1
+    n_max = int(math.ceil((xmax + pad_x) / macro_x)) + 1
+    m_min = int(math.floor((ymin - pad_y) / macro_y)) - 1
+    m_max = int(math.ceil((ymax + pad_y) / macro_y)) + 1
+
+    x_base = np.arange(n_min, n_max + 1, dtype=np.float64) * macro_x
+    y_base = np.arange(m_min, m_max + 1, dtype=np.float64) * macro_y
 
     x_micro = [i * micro_x for i in range(o_x)]
     y_micro = [j * micro_y for j in range(o_y)]

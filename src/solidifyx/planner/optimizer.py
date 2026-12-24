@@ -306,13 +306,13 @@ def optimize_scan_path(
     multi_round_spot = len(distinct_spot_rounds) > 1
 
     blocks: List[_ScanBlock] = []
-    grouped: Dict[Tuple[str, int, int], List[ScanVector]] = {}
-    group_order: List[Tuple[str, int, int]] = []
+    grouped: Dict[Tuple[str, int, int, bool], List[ScanVector]] = {}
+    group_order: List[Tuple[str, int, int, bool]] = []
     for v in active:
         z_strat = _zone_effective_strategy(v.zone, part_cfg)
         is_spiral = (not v.is_spot) and (z_strat in (4, 5))
         eff_round = 0 if is_spiral else v.round_id
-        key = (v.zone, v.island_id, eff_round)
+        key = (v.zone, v.island_id, eff_round, v.is_spot)
         if key not in grouped:
             grouped[key] = []
             group_order.append(key)
@@ -322,9 +322,13 @@ def optimize_scan_path(
         grp = grouped[key]
         z_strat = _zone_effective_strategy(key[0], part_cfg)
         is_spiral = force_lock_sequence or ((not grp[0].is_spot) and (z_strat in (4, 5)))
-        has_tail_wait = grp[-1].after_wait_s > grp[0].after_wait_s + 1e-9
-        lock_spot = grp[0].is_spot and (multi_round_spot or has_tail_wait)
-        lock_line = (not grp[0].is_spot) and (is_spiral or has_tail_wait)
+        first_bw, first_aw = grp[0].before_wait_s, grp[0].after_wait_s
+        has_asym_wait = any(
+            abs(v.before_wait_s - first_bw) > 1e-9 or abs(v.after_wait_s - first_aw) > 1e-9
+            for v in grp[1:]
+        )
+        lock_spot = grp[0].is_spot and (multi_round_spot or has_asym_wait)
+        lock_line = (not grp[0].is_spot) and (is_spiral or has_asym_wait)
         blocks.append(
             _ScanBlock.from_vectors(
                 grp,
@@ -390,6 +394,9 @@ def optimize_scan_path(
                     and orig_z[-1].states
                     and orig_z[-1].states[0]
                     and orig_z[-1].states[0][-1].after_wait_s >= w - 1e-9
+                    and new_z[-1].states
+                    and new_z[-1].states[0]
+                    and new_z[-1].states[0][-1].after_wait_s < part_cfg.wait_after_melt_s + w - 1e-9
                 ):
                     for st in orig_z[-1].states:
                         if st and st[-1].after_wait_s >= w - 1e-9:

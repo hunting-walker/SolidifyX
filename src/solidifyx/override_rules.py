@@ -141,14 +141,26 @@ def apply_batch_edit_to_vectors(
     if n_sel == 0:
         return 0
 
-    if speed_mode in ("set", "ramp") and (
-        float(speed_val) > SUSPICIOUS_DWELL_MAX_S
-        or (speed_mode == "ramp" and float(speed_end_val) > SUSPICIOUS_DWELL_MAX_S)
-    ):
-        if any(vectors[idx].is_spot for idx in valid_idx):
-            raise ValueError(
-                f"选区包含点熔向量，禁止对其绝对写入 > {SUSPICIOUS_DWELL_MAX_S:g} s 的驻留时间。"
-            )
+    for nm, val in (("power_val", power_val), ("power_end_val", power_end_val), ("speed_val", speed_val), ("speed_end_val", speed_end_val), ("direction_angle_deg", direction_angle_deg)):
+        if not math.isfinite(float(val)):
+            raise ValueError(f"批量编辑参数 {nm}={val!r} 必须为有限数值。")
+    for nm, opt_val in (("before_wait_s", before_wait_s), ("after_wait_s", after_wait_s)):
+        if opt_val is not None and (not math.isfinite(float(opt_val)) or float(opt_val) < 0.0):
+            raise ValueError(f"批量编辑等待时间 {nm}={opt_val!r} 必须为非负有限数值。")
+    if power_mode == "scale" and float(power_val) < 0.0:
+        raise ValueError("power_scale 不能为负数。")
+    if speed_mode == "scale" and float(speed_val) <= 0.0:
+        raise ValueError("speed_scale 必须大于 0。")
+    td = max(0, int(time_decimals))
+    floor_dwell = ceil_to_decimals(max(min_spot_dwell_s, 10.0 ** (-td), 1e-6), td)
+    for rank, idx in enumerate(valid_idx):
+        vec = vectors[idx]
+        if not vec.is_spot:
+            continue
+        t = 0.0 if n_sel <= 1 else float(rank) / float(n_sel - 1)
+        cand_d = float(speed_val) if speed_mode == "set" else (float(vec.speed_or_dwell) * float(speed_val) if speed_mode == "scale" else (float(speed_val) + t * (float(speed_end_val) - float(speed_val)) if speed_mode == "ramp" else vec.speed_or_dwell))
+        if not math.isfinite(cand_d) or max(cand_d, floor_dwell) > SUSPICIOUS_DWELL_MAX_S:
+            raise ValueError(f"选区包含点熔向量，修改后驻留时间 ({cand_d:g} s) 超出安全上限 {SUSPICIOUS_DWELL_MAX_S:g} s。")
 
     for rank, idx in enumerate(valid_idx):
         vec = vectors[idx]
@@ -176,8 +188,6 @@ def apply_batch_edit_to_vectors(
             vec.enabled = bool(enabled)
 
         _clamp_vector_params(vec, min_spot_dwell_s=min_spot_dwell_s, time_decimals=time_decimals)
-        if vec.is_spot and vec.speed_or_dwell > SUSPICIOUS_DWELL_MAX_S:
-            raise ValueError(f"选区点熔向量缩放后驻留时间超限 ({vec.speed_or_dwell:g} s > {SUSPICIOUS_DWELL_MAX_S:g} s)。")
 
     apply_direction_and_order(
         vectors,
@@ -201,6 +211,12 @@ def _apply_rule_payload(
         raise ValueError(
             f"规则试图向点熔向量写入 > {SUSPICIOUS_DWELL_MAX_S:g} s 的绝对驻留时间 ({rule.speed_or_dwell})。"
         )
+    if vec.is_spot and rule.speed_or_dwell is None and rule.speed_scale is not None:
+        scaled_d = float(vec.speed_or_dwell) * float(rule.speed_scale)
+        if not math.isfinite(scaled_d) or scaled_d > SUSPICIOUS_DWELL_MAX_S:
+            raise ValueError(
+                f"规则缩放点熔驻留时间后超限 ({scaled_d:g} s > {SUSPICIOUS_DWELL_MAX_S:g} s)。"
+            )
     if rule.power_scale is not None:
         vec.power_w = float(vec.power_w) * float(rule.power_scale)
     if rule.power_w is not None:
@@ -390,7 +406,7 @@ def apply_ruleset_to_project(
                 pre_rep = audit_single_layer_file(tmp_txt, min_spot_dwell_s=min_dwell, cx_mm=float(p_meta.get("cx_mm", 0.0)), cy_mm=float(p_meta.get("cy_mm", 0.0)), bp_hx_mm=bp_hx, bp_hy_mm=bp_hy, pure_scan_mode=pure_mode)
                 if not pre_rep.passed:
                     stage_errors.extend(pre_rep.errors)
-                staged.append((txt_path, csv_path if (has_csv and refresh_csvs) else None, vectors, active_vecs, min_dwell, pure_mode, pid, lyr, not has_csv))
+                staged.append((txt_path, csv_path if has_csv else None, vectors, active_vecs, min_dwell, pure_mode, pid, lyr, (not has_csv) and all(v.enabled for v in vectors)))
 
         if stage_errors:
             failed_rep = AuditReport(passed=False, errors=stage_errors, warnings=warnings)
@@ -421,34 +437,16 @@ def apply_ruleset_to_project(
         audit_report.report_path = _write_audit_reports(abs_proj, vis_dir, audit_report.passed, audit_report.checked_files, audit_report.total_vectors, audit_report.line_vectors, audit_report.spot_vectors, audit_report.errors, audit_report.warnings)
         if audit_report.passed:
             guard.commit()
+        else:
+            return {"project_dir": abs_proj, "total_hits": 0, "updated_files": [], "warnings": warnings, "promoted_parts": [], "audit_report": audit_report}
     return {"project_dir": abs_proj, "total_hits": total_hits, "updated_files": updated_files, "warnings": warnings, "promoted_parts": promoted_parts, "audit_report": audit_report}
 
 
 __all__ = [
-    "ALLOWED_REGION_ZONES",
-    "AngleMode",
-    "DEFAULT_REGION_ZONES",
-    "DirectionMode",
-    "EditMode",
-    "LayerParity",
-    "LayerTemplateRule",
-    "OverrideRuleSet",
-    "RegionStrategyRule",
-    "RegionStrategyTarget",
-    "RoiMatchMode",
-    "RoiOverrideRule",
-    "STRATEGY_TARGET_TO_INT",
-    "TemplateMatchBy",
-    "VectorKindFilter",
-    "apply_batch_edit_to_vectors",
-    "apply_direction_and_order",
-    "apply_ruleset_to_layer",
-    "apply_ruleset_to_project",
-    "build_roi_multipolygon",
-    "layer_matches_parity",
-    "load_override_ruleset",
-    "normalize_polygon_points",
-    "resolve_effective_direction_mode",
-    "save_override_ruleset",
-    "vector_matches_roi",
+    "ALLOWED_REGION_ZONES", "AngleMode", "DEFAULT_REGION_ZONES", "DirectionMode", "EditMode",
+    "LayerParity", "LayerTemplateRule", "OverrideRuleSet", "RegionStrategyRule", "RegionStrategyTarget",
+    "RoiMatchMode", "RoiOverrideRule", "STRATEGY_TARGET_TO_INT", "TemplateMatchBy", "VectorKindFilter",
+    "apply_batch_edit_to_vectors", "apply_direction_and_order", "apply_ruleset_to_layer",
+    "apply_ruleset_to_project", "build_roi_multipolygon", "layer_matches_parity", "load_override_ruleset",
+    "normalize_polygon_points", "resolve_effective_direction_mode", "save_override_ruleset", "vector_matches_roi",
 ]

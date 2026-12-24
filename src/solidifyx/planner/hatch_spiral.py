@@ -152,26 +152,8 @@ def discretize_vectors_to_spots(
                 continue
             n_chunk = len(chunk)
             for idx, (px, py, pwr, bw, aw) in enumerate(chunk):
-                extra = (
-                    part_cfg.wait_after_round_s
-                    if (idx == n_chunk - 1 and part_cfg.wait_after_round_s > 0.0)
-                    else 0.0
-                )
-                out.append(
-                    ScanVector(
-                        x1=px,
-                        y1=py,
-                        x2=px,
-                        y2=py,
-                        power_w=pwr,
-                        speed_or_dwell=dwell_val,
-                        before_wait_s=bw,
-                        after_wait_s=aw + extra,
-                        is_spot=True,
-                        zone=zone,
-                        round_id=r_idx + 1,
-                    )
-                )
+                extra = part_cfg.wait_after_round_s if (idx == n_chunk - 1 and part_cfg.wait_after_round_s > 0.0) else 0.0
+                out.append(ScanVector(x1=px, y1=py, x2=px, y2=py, power_w=pwr, speed_or_dwell=dwell_val, before_wait_s=bw, after_wait_s=aw + extra, is_spot=True, zone=zone, round_id=r_idx + 1))
 
     out.extend(preserved_spots)
     return out
@@ -223,22 +205,7 @@ def _polyline_to_safe_vectors(
     for i in range(len(merged) - 1):
         x1, y1 = merged[i]
         x2, y2 = merged[i + 1]
-        vectors.append(
-            ScanVector(
-                x1=x1,
-                y1=y1,
-                x2=x2,
-                y2=y2,
-                power_w=power_w,
-                speed_or_dwell=speed_mm_s,
-                before_wait_s=part_cfg.wait_before_melt_s,
-                after_wait_s=part_cfg.wait_after_melt_s,
-                is_spot=False,
-                zone=zone,
-                island_id=island_id,
-                round_id=round_id,
-            )
-        )
+        vectors.append(ScanVector(x1=x1, y1=y1, x2=x2, y2=y2, power_w=power_w, speed_or_dwell=speed_mm_s, before_wait_s=part_cfg.wait_before_melt_s, after_wait_s=part_cfg.wait_after_melt_s, is_spot=False, zone=zone, island_id=island_id, round_id=round_id))
     return vectors
 
 
@@ -257,7 +224,9 @@ def plan_rect_spiral_hatch(
 
     left, right, bottom, top = -hx, hx, -hy, hy
     pts: List[Tuple[float, float]] = [(left, top)]
+    prev_box = (left, right, bottom, top)
     while right - left >= -EPSILON and top - bottom >= -EPSILON:
+        prev_box = (left, right, bottom, top)
         pts.append((right, top))
         if top - bottom < h - EPSILON:
             break
@@ -273,13 +242,21 @@ def plan_rect_spiral_hatch(
         right -= h
         bottom += h
 
-    if right - left > 1.2 * h and top - bottom > 0.5 * h:
-        mid_y = 0.5 * (top + bottom)
-        if abs(pts[-1][1] - mid_y) > 0.25 * h:
-            pts.append((pts[-1][0], mid_y))
-        target_x = right if abs(pts[-1][0] - left) < abs(pts[-1][0] - right) else left
-        if len(pts) < 2 or abs(pts[-2][1] - mid_y) > 0.1 * h or (target_x - pts[-1][0]) * (pts[-1][0] - pts[-2][0]) >= -EPSILON:
-            pts.append((target_x, mid_y))
+    pl, pr, pb, pt = prev_box
+    if right - left > 1.0 * h + EPSILON and top - bottom <= EPSILON and pt - pb > 1.0 * h + EPSILON:
+        mid_y = 0.5 * (pt + pb)
+        sx = left if abs(pts[-1][0] - left) <= abs(pts[-1][0] - right) else right
+        ex = right if sx == left else left
+        pts.append((sx, mid_y))
+        pts.append((ex, mid_y))
+    elif top - bottom > 1.0 * h + EPSILON and right - left <= EPSILON and pr - pl > 1.0 * h + EPSILON:
+        mid_x = 0.5 * (pl + pr)
+        sy = bottom if abs(pts[-1][1] - bottom) <= abs(pts[-1][1] - top) else top
+        ey = top if sy == bottom else bottom
+        pts.append((mid_x, sy))
+        pts.append((mid_x, ey))
+    elif right - left <= EPSILON and top - bottom <= EPSILON and pr - pl > 1.0 * h + EPSILON and pt - pb > 1.0 * h + EPSILON:
+        pts.append((0.5 * (pl + pr), 0.5 * (pb + pt)))
 
     d_layer = layer_num - part_cfg.layer_start
     mode = (d_layer % 4) if part_cfg.switch_interlayer_rotate == 1 else 0
@@ -429,16 +406,7 @@ def plan_polygon_spiral_hatch(
 
             for ring in rings:
                 pts = _rotate_ring_coords(ring, simp_tol, anchor_xy, layer_num, step)
-                ring_vecs = _polyline_to_safe_vectors(
-                    pts,
-                    part_cfg,
-                    zone=zone,
-                    power_w=p_val,
-                    speed_mm_s=v_val,
-                    island_id=isl_id,
-                    round_id=1,
-                    closed_ring=True,
-                )
+                ring_vecs = _polyline_to_safe_vectors(pts, part_cfg, zone=zone, power_w=p_val, speed_mm_s=v_val, island_id=isl_id, round_id=1, closed_ring=True)
                 if ring_vecs:
                     dom_vecs.extend(ring_vecs)
                     anchor_xy = (ring_vecs[-1].x2, ring_vecs[-1].y2)

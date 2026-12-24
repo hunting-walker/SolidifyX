@@ -26,6 +26,7 @@ from ..models import (
     EPSILON,
     LINE_MELT_STRATEGIES,
     PartConfig,
+    SUSPICIOUS_DWELL_MAX_S,
     ScanVector,
     ZoneType,
 )
@@ -142,8 +143,9 @@ def split_zone_by_region_rules(
             else max(0.0, float(rule.overlap_mm))
         )
         if ov > EPSILON:
+            allowed_dom = remaining.union(inside_raw)
             inside_plan = _ensure_multipolygon(
-                inside_raw.buffer(ov, join_style="mitre", mitre_limit=2.0).intersection(zone_poly)
+                inside_raw.buffer(ov, join_style="mitre", mitre_limit=2.0).intersection(allowed_dom)
             )
         else:
             inside_plan = inside_raw
@@ -232,6 +234,8 @@ def plan_region_override_vectors(
     eff_cfg.thinwall_strategy = "spot" if eff_strat in (2, 3) else "medial"
     if rule.line_offset_mm is not None:
         eff_cfg.line_offset_hatch_mm = max(float(rule.line_offset_mm), 0.005)
+    elif eff_strat in (1, 4, 5):
+        eff_cfg.line_offset_hatch_mm = max(float(eff_cfg.line_offset_hatch_mm), 0.005)
     if rule.spot_offset_x_mm is not None:
         eff_cfg.spot_offset_x_mm = max(float(rule.spot_offset_x_mm), 0.005)
     elif eff_strat in (2, 3):
@@ -256,17 +260,22 @@ def plan_region_override_vectors(
         eff_dwell = ceil_to_decimals(max(float(def_dwell), min_dwell), td)
     else:
         eff_dwell = None
+    if eff_strat in (2, 3) and eff_dwell is not None and eff_dwell > SUSPICIOUS_DWELL_MAX_S:
+        raise ValueError(f"区域重规划点熔驻留时间 {eff_dwell:g} s 超出安全上限 {SUSPICIOUS_DWELL_MAX_S:g} s。")
 
-    # 线扫角度覆盖：显式角度模式下关闭 OBB 自动改角与棋盘格 90° 翻转，确保严格遵循用户设定
-    if eff_strat == 1:
+    use_thinwall_medial = (
+        zone == "thinwall"
+        and rule.target_strategy == "keep"
+        and part_cfg.thinwall_strategy == "medial"
+        and part_cfg.pure_scan_mode != "full_spot"
+        and part_cfg.melt_strategy not in (2, 3)
+    )
+    if eff_strat == 1 and not use_thinwall_medial:
         base_ang = _compute_base_angle_deg(part_cfg, layer_num, is_rect_mode=is_rect_mode)
-        if rule.angle_mode == "absolute":
-            eff_cfg.rotate_angle_deg = float(rule.angle_deg)
-            eff_cfg.switch_interlayer_rotate = 0
-            eff_cfg.switch_island_partition = 0
-            eff_cfg.switch_adaptive_zoning = 0
-        elif rule.angle_mode == "delta":
-            eff_cfg.rotate_angle_deg = base_ang + float(rule.angle_deg)
+        if rule.angle_mode in ("absolute", "delta"):
+            eff_cfg.rotate_angle_deg = (
+                float(rule.angle_deg) if rule.angle_mode == "absolute" else base_ang + float(rule.angle_deg)
+            )
             eff_cfg.switch_interlayer_rotate = 0
             eff_cfg.switch_island_partition = 0
             eff_cfg.switch_adaptive_zoning = 0
@@ -274,7 +283,16 @@ def plan_region_override_vectors(
             eff_cfg.rotate_angle_deg = base_ang
             eff_cfg.switch_interlayer_rotate = 0
 
-    if eff_strat == 1:
+    if use_thinwall_medial:
+        from .thin_wall import plan_thin_wall_zone
+
+        tw_cfg = copy.copy(eff_cfg)
+        tw_cfg.thinwall_power_w = eff_power
+        tw_cfg.thinwall_speed_mm_s = eff_speed
+        if eff_dwell is not None:
+            tw_cfg.thinwall_dwell_s = eff_dwell
+        vecs = plan_thin_wall_zone(sub_poly, tw_cfg, layer_num=layer_num, time_decimals=td)
+    elif eff_strat == 1:
         vecs = plan_partitioned_line_hatch(
             sub_poly,
             eff_cfg,

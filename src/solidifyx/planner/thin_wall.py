@@ -35,15 +35,9 @@ def _sample_ring_equidistant(ring, step_mm: float, min_pts: int = 16) -> List[Tu
     length = float(ring.length)
     if length <= EPSILON:
         return []
-    n_pts = max(min_pts, int(math.ceil(length / max(step_mm, 0.005))))
-    # 上限保护，防止超大轮廓下边界采样点过多导致 Voronoi 耗时过长
-    n_pts = min(n_pts, 1200)
+    n_pts = min(max(min_pts, int(math.ceil(length / max(step_mm, 0.005)))), 4000)
     dists = np.linspace(0.0, length, num=n_pts, endpoint=False)
-    pts: List[Tuple[float, float]] = []
-    for d in dists:
-        p = ring.interpolate(float(d))
-        pts.append((float(p.x), float(p.y)))
-    return pts
+    return [(float(p.x), float(p.y)) for d in dists for p in (ring.interpolate(float(d)),)]
 
 
 def _extract_voronoi_graph(
@@ -178,13 +172,14 @@ def _prune_voronoi_spurs(
     return adj
 
 
-def _extract_ordered_chains(verts: np.ndarray, adj: Dict[int, Set[int]]) -> List[List[Tuple[float, float]]]:
-    """从剪枝后的脊线邻接图中提取有序连续扫描折线（极少断跳）。"""
+def _extract_ordered_chains(
+    verts: np.ndarray, adj: Dict[int, Set[int]]
+) -> List[Tuple[List[Tuple[float, float]], bool, bool]]:
+    """从剪枝后的脊线邻接图中提取有序连续扫描折线及两端是否为度=1 叶节点标记。"""
     if not adj:
         return []
-
     visited_edges: Set[Tuple[int, int]] = set()
-    chains: List[List[Tuple[float, float]]] = []
+    chains: List[Tuple[List[Tuple[float, float]], bool, bool]] = []
 
     def _edge_key(a: int, b: int) -> Tuple[int, int]:
         return (a, b) if a < b else (b, a)
@@ -206,49 +201,49 @@ def _extract_ordered_chains(verts: np.ndarray, adj: Dict[int, Set[int]]) -> List
                 break
         return path
 
-    # 1) 优先从非 2 度端点（叶节点或剩余分叉点）起笔提取开链
     endpoints = sorted(u for u, nbrs in adj.items() if len(nbrs) != 2)
     for u in endpoints:
         for nxt in sorted(adj.get(u, ())):
             if _edge_key(u, nxt) not in visited_edges:
                 idx_path = _trace_chain(u, nxt)
-                chains.append([(float(verts[i, 0]), float(verts[i, 1])) for i in idx_path])
+                s_leaf = len(adj.get(idx_path[0], ())) == 1
+                e_leaf = len(adj.get(idx_path[-1], ())) == 1
+                chains.append(([(float(verts[i, 0]), float(verts[i, 1])) for i in idx_path], s_leaf, e_leaf))
 
-    # 2) 提取剩余纯闭合环（例如环形薄壁）
     for u in sorted(adj.keys()):
         for nxt in sorted(adj.get(u, ())):
             if _edge_key(u, nxt) not in visited_edges:
                 idx_path = _trace_chain(u, nxt)
-                chains.append([(float(verts[i, 0]), float(verts[i, 1])) for i in idx_path])
-
+                chains.append(([(float(verts[i, 0]), float(verts[i, 1])) for i in idx_path], False, False))
     return chains
 
 
 def _extend_leaf_chains(
     poly: Polygon,
-    chains: List[List[Tuple[float, float]]],
+    chains: List[Tuple[List[Tuple[float, float]], bool, bool]],
     d_first: float,
 ) -> List[List[Tuple[float, float]]]:
-    """对非闭合中轴链的自由叶端沿切向适度延展至安全补偿边界内，避免盲端欠熔。"""
+    """仅对度=1 自由叶端沿切向适度延展至安全补偿边界内，避免 T/Y 分叉枢纽穿壁。"""
     inner_safe = poly.buffer(-max(d_first, 0.015), join_style="mitre", mitre_limit=2.2)
     if inner_safe.is_empty:
-        return chains
+        return [ch for ch, _, _ in chains]
     boundary = poly.boundary
     out: List[List[Tuple[float, float]]] = []
-    for ch in chains:
-        if len(ch) < 2 or math.hypot(ch[0][0] - ch[-1][0], ch[0][1] - ch[-1][1]) <= EPSILON:
+    for ch, s_leaf, e_leaf in chains:
+        if len(ch) < 2 or (not s_leaf and not e_leaf) or math.hypot(ch[0][0] - ch[-1][0], ch[0][1] - ch[-1][1]) <= EPSILON:
             out.append(ch)
             continue
         pts = list(ch)
-        for end_idx, nbr_idx in ((0, 1), (-1, -2)):
+        for is_leaf, end_idx, nbr_idx in ((s_leaf, 0, 1), (e_leaf, -1, -2)):
+            if not is_leaf:
+                continue
             px, py = pts[end_idx]
             nx, ny = pts[nbr_idx]
             dx, dy = px - nx, py - ny
             seg_l = math.hypot(dx, dy)
             if seg_l <= EPSILON:
                 continue
-            r_loc = float(boundary.distance(Point(px, py)))
-            ext = 0.65 * r_loc
+            ext = 0.65 * float(boundary.distance(Point(px, py)))
             if ext <= 0.01:
                 continue
             ux, uy = dx / seg_l, dy / seg_l
@@ -372,26 +367,28 @@ def plan_thin_wall_zone(
     safe_dwell = ceil_to_decimals(max(part_cfg.thinwall_dwell_s, min_allowed), time_decimals)
 
     if part_cfg.thinwall_strategy == "spot" or part_cfg.melt_strategy in (2, 3):
-        spots = plan_polygon_spot_hatch(
-            thin_poly, part_cfg, layer_num=layer_num, zone="thinwall",
-            power_w=part_cfg.thinwall_power_w, dwell_s=safe_dwell, time_decimals=time_decimals,
-        )
-        if spots:
-            return spots
-        return [
-            ScanVector(
-                x1=float(poly.representative_point().x), y1=float(poly.representative_point().y),
-                x2=float(poly.representative_point().x), y2=float(poly.representative_point().y),
-                power_w=part_cfg.thinwall_power_w, speed_or_dwell=safe_dwell,
-                before_wait_s=part_cfg.wait_before_melt_s, after_wait_s=part_cfg.wait_after_melt_s,
-                is_spot=True, zone="thinwall", island_id=idx,
+        out_spots: List[ScanVector] = []
+        for idx, poly in enumerate(thin_poly.geoms, start=1):
+            comp_spots = plan_polygon_spot_hatch(
+                MultiPolygon([poly]), part_cfg, layer_num=layer_num, zone="thinwall",
+                power_w=part_cfg.thinwall_power_w, dwell_s=safe_dwell, time_decimals=time_decimals,
             )
-            for idx, poly in enumerate(thin_poly.geoms, start=1)
-        ]
+            if comp_spots:
+                for sv in comp_spots:
+                    sv.island_id = idx
+                    if len(thin_poly.geoms) > 1 and sv.after_wait_s > part_cfg.wait_after_melt_s:
+                        sv.after_wait_s = part_cfg.wait_after_melt_s
+                out_spots.extend(comp_spots)
+            else:
+                rp = poly.representative_point()
+                out_spots.append(ScanVector(x1=float(rp.x), y1=float(rp.y), x2=float(rp.x), y2=float(rp.y), power_w=part_cfg.thinwall_power_w, speed_or_dwell=safe_dwell, before_wait_s=part_cfg.wait_before_melt_s, after_wait_s=part_cfg.wait_after_melt_s, is_spot=True, zone="thinwall", island_id=idx))
+        if len(thin_poly.geoms) > 1 and part_cfg.wait_after_round_s > 0.0 and out_spots:
+            out_spots[-1].after_wait_s += part_cfg.wait_after_round_s
+        return out_spots
 
     d_first = max(part_cfg.beam_compensation_mm, 0.02)
     tw_pitch = min(max(part_cfg.line_offset_hatch_mm, 0.04), max(2.2 * d_first, 0.08))
-    delta_s = min(0.04, max(0.015, 0.3 * part_cfg.thinwall_threshold_mm))
+    delta_s = min(0.04, max(0.015, 0.3 * part_cfg.thinwall_threshold_mm), max(0.005, 0.45 * part_cfg.thinwall_threshold_mm))
     cover_r = max(d_first * 1.8, tw_pitch * 0.75)
     tip_min_area = max(1e-4, 0.5 * math.pi * (max(part_cfg.beam_compensation_mm, 0.02) ** 2))
     spot_cell = max(part_cfg.spot_offset_x_mm, 0.05) * max(part_cfg.spot_offset_y_mm, 0.05)

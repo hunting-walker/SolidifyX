@@ -181,8 +181,8 @@ def plan_polygon_line_hatch(
     p_val = part_cfg.power_hatch_w if power_w is None else power_w
     v_val = part_cfg.scan_speed_hatch_mm_s if speed_mm_s is None else speed_mm_s
     offset = part_cfg.line_offset_hatch_mm
-    if offset <= 0.0:
-        raise ValueError(f"Line_offset_hatch must be > 0, got {offset}")
+    if offset < 0.005:
+        raise ValueError(f"Line_offset_hatch must be >= 0.005 mm, got {offset}")
     order = max(int(part_cfg.line_order_hatch), 1)
     jump = order * offset
 
@@ -307,12 +307,17 @@ def plan_partitioned_line_hatch(
                 emit_round_wait=emit_per_island_wait,
             )
         )
-    if len(islands) > 1 and part_cfg.line_order_hatch > 1 and part_cfg.wait_after_round_s > 0.0 and vectors:
-        last_idx_by_round: Dict[int, int] = {}
-        for idx, vec in enumerate(vectors):
-            last_idx_by_round[vec.round_id] = idx
-        for idx in last_idx_by_round.values():
-            vectors[idx].after_wait_s += part_cfg.wait_after_round_s
+    if len(islands) > 1 and part_cfg.line_order_hatch > 1 and vectors:
+        round_buckets: Dict[int, List[ScanVector]] = {}
+        for vec in vectors:
+            round_buckets.setdefault(vec.round_id, []).append(vec)
+        reordered: List[ScanVector] = []
+        for r_id in sorted(round_buckets.keys()):
+            bucket = round_buckets[r_id]
+            if part_cfg.wait_after_round_s > 0.0 and bucket:
+                bucket[-1].after_wait_s += part_cfg.wait_after_round_s
+            reordered.extend(bucket)
+        vectors = reordered
     return vectors
 
 
@@ -321,8 +326,8 @@ def plan_rect_line_hatch(part_cfg: PartConfig, layer_num: int) -> List[ScanVecto
     x_half = part_cfg.sample_size_x_mm / 2.0
     y_half = part_cfg.sample_size_y_mm / 2.0
     offset = part_cfg.line_offset_hatch_mm
-    if offset <= 0.0:
-        raise ValueError(f"Line_offset_hatch must be > 0, got {offset}")
+    if offset < 0.005:
+        raise ValueError(f"Line_offset_hatch must be >= 0.005 mm, got {offset}")
     order = max(int(part_cfg.line_order_hatch), 1)
     jump = order * offset
     use_flip = (order % 2) != 0

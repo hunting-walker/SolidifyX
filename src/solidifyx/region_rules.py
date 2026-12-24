@@ -71,6 +71,26 @@ def normalize_polygon_points(
     return cleaned
 
 
+def _check_opt_num(val: Any, name: str, *, min_val: Optional[float] = None, strict_gt: bool = False) -> None:
+    if val is None:
+        return
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+        raise ValueError(f"规则字段 '{name}' 必须为有限数值，当前为 {val!r}")
+    fv = float(val)
+    if min_val is not None and ((strict_gt and fv <= min_val) or (not strict_gt and fv < min_val)):
+        op = ">" if strict_gt else ">="
+        raise ValueError(f"规则字段 '{name}' 必须 {op} {min_val}，当前为 {fv}")
+
+
+def _validate_rule_payload_nums(r: Any, label: str) -> None:
+    _check_opt_num(getattr(r, "power_w", None), f"{label}.power_w", min_val=0.0)
+    _check_opt_num(getattr(r, "speed_or_dwell", None), f"{label}.speed_or_dwell", min_val=0.0, strict_gt=True)
+    _check_opt_num(getattr(r, "power_scale", None), f"{label}.power_scale", min_val=0.0)
+    _check_opt_num(getattr(r, "speed_scale", None), f"{label}.speed_scale", min_val=0.0, strict_gt=True)
+    _check_opt_num(getattr(r, "before_wait_s", None), f"{label}.before_wait_s", min_val=0.0)
+    _check_opt_num(getattr(r, "after_wait_s", None), f"{label}.after_wait_s", min_val=0.0)
+
+
 def _parse_optional_polygon(raw: Any) -> Optional[List[Tuple[float, float]]]:
     if raw is None:
         return None
@@ -235,6 +255,8 @@ class OverrideRuleSet:
         valid_strat = {"keep", *STRATEGY_TARGET_TO_INT.keys()}
         valid_parity = {"all", "odd", "even"}
         valid_match = {"midpoint", "any_endpoint", "intersects_box"}
+        valid_kind = {"all", "line", "spot"}
+        valid_tpl_match = {"vec_id", "zone", "bbox"}
 
         roi_rules: List[RoiOverrideRule] = []
         for item in data.get("roi_rules", []):
@@ -243,10 +265,11 @@ class OverrideRuleSet:
             r = RoiOverrideRule(**d)
             if r.layer_start > r.layer_end or r.layer_start < 1:
                 raise ValueError(f"ROI 规则层区间非法: [{r.layer_start}, {r.layer_end}]")
-            if r.direction_mode not in valid_dir or r.layer_parity not in valid_parity or r.match_mode not in valid_match:
-                raise ValueError(f"ROI 规则包含非法枚举值: dir={r.direction_mode}, parity={r.layer_parity}, match={r.match_mode}")
-            if not math.isfinite(float(r.direction_angle_deg)):
-                raise ValueError("ROI 规则 direction_angle_deg 必须为有限数值。")
+            if r.direction_mode not in valid_dir or r.layer_parity not in valid_parity or r.match_mode not in valid_match or r.vector_kind not in valid_kind:
+                raise ValueError(f"ROI 规则包含非法枚举值: dir={r.direction_mode}, parity={r.layer_parity}, match={r.match_mode}, kind={r.vector_kind}")
+            for nm in ("xmin_mm", "xmax_mm", "ymin_mm", "ymax_mm", "direction_angle_deg"):
+                _check_opt_num(getattr(r, nm), f"roi.{nm}")
+            _validate_rule_payload_nums(r, "roi")
             roi_rules.append(r)
 
         template_rules: List[LayerTemplateRule] = []
@@ -258,10 +281,12 @@ class OverrideRuleSet:
             r = LayerTemplateRule(**d)
             if r.target_layer_start > r.target_layer_end or r.target_layer_start < 1:
                 raise ValueError(f"模板规则层区间非法: [{r.target_layer_start}, {r.target_layer_end}]")
-            if r.direction_mode not in valid_dir or r.layer_parity not in valid_parity:
-                raise ValueError(f"模板规则包含非法枚举值: dir={r.direction_mode}, parity={r.layer_parity}")
-            if not math.isfinite(float(r.direction_angle_deg)):
-                raise ValueError("模板规则 direction_angle_deg 必须为有限数值。")
+            if r.direction_mode not in valid_dir or r.layer_parity not in valid_parity or r.vector_kind not in valid_kind or r.match_by not in valid_tpl_match:
+                raise ValueError(f"模板规则包含非法枚举值: dir={r.direction_mode}, parity={r.layer_parity}, match_by={r.match_by}, kind={r.vector_kind}")
+            _check_opt_num(r.direction_angle_deg, "template.direction_angle_deg")
+            if r.bbox_mm is not None and not all(math.isfinite(float(c)) for c in r.bbox_mm):
+                raise ValueError("模板规则 bbox_mm 必须为有限数值。")
+            _validate_rule_payload_nums(r, "template")
             template_rules.append(r)
 
         region_rules: List[RegionStrategyRule] = []
@@ -273,8 +298,10 @@ class OverrideRuleSet:
                 raise ValueError(f"区域策略规则层区间非法: [{r.layer_start}, {r.layer_end}]")
             if r.target_strategy not in valid_strat or r.angle_mode not in valid_ang or r.direction_mode not in valid_dir or r.layer_parity not in valid_parity:
                 raise ValueError(f"区域策略规则包含非法枚举值: target={r.target_strategy}, angle={r.angle_mode}, dir={r.direction_mode}")
-            if not (math.isfinite(float(r.angle_deg)) and math.isfinite(float(r.direction_angle_deg))):
-                raise ValueError("区域策略规则角度必须为有限数值。")
+            for nm in ("xmin_mm", "xmax_mm", "ymin_mm", "ymax_mm", "angle_deg", "direction_angle_deg"):
+                _check_opt_num(getattr(r, nm), f"region.{nm}")
+            for nm, mn, gt in (("power_w", 0.0, False), ("speed_mm_s", 0.0, True), ("dwell_s", 0.0, True), ("line_offset_mm", 0.005, False), ("spot_offset_x_mm", 0.005, False), ("spot_offset_y_mm", 0.005, False), ("before_wait_s", 0.0, False), ("after_wait_s", 0.0, False), ("overlap_mm", 0.0, False)):
+                _check_opt_num(getattr(r, nm), f"region.{nm}", min_val=mn, strict_gt=gt)
             r.effective_zones()
             region_rules.append(r)
 
@@ -416,11 +443,22 @@ def apply_direction_and_order(
             prev_d = (dx, dy)
 
     if reverse_order and len(ordered_idx) >= 2:
-        # 按原执行序位置互换向量顺序，修复重复 exec_order 导致的倒序失效
+        # 保留多轮切片轮末冷却等待（反转后迁移至新轮末），并按原执行序位置互换顺序
         if isinstance(vectors, list):
+            ordered_objs = [vectors[i] for i in ordered_idx]
+            orig_pos = {id(v): pos for pos, v in enumerate(vectors)}
+            vectors.sort(key=lambda v: (v.exec_order, v.vec_id, orig_pos[id(v)]))
             for seq_no, vec in enumerate(vectors, start=1):
                 vec.exec_order = seq_no
-            ordered_idx = sorted(valid_idx, key=lambda i: vectors[i].exec_order)
+            idx_by_obj = {id(v): i for i, v in enumerate(vectors)}
+            ordered_idx = sorted((idx_by_obj[id(v)] for v in ordered_objs))
+            if vectors[ordered_idx[-1]].round_id > 0 and len({vectors[i].round_id for i in ordered_idx}) == 1:
+                base_aw = vectors[ordered_idx[0]].after_wait_s
+                tail_aw = vectors[ordered_idx[-1]].after_wait_s
+                if tail_aw > base_aw + 1e-9 and all(abs(vectors[i].after_wait_s - base_aw) <= 1e-9 for i in ordered_idx[:-1]):
+                    excess = tail_aw - base_aw
+                    vectors[ordered_idx[-1]].after_wait_s = base_aw
+                    vectors[ordered_idx[0]].after_wait_s += excess
             slots = [vectors[i].exec_order for i in ordered_idx]
             for idx_pos, new_slot in zip(ordered_idx, reversed(slots)):
                 vectors[idx_pos].exec_order = new_slot

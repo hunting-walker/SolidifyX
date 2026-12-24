@@ -182,7 +182,7 @@ def plan_single_cli_layer(
 ) -> LayerPlanResult:
     """执行 `cli` 模式单层全流程自适应规划（可选叠加空间 ROI 区域策略重规划）。"""
     eff_cfg, _, _ = (
-        check_pure_scan_promotion(part_cfg, region_rules, time_decimals=time_decimals)
+        check_pure_scan_promotion(part_cfg, region_rules, time_decimals=time_decimals, layer_range=(layer_num, layer_num))
         if region_rules
         else (part_cfg, False, None)
     )
@@ -334,7 +334,7 @@ def plan_single_rect_layer(
 ) -> LayerPlanResult:
     """执行 `rect` 模式单层规划（完整保持 v1.0 行为并可选叠加空间 ROI 重规划）。"""
     eff_cfg, _, _ = (
-        check_pure_scan_promotion(part_cfg, region_rules, time_decimals=time_decimals)
+        check_pure_scan_promotion(part_cfg, region_rules, time_decimals=time_decimals, layer_range=(layer_num, layer_num))
         if region_rules
         else (part_cfg, False, None)
     )
