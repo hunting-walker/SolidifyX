@@ -17,9 +17,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 from typing import List, Optional
+
+
+def _out(msg: str, err: bool = False) -> None:
+    stream = sys.stderr if err else sys.stdout
+    if getattr(stream, "write", None) is None:
+        stream = sys.stdout if err else None
+    if stream is not None and getattr(stream, "write", None) is not None:
+        print(msg, file=stream, flush=err)
 
 from .compiler import audit_project_directory
 from .csv_presets import DEFAULT_PRESET_KEY
@@ -144,16 +153,24 @@ def _handle_init(args: argparse.Namespace) -> int:
     doe_params = None
     if args.doe:
         dtoks = [float(s.strip()) for s in str(args.doe).split(",") if s.strip()]
+        if not all(math.isfinite(x) for x in dtoks):
+            raise ValueError("--doe 参数必须为有限数值。")
+        rows_v = int(dtoks[0]) if len(dtoks) >= 1 else 2
+        cols_v = int(dtoks[1]) if len(dtoks) >= 2 else 2
+        if rows_v < 1 or cols_v < 1:
+            raise ValueError("--doe 行列数必须 >= 1。")
         # 根据预设（含 user:* 自定义预设）决定 DoE 第四项缺省步长（点熔按驻留秒数，线扫按速度 mm/s）
         probe_part = apply_any_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), args.preset)
         is_spot = probe_part.melt_strategy in SPOT_MELT_STRATEGIES
         default_col = 0.0005 if is_spot else 100.0
         doe_params = {
-            "rows": int(dtoks[0]) if len(dtoks) >= 1 else 2,
-            "cols": int(dtoks[1]) if len(dtoks) >= 2 else 2,
+            "rows": rows_v,
+            "cols": cols_v,
             "delta_power_row_w": float(dtoks[2]) if len(dtoks) >= 3 else 15.0,
             "delta_speed_col": float(dtoks[3]) if len(dtoks) >= 4 else default_col,
         }
+    if not math.isfinite(float(args.gap)) or float(args.gap) < 0.0:
+        raise ValueError(f"--gap={args.gap} 必须为非负有限数值。")
 
     out_csv = os.path.abspath(args.output)
     stem = os.path.splitext(os.path.basename(out_csv))[0]
@@ -179,10 +196,10 @@ def _handle_init(args: argparse.Namespace) -> int:
         custom_preset_fields=custom_fields,
     )
     if batch["thickness_mismatch_warning"]:
-        print(f"[WARN] {batch['thickness_mismatch_warning']}")
+        _out(f"[WARN] {batch['thickness_mismatch_warning']}")
     if batch["floating_parts"]:
-        print(f"[WARN] 存在 {len(batch['floating_parts'])} 件悬空起始 Z 且未配对支撑的零件。")
-    print(f"[Init Done] CSV={res['csv_path']} | Parts={len(res['parts'])} | {res['layout_preview']['summary']}")
+        _out(f"[WARN] 存在 {len(batch['floating_parts'])} 件悬空起始 Z 且未配对支撑的零件。")
+    _out(f"[Init Done] CSV={res['csv_path']} | Parts={len(res['parts'])} | {res['layout_preview']['summary']}")
     return 0
 
 
@@ -224,7 +241,7 @@ def _handle_visualize(args: argparse.Namespace) -> int:
             )
             print(f"Animation written: {gif}")
     elif not args.html3d or args.gif:
-        print(f"[ERROR] 找不到目标层机器文件: {txt_path}")
+        _out(f"[ERROR] 找不到目标层机器文件: {txt_path}", err=True)
         return 1
 
     if args.html3d:
@@ -250,36 +267,38 @@ def main(argv: Optional[List[str]] = None) -> int:
     _configure_stdio_utf8()
     eff_argv = sys.argv[1:] if argv is None else list(argv)
     if not eff_argv:
-        from .web import run_web_server
+        try:
+            from .web import run_web_server
 
-        run_web_server()
-        return 0
+            run_web_server()
+            return 0
+        except (ValueError, FileNotFoundError, OSError) as exc:
+            _out(f"[ERROR] {exc}", err=True)
+            return 1
 
     parser = _build_parser()
     args = parser.parse_args(eff_argv)
     try:
         return _dispatch_command(args)
     except (ValueError, FileNotFoundError, OSError) as exc:
-        err_stream = sys.stderr if getattr(sys.stderr, "write", None) is not None else sys.stdout
-        if err_stream is not None:
-            print(f"[ERROR] {exc}", file=err_stream)
+        _out(f"[ERROR] {exc}", err=True)
         return 1
 
 
 def _dispatch_command(args: argparse.Namespace) -> int:
 
     if args.command == "web":
+        if args.port is not None and (args.port < 0 or args.port > 65535):
+            raise ValueError(f"--port={args.port} 必须在 0 或 1~65535 之间。")
         from .web import run_web_server
 
         host_norm = str(args.host).strip().lower()
         if host_norm not in ("127.0.0.1", "localhost", "::1"):
-            if getattr(sys.stderr, "write", None) is not None:
-                print(
-                    f"[SECURITY WARNING] 正在非本地环回地址 ({args.host}) 上启动 Web 工作台，"
-                    "本地文件浏览、配置读写与编译接口将暴露到外部网络！",
-                    file=sys.stderr,
-                    flush=True,
-                )
+            _out(
+                f"[SECURITY WARNING] 正在非本地环回地址 ({args.host}) 上启动 Web 工作台，"
+                "本地文件浏览、配置读写与编译接口将暴露到外部网络！",
+                err=True,
+            )
         run_web_server(
             host=args.host,
             port=args.port,
@@ -377,6 +396,8 @@ def _dispatch_command(args: argparse.Namespace) -> int:
         return 0
 
     if args.command == "audit":
+        if args.min_dwell is not None and (not math.isfinite(args.min_dwell) or args.min_dwell < 0.0):
+            raise ValueError(f"--min-dwell={args.min_dwell} 必须为非负有限数值。")
         rep = audit_project_directory(
             project_dir=args.project_dir,
             override_min_spot_dwell_s=args.min_dwell,

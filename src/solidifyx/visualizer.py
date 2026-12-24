@@ -24,6 +24,7 @@ from matplotlib.figure import Figure
 from matplotlib.patches import PathPatch, Rectangle
 from matplotlib.path import Path as MplPath
 import numpy as np
+from shapely.geometry.polygon import orient
 
 from .geometry_ops import LayerZones
 from .layout import LayoutConflictReport, PartPlacement
@@ -46,6 +47,7 @@ _configure_fonts()
 
 def _polygon_to_path_patch(poly, *, facecolor, edgecolor, alpha: float, linewidth: float, label=None) -> PathPatch:
     """将含任意内孔的 Shapely Polygon 转为 Matplotlib 复合 PathPatch（避免白底挖孔擦除内嵌区域）。"""
+    poly = orient(poly, sign=1.0)
     verts = []
     codes = []
     for ring in (poly.exterior, *poly.interiors):

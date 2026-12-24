@@ -10,7 +10,9 @@
 from __future__ import annotations
 
 import csv
+import gc
 import os
+import sys
 import threading
 import time
 import tracemalloc
@@ -21,6 +23,7 @@ from .csv_parser import parse_csv_config, serialize_project_csv
 from .io_utils import atomic_write_csv_rows, atomic_write_json, validate_project_name
 from .metrics import evaluate_compiled_project
 from .models import GlobalConfig, PartConfig
+from .path_utils import resolve_path_against_csv
 from .pipeline import compile_project_from_csv
 from .version_info import get_resource_root
 
@@ -111,10 +114,13 @@ def _clone_csv_with_scheme(src_csv: str, out_csv: str, scheme: str) -> str:
         "Export_editable_vectors": "all",
     }
 
-    with open(src_csv, "r", encoding="utf-8-sig", newline="") as f:
-        rows = list(csv.reader(f))
+    try:
+        with open(src_csv, "r", encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.reader(f))
+    except UnicodeDecodeError:
+        with open(src_csv, "r", encoding="gb18030", newline="") as f:
+            rows = list(csv.reader(f))
 
-    src_dir = os.path.dirname(os.path.abspath(src_csv))
     valid_part_cols: List[int] = []
     for r in rows:
         if r and r[0].strip() == "Parts_No":
@@ -136,7 +142,7 @@ def _clone_csv_with_scheme(src_csv: str, out_csv: str, scheme: str) -> str:
             for idx in range(2, len(new_r)):
                 p = new_r[idx].strip().strip('"').strip("'").strip()
                 if p:
-                    new_r[idx] = os.path.normpath(p if os.path.isabs(p) else os.path.join(src_dir, p))
+                    new_r[idx] = resolve_path_against_csv(p, src_csv)
         if k in key_override:
             while len(new_r) < max(3, n_cols):
                 new_r.append("")
@@ -151,7 +157,7 @@ def _clone_csv_with_scheme(src_csv: str, out_csv: str, scheme: str) -> str:
                 row[idx] = val
             out_rows.append(row)
 
-    # 若原 CSV 为 full_spot 且本次基准开启自适应分区，同步对齐 Thinwall_strategy='spot' 防冲突
+    # 若原 CSV 为纯模式且本次基准开启自适应分区，对齐 Thinwall_strategy 防冲突
     row_by_key = {r[0].strip(): r for r in out_rows if r}
     pure_row = row_by_key.get("Pure_scan_mode")
     if switches["zone"] == "1" and pure_row is not None:
@@ -162,8 +168,12 @@ def _clone_csv_with_scheme(src_csv: str, out_csv: str, scheme: str) -> str:
         while len(tw_row) < max(3, n_cols):
             tw_row.append("")
         for idx in valid_part_cols:
-            if idx < len(pure_row) and pure_row[idx].strip().lower() == "full_spot":
-                tw_row[idx] = "spot"
+            if idx < len(pure_row):
+                pm = pure_row[idx].split("#", 1)[0].strip().lower()
+                if pm in ("full_spot", "spot_only"):
+                    tw_row[idx] = "spot"
+                elif pm in ("full_line", "line_only") and tw_row[idx].split("#", 1)[0].strip().lower() == "spot":
+                    tw_row[idx] = "medial"
 
     return atomic_write_csv_rows(os.path.abspath(out_csv), out_rows)
 
@@ -182,6 +192,9 @@ def _discover_default_archetypes(repo_root: Optional[str] = None) -> List[Tuple[
         ("MultiIslandLattice", os.path.join(samples_dir, "archetype3_multi_island_lattice.cli"), ""),
     ]
     if not all(os.path.exists(ent) and (not sup or os.path.exists(sup)) for _, ent, sup in expected):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass and os.path.normcase(os.path.abspath(root)) == os.path.normcase(os.path.abspath(meipass)):
+            raise FileNotFoundError(f"打包环境中缺少默认 Benchmark 样例 CLI，禁止向 _MEIPASS 写入: {samples_dir}")
         script_path = os.path.join(root, "scripts", "make_sample_cli.py")
         if os.path.exists(script_path):
             import importlib.util
@@ -210,7 +223,7 @@ def run_ablation_benchmark(
     """
     if not schemes:
         raise ValueError("schemes 不能为空，请至少选择一个对比策略。")
-    canonical_schemes = [resolve_scheme_name(s) for s in schemes]
+    canonical_schemes = list(dict.fromkeys(resolve_scheme_name(s) for s in schemes))
     abs_out = os.path.abspath(output_dir)
     cfg_dir = os.path.join(abs_out, "configs")
     runs_dir = os.path.join(abs_out, "runs")
@@ -244,6 +257,7 @@ def run_ablation_benchmark(
                     relax_t = min((p.thermal_relax_time_s for p in parsed_parts), default=0.002)
                     jump_v = max((p.jump_speed_estimate_mm_s for p in parsed_parts), default=2500.0)
 
+                    gc.collect()
                     tracemalloc.reset_peak()
                     t0 = time.perf_counter()
                     res = compile_project_from_csv(

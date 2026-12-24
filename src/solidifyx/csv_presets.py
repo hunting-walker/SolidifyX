@@ -223,7 +223,9 @@ def align_part_dwell_decimals(part: PartConfig, time_decimal_places: Optional[in
     """按时间字段小数位对驻留阈值与各区点熔驻留时间执行向上量化保底。"""
     if time_decimal_places is None:
         return
-    td = max(0, int(time_decimal_places))
+    if isinstance(time_decimal_places, bool) or not isinstance(time_decimal_places, int) or not (3 <= time_decimal_places <= 6):
+        raise ValueError(f"Time_decimal_places={time_decimal_places!r} 无效，必须为 3~6 的整数。")
+    td = time_decimal_places
     part.min_spot_dwell_s = ceil_to_decimals(max(part.min_spot_dwell_s, 10.0 ** (-td)), td)
     min_d = part.min_spot_dwell_s
     part.spot_dwell_time_s = [
@@ -267,7 +269,8 @@ def apply_preset_to_part(
     """
     canonical_key = resolve_preset_key(preset_key)
     fresh = PartConfig(part_id=part.part_id, geometry_source=part.geometry_source)
-    for fname in _PRESET_RESET_FIELDS:
+    reset_names = {f.name for f in fields(PartConfig) if f.name not in PRESET_EXCLUDED_FIELDS}
+    for fname in reset_names:
         val = getattr(fresh, fname)
         setattr(part, fname, list(val) if isinstance(val, list) else val)
 

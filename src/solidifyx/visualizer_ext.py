@@ -29,6 +29,7 @@ import numpy as np
 from PIL import Image
 
 from .compiler import _parse_kv_blocks
+from .io_utils import atomic_write_text
 from .models import GlobalConfig, ScanVector
 from .vector_io import import_machine_txt_to_vectors
 
@@ -74,6 +75,8 @@ def render_scan_animation(
         mp4_if_available: 若为 True 且检测到 `ffmpeg`，额外导出同名 `.mp4`。
     """
     _configure_figure_fonts()
+    dpi = max(72, min(int(dpi), 300))
+    max_frames = max(2, min(int(max_frames), 60))
     abs_out = os.path.abspath(out_path)
     os.makedirs(os.path.dirname(abs_out), exist_ok=True)
 
@@ -157,6 +160,11 @@ def render_scan_animation(
                 pass
         return abs_out
     finally:
+        for fr in frames:
+            try:
+                fr.close()
+            except Exception:
+                pass
         fig.clear()
 
 
@@ -167,17 +175,21 @@ def _parse_project_positions_and_z(project_dir: str) -> Tuple[Dict[int, Tuple[fl
     pos_path = os.path.join(project_dir, "laser1", "laser_1_position.txt")
     pos_map: Dict[int, Tuple[float, float]] = {}
 
-    if os.path.exists(manifest_path):
-        with open(manifest_path, "r", encoding="utf-8") as f:
-            sc = json.load(f)
-        for pid_str, pinfo in sc.get("parts", {}).items():
-            pos_map[int(pid_str)] = (float(pinfo.get("cx_mm", 0.0)), float(pinfo.get("cy_mm", 0.0)))
-    elif os.path.exists(sidecar_path):
-        with open(sidecar_path, "r", encoding="utf-8") as f:
-            sc = json.load(f)
-        for pid_str, pinfo in sc.get("parts", {}).items():
-            pos_map[int(pid_str)] = (float(pinfo.get("cx_mm", 0.0)), float(pinfo.get("cy_mm", 0.0)))
-    elif os.path.exists(pos_path):
+    loaded = False
+    for cand in (manifest_path, sidecar_path):
+        if os.path.exists(cand):
+            try:
+                with open(cand, "r", encoding="utf-8") as f:
+                    sc = json.load(f)
+                if isinstance(sc, dict) and isinstance(sc.get("parts"), dict):
+                    for pid_str, pinfo in sc["parts"].items():
+                        if isinstance(pinfo, dict):
+                            pos_map[int(pid_str)] = (float(pinfo.get("cx_mm", 0.0)), float(pinfo.get("cy_mm", 0.0)))
+                    loaded = True
+                    break
+            except Exception:
+                continue
+    if not loaded and os.path.exists(pos_path):
         pos_kv = _parse_kv_blocks(pos_path)
         xs = [float(t.strip()) for t in pos_kv.get("part_position_x (mm)", "").split(",") if t.strip()]
         ys = [float(t.strip()) for t in pos_kv.get("part_position_y (mm)", "").split(",") if t.strip()]
@@ -238,21 +250,29 @@ def render_3d_interactive_html(
             vecs = vecs[::stride]
 
         for v in vecs:
+            vals = (v.x1 + cx, v.y1 + cy, v.x2 + cx, v.y2 + cy, z_mm, v.power_w)
+            if not all(math.isfinite(float(c)) for c in vals):
+                continue
             segments.append(
                 [
-                    round(v.x1 + cx, 3),
-                    round(v.y1 + cy, 3),
-                    round(v.x2 + cx, 3),
-                    round(v.y2 + cy, 3),
-                    round(z_mm, 3),
+                    round(vals[0], 3),
+                    round(vals[1], 3),
+                    round(vals[2], 3),
+                    round(vals[3], 3),
+                    round(vals[4], 3),
                     lyr,
                     pid,
-                    round(v.power_w, 1),
+                    round(vals[5], 1),
                     1 if v.is_spot else 0,
                 ]
             )
 
-    payload_json = json.dumps(segments, separators=(",", ":"))
+    max_total_segments = 120_000
+    if len(segments) > max_total_segments:
+        stride = max(1, math.ceil(len(segments) / max_total_segments))
+        segments = segments[::stride]
+
+    payload_json = json.dumps(segments, separators=(",", ":"), allow_nan=False)
     proj_title = html.escape(os.path.basename(abs_proj))
     html_text = f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -359,9 +379,7 @@ resize();
 </body>
 </html>
 """
-    with open(abs_out, "w", encoding="utf-8") as f:
-        f.write(html_text)
-    return abs_out
+    return atomic_write_text(abs_out, html_text, encoding="utf-8")
 
 
 def render_benchmark_comparison_chart(
@@ -371,6 +389,7 @@ def render_benchmark_comparison_chart(
 ) -> str:
     """绘制四维度多策略对比评估柱状图 `Benchmark_Ablation_Comparison.png`。"""
     _configure_figure_fonts()
+    dpi = max(72, min(int(dpi), 300))
     abs_out = os.path.abspath(out_path)
     os.makedirs(os.path.dirname(abs_out), exist_ok=True)
 

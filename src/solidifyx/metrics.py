@@ -109,21 +109,27 @@ def evaluate_compiled_project(
 
     bp_x, bp_y, min_dwell = 100.0, 100.0, 0.000050
     manifest_data: Dict[str, Any] = {}
-    meta_cand = manifest_path if os.path.exists(manifest_path) else sidecar_path
-    if os.path.exists(meta_cand):
-        with open(meta_cand, "r", encoding="utf-8") as f:
-            sc = json.load(f)
-        if os.path.exists(manifest_path) and meta_cand == manifest_path:
-            manifest_data = sc
-        bp_x = float(sc.get("base_plate_x_mm", 100.0))
-        bp_y = float(sc.get("base_plate_y_mm", 100.0))
-        dwells = [
-            float(v.get("min_spot_dwell_s", 0.000050))
-            for v in sc.get("parts", {}).values()
-            if isinstance(v, dict)
-        ]
-        if dwells:
-            min_dwell = min(dwells)
+    for cand in (manifest_path, sidecar_path):
+        if os.path.exists(cand):
+            try:
+                with open(cand, "r", encoding="utf-8") as f:
+                    sc = json.load(f)
+                if not isinstance(sc, dict):
+                    continue
+                if cand == manifest_path:
+                    manifest_data = sc
+                bp_x = float(sc.get("base_plate_x_mm", 100.0))
+                bp_y = float(sc.get("base_plate_y_mm", 100.0))
+                dwells = [
+                    float(v.get("min_spot_dwell_s", 0.000050))
+                    for v in (sc.get("parts") or {}).values()
+                    if isinstance(v, dict)
+                ]
+                if dwells:
+                    min_dwell = min(dwells)
+                break
+            except Exception:
+                continue
 
     manifest_layer_zones: Dict[Tuple[int, int], Dict[str, int]] = {}
     for entry in manifest_data.get("layers", []):
@@ -211,6 +217,9 @@ def evaluate_compiled_project(
                 line_vecs += 1
                 L = v.length_mm
                 total_scan_mm += L
+                is_empty_placeholder = v.power_w == 0.0 and L <= 0.002
+                if is_empty_placeholder:
+                    continue
                 if L < short_vec_min_len_mm - 1e-6:
                     short_sub_cnt += 1
                 line_energies.append(v.power_w / max(v.speed_or_dwell, 1e-6))

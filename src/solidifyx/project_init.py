@@ -18,6 +18,7 @@ from .csv_serializer import (
     validate_global_config,
     validate_part_config,
 )
+from .io_utils import validate_local_path_safe
 from .layout_preview import preview_layout_from_configs
 from .models import LINE_MELT_STRATEGIES, GlobalConfig, PartConfig
 from .path_utils import (
@@ -29,8 +30,12 @@ from .path_utils import (
 )
 
 
+_RESERVED_STEMS = frozenset({"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} | {f"LPT{i}" for i in range(1, 10)})
+
+
 def sanitize_project_stem(project_name: str) -> str:
-    return re.sub(r'[\\/:*?"<>|]+', "_", (project_name or "").strip()).strip("._ ") or "solidifyx_project"
+    cleaned = re.sub(r'[\x00-\x1f\x7f\\/:*?"<>|]+', "_", (project_name or "").strip()).strip("._ ") or "solidifyx_project"
+    return f"_{cleaned}" if cleaned.split(".", 1)[0].upper() in _RESERVED_STEMS else cleaned
 
 
 def _inspect_single_cli_dict(cli_path: str) -> Dict[str, Any]:
@@ -238,10 +243,12 @@ def _copy_cli_unique(
 def _apply_quick_overrides(part: PartConfig, overrides: Dict[str, Any]) -> None:
     if not overrides:
         return
-    if overrides.get("power_hatch_w") is not None:
-        part.power_hatch_w = float(overrides["power_hatch_w"])
-    if overrides.get("scan_speed_hatch_mm_s") is not None:
-        part.scan_speed_hatch_mm_s = float(overrides["scan_speed_hatch_mm_s"])
+    for key, attr in (("power_hatch_w", "power_hatch_w"), ("scan_speed_hatch_mm_s", "scan_speed_hatch_mm_s"), ("spot_offset_x_mm", "spot_offset_x_mm"), ("spot_offset_y_mm", "spot_offset_y_mm")):
+        if overrides.get(key) is not None:
+            v = float(overrides[key])
+            if not math.isfinite(v):
+                raise ValueError(f"{key} 必须为有限数值。")
+            setattr(part, attr, v)
     if overrides.get("spot_dwell_time_s") is not None:
         raw_dw = overrides["spot_dwell_time_s"]
         if isinstance(raw_dw, (list, tuple)):
@@ -252,19 +259,17 @@ def _apply_quick_overrides(part: PartConfig, overrides: Dict[str, Any]) -> None:
             part.spot_dwell_time_s = [float(raw_dw)]
     if overrides.get("line_offset_hatch_mm") is not None:
         h = float(overrides["line_offset_hatch_mm"])
+        if not math.isfinite(h):
+            raise ValueError("line_offset_hatch_mm 必须为有限数值。")
         part.line_offset_hatch_mm = h
         if part.melt_strategy not in LINE_MELT_STRATEGIES:
             part.spot_offset_x_mm = part.spot_offset_y_mm = h
-    if overrides.get("spot_offset_x_mm") is not None:
-        part.spot_offset_x_mm = float(overrides["spot_offset_x_mm"])
-    if overrides.get("spot_offset_y_mm") is not None:
-        part.spot_offset_y_mm = float(overrides["spot_offset_y_mm"])
     if overrides.get("switch_contour") is not None:
         part.switch_contour = 1 if int(float(overrides["switch_contour"])) else 0
     if overrides.get("switch_adaptive_zoning") is not None:
         part.switch_adaptive_zoning = 1 if int(float(overrides["switch_adaptive_zoning"])) else 0
     if overrides.get("export_editable_vectors") is not None:
-        part.export_editable_vectors = str(overrides["export_editable_vectors"]).strip() or "all"
+        part.export_editable_vectors = str(overrides["export_editable_vectors"]).strip() or "0"
 
 
 def build_project_draft_from_cli_specs(
@@ -292,18 +297,19 @@ def build_project_draft_from_cli_specs(
     inferred_thicks: List[float] = []
 
     for idx, spec in enumerate(parts_specs, start=1):
-        raw_cli = str(spec.get("cli_file_path", "")).strip()
-        if not raw_cli or not os.path.isfile(raw_cli):
+        raw_cli = validate_local_path_safe(str(spec.get("cli_file_path", "")).strip(), required_exts=(".cli",))
+        if not os.path.isfile(raw_cli):
             raise FileNotFoundError(f"零件 {idx} 找不到 CLI 文件: {raw_cli}")
-        raw_sup = str(spec.get("support_cli_file_path", "") or "").strip()
+        raw_sup = validate_local_path_safe(str(spec.get("support_cli_file_path", "") or "").strip(), required_exts=(".cli",), allow_empty=True)
         if raw_sup and not os.path.isfile(raw_sup):
             raise FileNotFoundError(f"零件 {idx} 找不到支撑 CLI 文件: {raw_sup}")
-
         sup_ids = [int(x) for x in (spec.get("support_entity_ids", []) or [])]
         raw_bounds = spec.get("xy_bounds_mm")
-        if raw_bounds and len(raw_bounds) == 4 and spec.get("inferred_thickness_um") is not None and not raw_sup:
+        has_valid_bounds = raw_bounds and len(raw_bounds) == 4 and all(math.isfinite(float(c)) for c in raw_bounds)
+        raw_thk = spec.get("inferred_thickness_um")
+        if has_valid_bounds and raw_thk is not None and math.isfinite(float(raw_thk)) and float(raw_thk) > 0.0 and not raw_sup:
             b = tuple(float(c) for c in raw_bounds)
-            inferred_thicks.append(float(spec["inferred_thickness_um"]))
+            inferred_thicks.append(float(raw_thk))
             footprints_xy.append((max(b[2] - b[0], 0.5), max(b[3] - b[1], 0.5)))
         else:
             ent_info = inspect_cli_summary(raw_cli)
@@ -311,8 +317,9 @@ def build_project_draft_from_cli_specs(
             b = ent_info.xy_bounds_mm
             if raw_sup:
                 sup_info = inspect_cli_summary(raw_sup)
-                sb = sup_info.xy_bounds_mm
-                b = (min(b[0], sb[0]), min(b[1], sb[1]), max(b[2], sb[2]), max(b[3], sb[3]))
+                if sup_info.layer_count > 0:
+                    sb = sup_info.xy_bounds_mm
+                    b = (min(b[0], sb[0]), min(b[1], sb[1]), max(b[2], sb[2]), max(b[3], sb[3]))
             footprints_xy.append((max(b[2] - b[0], 0.5), max(b[3] - b[1], 0.5)))
 
         p = PartConfig(

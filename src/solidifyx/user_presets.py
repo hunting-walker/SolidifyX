@@ -46,27 +46,34 @@ _PART_FIELD_DEFAULTS: Dict[str, Any] = {
 _logger = logging.getLogger(__name__)
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"预设 JSON 包含非法非有限常量: {token}")
+
+
 def slugify_preset_name(label: str, explicit_slug: str = "") -> str:
     """将展示名或显式标识规范化为安全的自定义预设 slug，避开内置名与 Windows 保留名。"""
-    raw_explicit = (explicit_slug or "").strip()
+    if not isinstance(label, str) or not isinstance(explicit_slug, str):
+        raise ValueError("预设名称与标识必须为字符串。")
+    raw_explicit = explicit_slug.strip()
     if raw_explicit:
         s = raw_explicit[len(USER_PRESET_PREFIX):] if raw_explicit.lower().startswith(USER_PRESET_PREFIX) else raw_explicit
         s = s.strip().lower()
         if not _SLUG_RE.match(s):
             raise ValueError(f"预设标识 '{explicit_slug}' 非法，仅允许 1~48 位小写字母、数字、下划线或连字符，且须以字母/数字开头。")
     else:
-        clean_label = (label or "").strip()
+        clean_label = label.strip()
         if not clean_label:
             raise ValueError("预设名称不能为空。")
         ascii_part = re.sub(r"[^a-z0-9]+", "_", clean_label.lower()).strip("_")
         has_non_ascii = any(ord(ch) > 127 for ch in clean_label)
+        has_special = any(not ch.isalnum() and ch not in " -_" for ch in clean_label)
         if not ascii_part:
             s = f"preset_{hashlib.sha1(clean_label.encode('utf-8')).hexdigest()[:6]}"
-        elif has_non_ascii:
+        elif has_non_ascii or has_special or len(ascii_part) > 48:
             h = hashlib.sha1(clean_label.encode("utf-8")).hexdigest()[:6]
             s = f"{ascii_part[:41].rstrip('_')}_{h}"
         else:
-            s = ascii_part[:48].rstrip("_")
+            s = ascii_part
     if s.upper() in _RESERVED_STEMS:
         raise ValueError(f"预设标识 '{s}' 为系统保留名称。")
     if s in PROCESS_PRESETS or s in LEGACY_PRESET_ALIASES:
@@ -77,7 +84,11 @@ def slugify_preset_name(label: str, explicit_slug: str = "") -> str:
 def _coerce_preset_field(fname: str, val: Any, default_val: Any) -> Any:
     if fname == "spot_dwell_time_s":
         if isinstance(val, (list, tuple)):
-            vals = [float(x) for x in val if not isinstance(x, bool) and str(x).strip() != ""]
+            vals = []
+            for x in val:
+                if x is None or isinstance(x, bool):
+                    raise ValueError("spot_dwell_time_s 列表不允许包含布尔值或空值。")
+                vals.append(float(x))
         elif isinstance(val, str):
             vals = [float(tok.strip()) for tok in val.split(",") if tok.strip()]
         elif not isinstance(val, bool) and isinstance(val, (int, float)):
@@ -154,10 +165,12 @@ def save_user_preset(
 ) -> Dict[str, Any]:
     from .user_store import _STORE_LOCK, _utc_now_iso
 
-    clean_label = (label or "").strip()
+    if not isinstance(label, str) or not isinstance(slug, str) or not isinstance(description, str):
+        raise ValueError("预设 label / slug / description 必须为字符串。")
+    clean_label = label.strip()
     if not (1 <= len(clean_label) <= 80):
         raise ValueError("预设名称长度须在 1~80 个字符之间。")
-    clean_desc = (description or "").strip()
+    clean_desc = description.strip()
     if len(clean_desc) > 300:
         raise ValueError("预设备注长度不得超过 300 个字符。")
     eff_slug = slugify_preset_name(clean_label, explicit_slug=slug)
@@ -181,14 +194,22 @@ def save_user_preset(
 
 
 def load_user_preset(key_or_slug: str) -> Dict[str, Any]:
+    from .user_store import _STORE_LOCK, get_user_presets_dir
+
     slug = _extract_user_slug(key_or_slug)
-    path = _preset_path(slug)
-    if not os.path.isfile(path):
-        raise FileNotFoundError(f"未找到自定义预设: '{key_or_slug}'")
-    if os.path.getsize(path) > MAX_PRESET_JSON_BYTES:
-        raise ValueError(f"预设文件超过大小上限 ({MAX_PRESET_JSON_BYTES} bytes): {path}")
-    with open(path, "r", encoding="utf-8") as f:
-        raw = json.load(f)
+    with _STORE_LOCK:
+        pdir = os.path.realpath(get_user_presets_dir())
+        path = _preset_path(slug)
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"未找到自定义预设: '{key_or_slug}'")
+        real_path = os.path.realpath(path)
+        if os.path.commonpath([pdir, real_path]) != pdir:
+            raise ValueError(f"拒绝读取 presets 目录外的预设路径: '{key_or_slug}'")
+        with open(real_path, "rb") as f:
+            raw_bytes = f.read(MAX_PRESET_JSON_BYTES + 1)
+        if len(raw_bytes) > MAX_PRESET_JSON_BYTES:
+            raise ValueError(f"预设文件超过大小上限 ({MAX_PRESET_JSON_BYTES} bytes): {path}")
+        raw = json.loads(raw_bytes.decode("utf-8"), parse_constant=_reject_json_constant)
     if not isinstance(raw, dict) or not isinstance(raw.get("fields"), dict):
         raise ValueError(f"自定义预设文件格式损坏: {path}")
     validated_fields = _coerce_and_validate_preset_fields(raw["fields"])
@@ -216,24 +237,25 @@ def delete_user_preset(key_or_slug: str) -> str:
 
 
 def list_user_presets() -> List[Dict[str, Any]]:
-    from .user_store import get_user_presets_dir
+    from .user_store import _STORE_LOCK, get_user_presets_dir
 
-    try:
-        pdir = get_user_presets_dir()
-        if not os.path.isdir(pdir):
-            return []
-        names = sorted(n for n in os.listdir(pdir) if n.lower().endswith(".json"))
-    except Exception as exc:
-        _logger.warning("扫描用户预设目录失败: %s", exc)
-        return []
-    out: List[Dict[str, Any]] = []
-    for name in names:
-        slug = os.path.splitext(name)[0]
+    with _STORE_LOCK:
         try:
-            out.append(load_user_preset(slug))
+            pdir = get_user_presets_dir()
+            if not os.path.isdir(pdir):
+                return []
+            names = sorted(n for n in os.listdir(pdir) if n.lower().endswith(".json"))
         except Exception as exc:
-            _logger.warning("跳过损坏或非法的自定义预设 '%s': %s", name, exc)
-    return out
+            _logger.warning("扫描用户预设目录失败: %s", exc)
+            return []
+        out: List[Dict[str, Any]] = []
+        for name in names:
+            slug = os.path.splitext(name)[0]
+            try:
+                out.append(load_user_preset(slug))
+            except Exception as exc:
+                _logger.warning("跳过损坏或非法的自定义预设 '%s': %s", name, exc)
+        return out
 
 
 def list_all_presets() -> List[Dict[str, Any]]:

@@ -94,6 +94,21 @@ def _require_finite(pid: int, csv_key: str, val: float) -> None:
         raise ValueError(f"[Part {pid}] {csv_key}={val} 必须为有限数值（不可为 NaN/Inf）。")
 
 
+def _require_strict_int(
+    scope: str,
+    csv_key: str,
+    val: object,
+    lo: Optional[int] = None,
+    hi: Optional[int] = None,
+) -> int:
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) or not float(val).is_integer():
+        raise ValueError(f"{scope}{csv_key}={val!r} 必须为严格整数。")
+    iv = int(val)
+    if (lo is not None and iv < lo) or (hi is not None and iv > hi):
+        raise ValueError(f"{scope}{csv_key}={iv} 超出允许范围 [{lo}, {hi}]。")
+    return iv
+
+
 def parse_layer_selection(spec: str, start_layer: int, end_layer: int) -> Set[int]:
     """解析可编辑轨迹 CSV 导出层区间表达式（支持 `'0'` / `'all'` / `'1-5,10,20'`）。"""
     cleaned = str(spec).replace('"', "").strip().lower()
@@ -136,31 +151,27 @@ def parse_layer_selection(spec: str, start_layer: int, end_layer: int) -> Set[in
 
 def validate_global_config(global_cfg: GlobalConfig) -> None:
     """校验全局设备、基板与层间等待参数边界。"""
-    if not math.isfinite(global_cfg.base_plate_x_mm) or global_cfg.base_plate_x_mm <= 0.0:
+    def _chk_gf(key: str, val: object) -> float:
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+            raise ValueError(f"{key}={val!r} 必须为有限数值。")
+        return float(val)
+
+    if _chk_gf("Base_plate_size_x", global_cfg.base_plate_x_mm) <= 0.0:
         raise ValueError("Base_plate_size_x 必须为大于 0 的有限数值。")
-    if not math.isfinite(global_cfg.base_plate_y_mm) or global_cfg.base_plate_y_mm <= 0.0:
+    if _chk_gf("Base_plate_size_y", global_cfg.base_plate_y_mm) <= 0.0:
         raise ValueError("Base_plate_size_y 必须为大于 0 的有限数值。")
-    if not global_cfg.layer_thickness_um or any(
-        not math.isfinite(t) or t < 1.0 for t in global_cfg.layer_thickness_um
-    ):
+    if not global_cfg.layer_thickness_um or any(_chk_gf("Layer_thickness", t) < 1.0 for t in global_cfg.layer_thickness_um):
         raise ValueError("Layer_thickness 所有值必须为 >= 1.0 um 的有限数值。")
-    if not global_cfg.wait_before_layer_s or any(
-        not math.isfinite(w) or w < 0.0 for w in global_cfg.wait_before_layer_s
-    ):
+    if not global_cfg.wait_before_layer_s or any(_chk_gf("Wait_time_before_layer", w) < 0.0 for w in global_cfg.wait_before_layer_s):
         raise ValueError("Wait_time_before_layer 不能为空且所有值必须 >= 0。")
-    if not global_cfg.wait_after_layer_s or any(
-        not math.isfinite(w) or w < 0.0 for w in global_cfg.wait_after_layer_s
-    ):
+    if not global_cfg.wait_after_layer_s or any(_chk_gf("Wait_time_after_layer", w) < 0.0 for w in global_cfg.wait_after_layer_s):
         raise ValueError("Wait_time_after_layer 不能为空且所有值必须 >= 0。")
-    if not (3 <= int(global_cfg.time_decimal_places) <= 6):
-        raise ValueError(f"Time_decimal_places={global_cfg.time_decimal_places} 无效，必须在 3~6 之间。")
+    _require_strict_int("", "Time_decimal_places", global_cfg.time_decimal_places, lo=3, hi=6)
     if global_cfg.empty_layer_policy not in ("placeholder", "error"):
         raise ValueError(
             f"Empty_layer_policy='{global_cfg.empty_layer_policy}' 无效，仅支持 'placeholder' 或 'error'。"
         )
-    dpi = int(global_cfg.visualize_max_dpi)
-    if dpi < 72 or dpi > 1200:
-        raise ValueError(f"Visualize_max_dpi={dpi} 无效，必须在 72~1200 之间。")
+    _require_strict_int("", "Visualize_max_dpi", global_cfg.visualize_max_dpi, lo=72, hi=1200)
 
 
 def _validate_enum_and_switches(part: PartConfig) -> None:
@@ -189,10 +200,24 @@ def validate_part_config(
 ) -> None:
     """校验单个零件参数的物理合法性，发现错误时直接抛出描述性异常。"""
     pid = part.part_id
-    if pid < 1:
-        raise ValueError(f"[Part {pid}] Parts_No 必须为 >= 1 的正整数。")
-    if not (1 <= int(part.laser_no) <= 4):
-        raise ValueError(f"[Part {pid}] Laser_No={part.laser_no} 无效，必须在 1~4 之间。")
+    sc = f"[Part {pid}] "
+    _require_strict_int(sc, "Parts_No", pid, lo=1)
+    _require_strict_int(sc, "Laser_No", part.laser_no, lo=1, hi=4)
+    _require_strict_int(sc, "Melt_strategy", part.melt_strategy, lo=1, hi=5)
+    _require_strict_int(sc, "Line_order_hatch", part.line_order_hatch, lo=1, hi=200)
+    _require_strict_int(sc, "Spot_order_x", part.spot_order_x, lo=1, hi=200)
+    _require_strict_int(sc, "Spot_order_y", part.spot_order_y, lo=1, hi=200)
+    _require_strict_int(sc, "Contour_loops", part.contour_loops, lo=0, hi=1000)
+    _require_strict_int(sc, "Downskin_layers", part.downskin_layers, lo=0, hi=200)
+    _require_strict_int(sc, "Upskin_layers", part.upskin_layers, lo=0, hi=200)
+    _require_strict_int(sc, "Core_combine_layers", part.core_combine_layers, lo=1, hi=50)
+    _require_strict_int(sc, "Spot_per_frame_visualize", part.spot_per_frame_visualize, lo=1, hi=100000)
+    _require_strict_int(sc, "Support_mesh_number_x", part.support_mesh_number_x, lo=0, hi=500)
+    _require_strict_int(sc, "Support_mesh_number_y", part.support_mesh_number_y, lo=0, hi=500)
+    _require_strict_int(sc, "Downskin_strategy", part.downskin_strategy, lo=0, hi=5)
+    _require_strict_int(sc, "Upskin_strategy", part.upskin_strategy, lo=0, hi=5)
+    _require_strict_int(sc, "Part_layer_start", part.layer_start, lo=1)
+    _require_strict_int(sc, "Part_layer_end", part.layer_end, lo=1)
     _validate_enum_and_switches(part)
 
     for attr_name, csv_key in _FINITE_PART_FLOAT_FIELDS:
@@ -249,8 +274,14 @@ def validate_part_config(
         or part.downskin_dwell_s <= 0.0 or part.upskin_dwell_s <= 0.0 or part.thinwall_dwell_s <= 0.0
     ):
         raise ValueError(f"[Part {pid}] 特征分区（Down/Up-skin、Thin-wall）功率非负且速度/驻留必须 > 0。")
-    if any(eid < 0 for eid in part.support_entity_ids):
+    if any(_require_strict_int(sc, "Support_entity_ids", eid, lo=0) < 0 for eid in part.support_entity_ids):
         raise ValueError(f"[Part {pid}] Support_entity_ids 中不能包含负数 ID。")
+    if part.beam_compensation_mm < 0.0 or part.contour_spacing_mm <= 0.0:
+        raise ValueError(f"[Part {pid}] Beam_compensation 必须 >= 0 且 Contour_spacing 必须 > 0。")
+    if part.line_offset_hatch_mm <= 0.0 or part.spot_offset_x_mm <= 0.0 or part.spot_offset_y_mm <= 0.0:
+        raise ValueError(f"[Part {pid}] Line/Spot 间距必须 > 0。")
+    if part.scan_speed_hatch_mm_s <= 0.0 or part.scan_speed_contour_mm_s <= 0.0:
+        raise ValueError(f"[Part {pid}] Scan_speed_hatch / Scan_speed_contour 必须 > 0。")
 
     parse_layer_selection(part.export_editable_vectors, 1, 1)
 
@@ -295,8 +326,8 @@ def validate_part_config(
         and (bool(part.support_cli_file_path.strip()) or len(part.support_entity_ids) > 0)
     )
     if any(s in LINE_MELT_STRATEGIES for s in eff_strategies) or has_support:
-        if part.line_offset_hatch_mm <= 0.0 or part.line_order_hatch < 1:
-            raise ValueError(f"[Part {pid}] Line/支撑模式下 Line_offset_hatch > 0 且 Line_order_hatch >= 1。")
+        if part.line_offset_hatch_mm < 0.005 or part.line_order_hatch < 1:
+            raise ValueError(f"[Part {pid}] Line/支撑模式下 Line_offset_hatch >= 0.005 mm 且 Line_order_hatch >= 1。")
     if any(s in LINE_MELT_STRATEGIES for s in eff_strategies):
         if round(part.scan_speed_hatch_mm_s, SPEED_DECIMALS) <= 0.0:
             raise ValueError(f"[Part {pid}] Scan_speed_hatch 必须 >= {_MIN_LINE_SPEED_MM_S:g} mm/s。")
@@ -315,15 +346,19 @@ def validate_part_config(
             raise ValueError(f"[Part {pid}] Thinwall_speed 必须 >= {_MIN_LINE_SPEED_MM_S:g} mm/s。")
 
     if any(s in SPOT_MELT_STRATEGIES for s in eff_strategies):
-        if part.spot_offset_x_mm <= 0.0 or part.spot_order_x < 1:
-            raise ValueError(f"[Part {pid}] Spot 模式下 Spot_offset_x > 0 且 Spot_order_x >= 1。")
-        if 2 in eff_strategies and (part.spot_offset_y_mm <= 0.0 or part.spot_order_y < 1):
-            raise ValueError(f"[Part {pid}] Spot-Rect 模式下 Spot_offset_y > 0 且 Spot_order_y >= 1。")
+        if part.spot_offset_x_mm < 0.005 or part.spot_order_x < 1:
+            raise ValueError(f"[Part {pid}] Spot 模式下 Spot_offset_x >= 0.005 mm 且 Spot_order_x >= 1。")
+        if 2 in eff_strategies and (part.spot_offset_y_mm < 0.005 or part.spot_order_y < 1):
+            raise ValueError(f"[Part {pid}] Spot-Rect 模式下 Spot_offset_y >= 0.005 mm 且 Spot_order_y >= 1。")
+        if 3 in eff_strategies:
+            hx_off = float(part.interlayer_offset_x_mm)
+            if not hx_off.is_integer() or int(hx_off) not in (0, 1, 2):
+                raise ValueError(f"[Part {pid}] Hex 点熔模式下 Interlayer_offset_x 必须为 0/1/2 (AAA/ABAB/ABCABC)，当前为 {hx_off}。")
         if any(d <= 0.0 or d > SUSPICIOUS_DWELL_MAX_S for d in part.spot_dwell_time_s):
             raise ValueError(f"[Part {pid}] Spot_dwell_time 所有值必须在 (0, {SUSPICIOUS_DWELL_MAX_S:g}] s 范围内。")
 
-    if time_decimal_places is not None and not (3 <= int(time_decimal_places) <= 6):
-        raise ValueError(f"Time_decimal_places={time_decimal_places} 无效，必须在 3~6 之间。")
+    if time_decimal_places is not None:
+        _require_strict_int("", "Time_decimal_places", time_decimal_places, lo=3, hi=6)
 
     min_time_res = (10.0 ** (-int(time_decimal_places))) if time_decimal_places is not None else 1e-6
     td_eff = int(time_decimal_places) if time_decimal_places is not None else 6
@@ -333,7 +368,7 @@ def validate_part_config(
             any(s in SPOT_MELT_STRATEGIES for s in eff_strategies)
             or part.pure_scan_mode == "full_spot"
             or part.switch_short_vec_control == 1
-            or (zoning_on and part.thinwall_strategy == "spot")
+            or (zoning_on and part.thinwall_strategy in ("spot", "medial"))
         )
     )
     if time_decimal_places is not None and may_emit_spots and part.min_spot_dwell_s < min_time_res - 1e-12:
@@ -355,6 +390,6 @@ def validate_part_config(
             raise ValueError(f"[Part {pid}] Downskin_dwell_time={part.downskin_dwell_s:g} s 超出合法驻留范围或舍入后非法。")
         if eff_up in SPOT_MELT_STRATEGIES and _bad_dwell(part.upskin_dwell_s):
             raise ValueError(f"[Part {pid}] Upskin_dwell_time={part.upskin_dwell_s:g} s 超出合法驻留范围或舍入后非法。")
-        thinwall_spot_active = (part.thinwall_strategy == "spot") or (part.melt_strategy in SPOT_MELT_STRATEGIES)
+        thinwall_spot_active = (part.thinwall_strategy in ("spot", "medial")) or (part.melt_strategy in SPOT_MELT_STRATEGIES)
         if thinwall_spot_active and _bad_dwell(part.thinwall_dwell_s):
             raise ValueError(f"[Part {pid}] Thinwall_dwell_time={part.thinwall_dwell_s:g} s 超出合法驻留范围或舍入后非法。")

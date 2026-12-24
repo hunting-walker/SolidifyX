@@ -247,12 +247,23 @@ def sanitize_preferences(raw: Any, strict: bool = False) -> Dict[str, Any]:
     return out
 
 
+_MAX_USER_JSON_BYTES = 512 * 1024
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"用户配置 JSON 包含非法非有限常量: {token}")
+
+
 def _read_json_safe(path: str) -> Optional[Any]:
     if not os.path.isfile(path):
         return None
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+        with open(path, "rb") as f:
+            raw_bytes = f.read(_MAX_USER_JSON_BYTES + 1)
+        if len(raw_bytes) > _MAX_USER_JSON_BYTES:
+            _logger.warning("用户配置文件超过大小上限 (%s): %d bytes", path, len(raw_bytes))
+            return None
+        return json.loads(raw_bytes.decode("utf-8"), parse_constant=_reject_json_constant)
     except (OSError, ValueError, TypeError) as exc:
         _logger.warning("读取用户配置文件失败 (%s): %s", path, exc)
         return None
@@ -321,9 +332,13 @@ def _load_recent_raw() -> Dict[str, List[Dict[str, Any]]]:
             p = item["path"].strip()
             if not p:
                 continue
+            try:
+                safe_p = validate_local_path_safe(p)
+            except ValueError:
+                continue
             out[bucket].append({
-                "path": p,
-                "name": str(item.get("name") or os.path.basename(p.rstrip("\\/")) or p),
+                "path": safe_p,
+                "name": str(item.get("name") or os.path.basename(safe_p.rstrip("\\/")) or safe_p)[:120],
                 "opened_at": str(item.get("opened_at") or ""),
             })
             if len(out[bucket]) >= MAX_RECENT_ITEMS:
@@ -349,7 +364,7 @@ def _record_recent(bucket: Literal["projects", "csvs"], target_path: str, name: 
         try:
             abs_p = os.path.abspath(validate_local_path_safe(target_path))
             key = _norm_key(abs_p)
-            entry = {"path": abs_p, "name": (name.strip() or os.path.basename(abs_p.rstrip("\\/")) or abs_p), "opened_at": _utc_now_iso()}
+            entry = {"path": abs_p, "name": (name.strip() or os.path.basename(abs_p.rstrip("\\/")) or abs_p)[:120], "opened_at": _utc_now_iso()}
             cur[bucket] = [entry, *[it for it in cur[bucket] if _norm_key(it["path"]) != key]][:MAX_RECENT_ITEMS]
             atomic_write_json(_recent_file(), cur)
         except Exception as exc:
@@ -367,10 +382,11 @@ def record_recent_csv(csv_path: str, name: str = "") -> Dict[str, List[Dict[str,
 
 def remove_recent_item(kind: Literal["project", "csv"], path: str) -> Dict[str, List[Dict[str, Any]]]:
     bucket: Literal["projects", "csvs"] = "projects" if kind == "project" else "csvs"
+    safe_p = validate_local_path_safe(path)
     with _STORE_LOCK:
         cur = _load_recent_raw()
         try:
-            key = _norm_key(os.path.abspath(path))
+            key = _norm_key(safe_p)
             cur[bucket] = [it for it in cur[bucket] if _norm_key(it["path"]) != key]
             atomic_write_json(_recent_file(), cur)
         except Exception as exc:
@@ -394,29 +410,33 @@ def clear_recent_items(kind: Literal["project", "csv", "all"] = "all") -> Dict[s
 
 def configure_user_logging(log_level: Optional[str] = None) -> Optional[str]:
     """为 `solidifyx` 日志器挂载轮转文件日志（`logs/solidifyx_web.log`），不可写时静默降级。"""
-    try:
-        lv_name = str(log_level or load_user_preferences()["server"]["log_level"]).upper()
-        if lv_name not in _LOG_LEVELS:
-            lv_name = "WARNING"
-        lv = getattr(logging, lv_name, logging.WARNING)
-        logs_dir = get_user_logs_dir()
-        os.makedirs(logs_dir, exist_ok=True)
-        log_path = os.path.abspath(os.path.join(logs_dir, "solidifyx_web.log"))
-        pkg_logger = logging.getLogger("solidifyx")
-        pkg_logger.setLevel(min(pkg_logger.level or lv, lv))
-        for h in list(pkg_logger.handlers):
-            if getattr(h, "_solidifyx_user_log", False):
-                if os.path.normcase(getattr(h, "baseFilename", "")) == os.path.normcase(log_path):
-                    h.setLevel(lv)
-                    return log_path
-                pkg_logger.removeHandler(h)
-                h.close()
-        handler = RotatingFileHandler(log_path, maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8")
-        handler.setLevel(lv)
-        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
-        handler._solidifyx_user_log = True  # type: ignore[attr-defined]
-        pkg_logger.addHandler(handler)
-        return log_path
-    except Exception as exc:
-        _logger.warning("挂载用户日志目录失败，已跳过文件日志: %s", exc)
-        return None
+    with _STORE_LOCK:
+        try:
+            lv_name = str(log_level or load_user_preferences()["server"]["log_level"]).upper()
+            if lv_name not in _LOG_LEVELS:
+                lv_name = "WARNING"
+            lv = getattr(logging, lv_name, logging.WARNING)
+            logs_dir = get_user_logs_dir()
+            os.makedirs(logs_dir, exist_ok=True)
+            log_path = os.path.abspath(os.path.join(logs_dir, "solidifyx_web.log"))
+            if os.path.islink(log_path):
+                _logger.warning("拒绝写入符号链接日志文件: %s", log_path)
+                return None
+            pkg_logger = logging.getLogger("solidifyx")
+            pkg_logger.setLevel(lv)
+            for h in list(pkg_logger.handlers):
+                if getattr(h, "_solidifyx_user_log", False):
+                    if os.path.normcase(getattr(h, "baseFilename", "")) == os.path.normcase(log_path):
+                        h.setLevel(lv)
+                        return log_path
+                    pkg_logger.removeHandler(h)
+                    h.close()
+            handler = RotatingFileHandler(log_path, maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8")
+            handler.setLevel(lv)
+            handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+            handler._solidifyx_user_log = True  # type: ignore[attr-defined]
+            pkg_logger.addHandler(handler)
+            return log_path
+        except Exception as exc:
+            _logger.warning("挂载用户日志目录失败，已跳过文件日志: %s", exc)
+            return None
