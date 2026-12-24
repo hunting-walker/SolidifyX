@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import json
+import math
 import os
 import threading
 import time
@@ -11,9 +13,10 @@ import uuid
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, AsyncGenerator, Dict, Generator, List, Optional, Sequence, Tuple
+from typing import Any, AsyncGenerator, Deque, Dict, Generator, List, Optional, Sequence, Tuple
 
 from ..benchmark_runner import DEFAULT_BENCHMARK_SCHEMES, run_ablation_benchmark
+from ..io_utils import validate_project_name
 from ..pipeline import compile_project_from_csv
 from .security import ProjectLockManager
 
@@ -30,6 +33,16 @@ MAX_JOB_EVENTS = 2000
 MAX_SSE_WAITERS_PER_JOB = 16
 
 
+def _sanitize_json_obj(obj: Any) -> Any:
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_obj(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_json_obj(v) for v in obj]
+    return obj
+
+
 # 运行期可回放 SSE 任务对象：事件按追加顺序编号，支持前端断线后按 Last-Event-ID 续传
 @dataclass
 class BuildJob:
@@ -41,10 +54,11 @@ class BuildJob:
     project_name: Optional[str]
     allow_collision: bool
     force_export_all_vectors: bool
-    events: List[Dict[str, Any]] = field(default_factory=list)
-    _sse_lines: List[str] = field(default_factory=list)
+    events: Deque[Dict[str, Any]] = field(default_factory=deque)
+    _sse_lines: Deque[str] = field(default_factory=deque)
     _dropped_events: int = 0
     done: bool = False
+    cancel_event: threading.Event = field(default_factory=threading.Event)
     _cond: threading.Condition = field(default_factory=threading.Condition)
     _async_waiters: List[Tuple[asyncio.AbstractEventLoop, asyncio.Event]] = field(default_factory=list)
 
@@ -55,15 +69,25 @@ class BuildJob:
             except RuntimeError:
                 pass
 
+    def wake_waiters(self) -> None:
+        with self._cond:
+            self._cond.notify_all()
+            self._notify_async_locked()
+
     def push(self, payload: Dict[str, Any]) -> None:
         item = {"ts": _now_ts(), **payload}
+        try:
+            body_json = json.dumps(item, ensure_ascii=False, allow_nan=False)
+        except ValueError:
+            item = _sanitize_json_obj(item)
+            body_json = json.dumps(item, ensure_ascii=False, allow_nan=False)
         with self._cond:
             event_id = self._dropped_events + len(self.events) + 1
             if len(self.events) >= MAX_JOB_EVENTS and payload.get("event") not in ("done", "error", "benchmark_done"):
-                self.events.pop(0)
-                self._sse_lines.pop(0)
+                self.events.popleft()
+                self._sse_lines.popleft()
                 self._dropped_events += 1
-            sse_frame = f"id: {event_id}\ndata: {json.dumps(item, ensure_ascii=False)}\n\n"
+            sse_frame = f"id: {event_id}\ndata: {body_json}\n\n"
             self.events.append(item)
             self._sse_lines.append(sse_frame)
             self._cond.notify_all()
@@ -121,6 +145,20 @@ class BuildJobManager:
     def get(self, job_id: str) -> Optional[BuildJob]:
         with self._lock:
             return self._jobs.get(job_id)
+
+    def cancel(self, job_id: str) -> bool:
+        job = self.get(job_id)
+        if job is None:
+            return False
+        job.cancel_event.set()
+        job.wake_waiters()
+        return True
+
+    def wake_all_sse(self) -> None:
+        with self._lock:
+            jobs = list(self._jobs.values())
+        for j in jobs:
+            j.wake_waiters()
 
     def start_build(
         self,
@@ -188,19 +226,16 @@ class BuildJobManager:
                 job.push(evt)
 
         try:
-            proj_name = job.project_name or os.path.splitext(os.path.basename(job.csv_path))[0]
+            proj_name = validate_project_name(
+                job.project_name or os.path.splitext(os.path.basename(job.csv_path))[0]
+            )
             target_dir = os.path.abspath(os.path.join(job.output_root, proj_name))
-            csv_lock = (
-                self._project_locks.lock_for(job.csv_path)
-                if self._project_locks is not None
-                else nullcontext()
-            )
             lock_ctx = (
-                self._project_locks.lock_for(target_dir)
+                self._project_locks.acquire_many([job.csv_path, target_dir])
                 if self._project_locks is not None
                 else nullcontext()
             )
-            with csv_lock, lock_ctx:
+            with lock_ctx:
                 res = compile_project_from_csv(
                     csv_path=job.csv_path,
                     output_root=job.output_root,
@@ -282,8 +317,9 @@ class BuildJobManager:
 
     def _benchmark_worker(self, job: BuildJob, schemes: Tuple[str, ...]) -> None:
         try:
+            lock_paths = [job.output_root, *([job.csv_path] if job.csv_path else [])]
             out_lock = (
-                self._project_locks.lock_for(job.output_root)
+                self._project_locks.acquire_many(lock_paths)
                 if self._project_locks is not None
                 else nullcontext()
             )
@@ -337,7 +373,7 @@ def iter_sse_events(job: BuildJob, start_cursor: int = 0) -> Generator[str, None
                 cursor = job._dropped_events
             local_start = cursor - job._dropped_events
             if local_start < len(job._sse_lines):
-                frames = job._sse_lines[local_start:]
+                frames = list(job._sse_lines)[local_start:]
                 cursor = job._dropped_events + len(job._sse_lines)
             is_done = job.done and cursor >= (job._dropped_events + len(job._sse_lines))
 
@@ -361,11 +397,15 @@ async def iter_sse_events_async(
     loop = asyncio.get_running_loop()
     wake_ev = asyncio.Event()
     waiter = (loop, wake_ev)
+    limit_reached = False
     with job._cond:
         if len(job._async_waiters) >= MAX_SSE_WAITERS_PER_JOB:
-            yield f"data: {json.dumps({'event': 'error', 'message': '当前任务 SSE 订阅数已达上限'}, ensure_ascii=False)}\n\n"
-            return
-        job._async_waiters.append(waiter)
+            limit_reached = True
+        else:
+            job._async_waiters.append(waiter)
+    if limit_reached:
+        yield f"data: {json.dumps({'event': 'error', 'message': '当前任务 SSE 订阅数已达上限'}, ensure_ascii=False)}\n\n"
+        return
 
     cursor = max(0, int(start_cursor))
     try:
@@ -380,7 +420,7 @@ async def iter_sse_events_async(
                     cursor = job._dropped_events
                 local_start = cursor - job._dropped_events
                 if local_start < len(job._sse_lines):
-                    frames = job._sse_lines[local_start:]
+                    frames = list(job._sse_lines)[local_start:]
                     cursor = job._dropped_events + len(job._sse_lines)
                 is_done = job.done and cursor >= (job._dropped_events + len(job._sse_lines))
 

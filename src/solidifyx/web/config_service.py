@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import os
 from dataclasses import asdict, fields
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
@@ -33,21 +34,56 @@ from .serializers import preview_csv_layout
 
 def _parse_float_seq(raw: Any, default: List[float]) -> List[float]:
     if isinstance(raw, (list, tuple)):
-        vals = [float(x) for x in raw if str(x).strip() != ""]
+        vals: List[float] = []
+        for x in raw:
+            if isinstance(x, bool):
+                raise ValueError(f"数值序列不接受布尔值: {x!r}")
+            if str(x).strip() == "":
+                continue
+            fv = float(x)
+            if not math.isfinite(fv):
+                raise ValueError(f"数值序列包含非有限值: {x!r}")
+            vals.append(fv)
         return vals or list(default)
     if isinstance(raw, str):
         vals = [float(tok.strip()) for tok in raw.split(",") if tok.strip()]
+        if any(not math.isfinite(fv) for fv in vals):
+            raise ValueError(f"数值序列包含非有限值: {raw!r}")
         return vals or list(default)
-    if isinstance(raw, (int, float)):
-        return [float(raw)]
+    if not isinstance(raw, bool) and isinstance(raw, (int, float)):
+        fv = float(raw)
+        if not math.isfinite(fv):
+            raise ValueError(f"数值序列包含非有限值: {raw!r}")
+        return [fv]
+    if isinstance(raw, bool):
+        raise ValueError(f"数值序列不接受布尔值: {raw!r}")
     return list(default)
 
 
 def _parse_int_seq(raw: Any, default: List[int]) -> List[int]:
     if isinstance(raw, (list, tuple)):
-        return [int(float(x)) for x in raw if str(x).strip() != ""]
+        out: List[int] = []
+        for x in raw:
+            if isinstance(x, bool):
+                raise ValueError(f"整数序列不接受布尔值: {x!r}")
+            if str(x).strip() == "":
+                continue
+            fv = float(x)
+            if not math.isfinite(fv) or not fv.is_integer():
+                raise ValueError(f"整数序列包含非整数: {x!r}")
+            out.append(int(fv))
+        return out
     if isinstance(raw, str):
-        return [int(float(tok.strip())) for tok in raw.replace(";", ",").split(",") if tok.strip()]
+        out = []
+        for tok in raw.replace(";", ",").split(","):
+            s = tok.strip()
+            if not s:
+                continue
+            fv = float(s)
+            if not math.isfinite(fv) or not fv.is_integer():
+                raise ValueError(f"整数序列包含非整数: {tok!r}")
+            out.append(int(fv))
+        return out
     return list(default)
 
 
@@ -80,7 +116,10 @@ def _coerce_value(val: Any, default_val: Any, field_name: str) -> Any:
     if isinstance(default_val, float):
         if isinstance(val, bool):
             raise ValueError(f"字段 '{field_name}' 不接受布尔值。")
-        return float(val)
+        fv = float(val)
+        if not math.isfinite(fv):
+            raise ValueError(f"字段 '{field_name}' 必须为有限数值，当前为 {val!r}。")
+        return fv
     return str(val)
 
 
@@ -188,9 +227,9 @@ def save_csv_config_payload(
     disk_parts: List[PartConfig] = []
     for idx, pd in enumerate(parts_data, start=1):
         part = dict_to_part_config(pd, part_id=idx)
-        part.cli_file_path = validate_local_path_safe(resolve_path_against_csv(part.cli_file_path, abs_csv), allow_empty=True)
-        part.support_cli_file_path = validate_local_path_safe(resolve_path_against_csv(part.support_cli_file_path, abs_csv), allow_empty=True)
-        part.override_rules_path = validate_local_path_safe(resolve_path_against_csv(part.override_rules_path, abs_csv), allow_empty=True)
+        part.cli_file_path = validate_local_path_safe(resolve_path_against_csv(part.cli_file_path, abs_csv), required_exts=(".cli",), allow_empty=True)
+        part.support_cli_file_path = validate_local_path_safe(resolve_path_against_csv(part.support_cli_file_path, abs_csv), required_exts=(".cli",), allow_empty=True)
+        part.override_rules_path = validate_local_path_safe(resolve_path_against_csv(part.override_rules_path, abs_csv), required_exts=(".json",), allow_empty=True)
         validate_part_config(part, time_decimal_places=gcfg.time_decimal_places)
         parts.append(part)
 
@@ -252,14 +291,14 @@ def preview_config_layout_payload(
         try:
             part = dict_to_part_config(pd, part_id=idx)
             if csv_path.strip():
-                safe_csv = validate_local_path_safe(csv_path, allow_empty=True)
-                part.cli_file_path = validate_local_path_safe(resolve_path_against_csv(part.cli_file_path, safe_csv), allow_empty=True)
-                part.support_cli_file_path = validate_local_path_safe(resolve_path_against_csv(part.support_cli_file_path, safe_csv), allow_empty=True)
-                part.override_rules_path = validate_local_path_safe(resolve_path_against_csv(part.override_rules_path, safe_csv), allow_empty=True)
+                safe_csv = validate_local_path_safe(csv_path, required_exts=(".csv",), allow_empty=True)
+                part.cli_file_path = validate_local_path_safe(resolve_path_against_csv(part.cli_file_path, safe_csv), required_exts=(".cli",), allow_empty=True)
+                part.support_cli_file_path = validate_local_path_safe(resolve_path_against_csv(part.support_cli_file_path, safe_csv), required_exts=(".cli",), allow_empty=True)
+                part.override_rules_path = validate_local_path_safe(resolve_path_against_csv(part.override_rules_path, safe_csv), required_exts=(".json",), allow_empty=True)
             else:
-                validate_local_path_safe(part.cli_file_path, allow_empty=True)
-                validate_local_path_safe(part.support_cli_file_path, allow_empty=True)
-                validate_local_path_safe(part.override_rules_path, allow_empty=True)
+                part.cli_file_path = validate_local_path_safe(part.cli_file_path, required_exts=(".cli",), allow_empty=True)
+                part.support_cli_file_path = validate_local_path_safe(part.support_cli_file_path, required_exts=(".cli",), allow_empty=True)
+                part.override_rules_path = validate_local_path_safe(part.override_rules_path, required_exts=(".json",), allow_empty=True)
             validate_part_config(part, time_decimal_places=td)
             valid_parts.append(part)
         except Exception as exc:
@@ -355,8 +394,8 @@ def generate_doe_grid_payload(
     """基于源零件生成居中无干涉的 `rows × cols` 正交工艺试验矩阵（含支撑外扩包围盒）。"""
     pid0 = max(1, int(start_part_id))
     src = dict_to_part_config(part_data, part_id=pid0)
-    eff_cli = resolve_path_against_csv(src.cli_file_path, csv_path)
-    eff_sup = resolve_path_against_csv(src.support_cli_file_path, csv_path)
+    eff_cli = validate_local_path_safe(resolve_path_against_csv(src.cli_file_path, csv_path), required_exts=(".cli",), allow_empty=True)
+    eff_sup = validate_local_path_safe(resolve_path_against_csv(src.support_cli_file_path, csv_path), required_exts=(".cli",), allow_empty=True)
     fp_xy: Tuple[float, float]
     if src.geometry_source == "cli" and eff_cli and os.path.isfile(eff_cli):
         fp_xy = compute_combined_cli_footprint(eff_cli, eff_sup)

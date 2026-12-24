@@ -28,13 +28,16 @@ def ensure_finite_opt(v: Optional[float]) -> Optional[float]:
     return v
 
 
+_ALL_ZONES = ("contour", "core", "downskin", "upskin", "thinwall", "support")
+
+
 def _validate_polygon_xy(
     pts: Optional[List[Tuple[float, float]]],
 ) -> Optional[List[Tuple[float, float]]]:
     if pts is None:
         return None
-    if len(pts) < 3:
-        raise ValueError("多点折线闭合 ROI 至少需要 3 个顶点。")
+    if len(pts) < 3 or len(pts) > 2048:
+        raise ValueError("多点折线闭合 ROI 顶点数须在 3~2048 之间。")
     for x, y in pts:
         if not (math.isfinite(float(x)) and math.isfinite(float(y))):
             raise ValueError(f"多边形顶点存在非有限坐标: ({x}, {y})。")
@@ -42,10 +45,11 @@ def _validate_polygon_xy(
 
 
 class LayerBatchEditReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     project_dir: str
     part_id: int = Field(ge=1)
     layer_num: int = Field(ge=1)
-    vec_ids: List[int] = Field(min_length=1)
+    vec_ids: List[int] = Field(min_length=1, max_length=50_000)
     power_mode: EditMode = "keep"
     power_val: float = 0.0
     power_end_val: float = 0.0
@@ -62,6 +66,8 @@ class LayerBatchEditReq(BaseModel):
 
     @model_validator(mode="after")
     def _check_finite(self) -> "LayerBatchEditReq":
+        if any(v < 1 for v in self.vec_ids):
+            raise ValueError("vec_ids 中所有编号必须 >= 1。")
         for fv in (
             self.power_val,
             self.power_end_val,
@@ -72,6 +78,10 @@ class LayerBatchEditReq(BaseModel):
             self.direction_angle_deg,
         ):
             ensure_finite_opt(fv)
+        if self.power_mode != "keep" and (self.power_val < 0.0 or (self.power_mode == "ramp" and self.power_end_val < 0.0)):
+            raise ValueError("power_mode != 'keep' 时功率参数必须 >= 0。")
+        if self.speed_mode != "keep" and (self.speed_val <= 0.0 or (self.speed_mode == "ramp" and self.speed_end_val <= 0.0)):
+            raise ValueError("speed_mode != 'keep' 时速度/驻留参数必须 > 0。")
         return self
 
 
@@ -100,7 +110,7 @@ class RoiOverrideRuleReq(BaseModel):
     direction_angle_deg: float = 0.0
     reverse_order: bool = False
     enabled: Optional[bool] = None
-    note: str = ""
+    note: str = Field(default="", max_length=500)
 
     @field_validator("polygon_xy_mm")
     @classmethod
@@ -111,6 +121,9 @@ class RoiOverrideRuleReq(BaseModel):
     def _check_roi(self) -> "RoiOverrideRuleReq":
         if self.layer_start > self.layer_end:
             raise ValueError(f"ROI 层区间非法: layer_start={self.layer_start} > layer_end={self.layer_end}")
+        bad_z = [z for z in self.zones if z not in _ALL_ZONES]
+        if bad_z:
+            raise ValueError(f"ROI zones 包含非法分区: {bad_z}")
         for fv in (
             self.xmin_mm,
             self.xmax_mm,
@@ -131,11 +144,11 @@ class RoiOverrideRuleReq(BaseModel):
 class LayerTemplateRuleReq(BaseModel):
     model_config = ConfigDict(extra="forbid")
     part_id: int = Field(ge=1)
-    source_layer: int = Field(ge=1)
+    source_layer: int = Field(ge=1, le=1_000_000)
     target_layer_start: int = Field(ge=1, le=1_000_000)
     target_layer_end: int = Field(ge=1, le=1_000_000)
     match_by: TemplateMatchBy = "vec_id"
-    match_vec_ids: List[int] = []
+    match_vec_ids: List[int] = Field(default_factory=list, max_length=50_000)
     match_zone: Optional[str] = None
     bbox_mm: Optional[Tuple[float, float, float, float]] = None
     layer_parity: LayerParity = "all"
@@ -151,7 +164,7 @@ class LayerTemplateRuleReq(BaseModel):
     direction_angle_deg: float = 0.0
     reverse_order: bool = False
     enabled: Optional[bool] = None
-    note: str = ""
+    note: str = Field(default="", max_length=500)
 
     @field_validator("bbox_mm")
     @classmethod
@@ -167,6 +180,10 @@ class LayerTemplateRuleReq(BaseModel):
     def _check_tpl(self) -> "LayerTemplateRuleReq":
         if self.target_layer_start > self.target_layer_end:
             raise ValueError(f"模板层区间非法: {self.target_layer_start} > {self.target_layer_end}")
+        if any(v < 1 for v in self.match_vec_ids):
+            raise ValueError("match_vec_ids 中所有编号必须 >= 1。")
+        if self.match_zone is not None and self.match_zone not in _ALL_ZONES:
+            raise ValueError(f"模板 match_zone 非法: {self.match_zone}")
         for fv in (
             self.power_w,
             self.speed_or_dwell,
@@ -201,13 +218,13 @@ class RegionStrategyRuleReq(BaseModel):
     power_w: Optional[float] = Field(default=None, ge=0.0)
     speed_mm_s: Optional[float] = Field(default=None, gt=0.0)
     dwell_s: Optional[float] = Field(default=None, gt=0.0, le=SUSPICIOUS_DWELL_MAX_S)
-    line_offset_mm: Optional[float] = Field(default=None, gt=0.0)
-    spot_offset_x_mm: Optional[float] = Field(default=None, gt=0.0)
-    spot_offset_y_mm: Optional[float] = Field(default=None, gt=0.0)
+    line_offset_mm: Optional[float] = Field(default=None, ge=0.005)
+    spot_offset_x_mm: Optional[float] = Field(default=None, ge=0.005)
+    spot_offset_y_mm: Optional[float] = Field(default=None, ge=0.005)
     before_wait_s: Optional[float] = Field(default=None, ge=0.0)
     after_wait_s: Optional[float] = Field(default=None, ge=0.0)
     overlap_mm: Optional[float] = Field(default=None, ge=0.0)
-    note: str = ""
+    note: str = Field(default="", max_length=500)
 
     @field_validator("polygon_xy_mm")
     @classmethod
@@ -243,6 +260,7 @@ class RegionStrategyRuleReq(BaseModel):
 
 
 class RulesApplyReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     project_dir: str
     action: Literal["add_roi", "add_template", "add_region_strategy", "remove_rule", "clear"]
     roi_rule: Optional[RoiOverrideRuleReq] = None

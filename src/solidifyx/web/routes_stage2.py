@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, model_validator
 
+from ..benchmark_runner import resolve_scheme_name
 from ..csv_presets import DEFAULT_PRESET_KEY
 from ..csv_schema import get_config_schema
 from ..io_utils import validate_local_path_safe, validate_project_name
@@ -37,7 +38,7 @@ from .edit_service import (
 )
 from .jobs import BuildJobManager, TooManyJobsError
 from .rules_schemas import LayerBatchEditReq, RulesApplyReq, ensure_finite_opt as _ensure_finite
-from .security import ProjectLockManager
+from .security import ProjectLockManager, to_http_exception as _http_err
 
 MAX_DOE_CELLS = 100
 
@@ -48,14 +49,14 @@ class CliInspectReq(BaseModel):
 
 
 class CliBatchInspectReq(BaseModel):
-    cli_paths: List[str] = []
+    cli_paths: List[str] = Field(default_factory=list, max_length=200)
     directory: Optional[str] = None
 
 
 class InitFromCliReq(BaseModel):
     project_name: str = "solidifyx_project"
     save_dir: str = "output"
-    parts_specs: List[Dict[str, Any]]
+    parts_specs: List[Dict[str, Any]] = Field(max_length=200)
     layout_mode: Literal["keep_magics", "auto_grid", "doe_grid"] = "keep_magics"
     doe_params: Optional[Dict[str, Any]] = None
     preset_key: str = DEFAULT_PRESET_KEY
@@ -67,6 +68,16 @@ class InitFromCliReq(BaseModel):
     gap_x_mm: float = 5.0
     gap_y_mm: float = 5.0
 
+    @model_validator(mode="after")
+    def _check_init(self) -> "InitFromCliReq":
+        if not self.plate_xy_mm or any(not math.isfinite(float(x)) or float(x) <= 0.0 for x in self.plate_xy_mm[:2]):
+            raise ValueError("plate_xy_mm 必须为正有限数值。")
+        if not math.isfinite(self.gap_x_mm) or self.gap_x_mm < 0.0 or not math.isfinite(self.gap_y_mm) or self.gap_y_mm < 0.0:
+            raise ValueError("gap_x_mm / gap_y_mm 必须为非负有限数值。")
+        if self.layer_thickness_um is not None and (not math.isfinite(self.layer_thickness_um) or self.layer_thickness_um <= 0.0):
+            raise ValueError("layer_thickness_um 必须为正有限数值。")
+        return self
+
 
 class CsvPathOnlyReq(BaseModel):
     csv_path: str
@@ -75,14 +86,14 @@ class CsvPathOnlyReq(BaseModel):
 class SaveCsvConfigReq(BaseModel):
     csv_path: str
     global_config: Dict[str, Any]
-    parts: List[Dict[str, Any]]
+    parts: List[Dict[str, Any]] = Field(max_length=200)
     path_mode: Literal["relative", "absolute"] = "relative"
 
 
 class PreviewLayoutReq(BaseModel):
     csv_path: str = ""
     global_config: Dict[str, Any]
-    parts: List[Dict[str, Any]]
+    parts: List[Dict[str, Any]] = Field(max_length=200)
     skip_layout: bool = False
 
 
@@ -119,7 +130,7 @@ class ProjectEvalReq(BaseModel):
 class BenchmarkStartReq(BaseModel):
     output_dir: str = "output/benchmark_web"
     csv_path: Optional[str] = None
-    schemes: Optional[List[str]] = None
+    schemes: Optional[List[str]] = Field(default=None, max_length=8)
 
 
 def build_stage2_router(
@@ -131,15 +142,6 @@ def build_stage2_router(
 
     def _lock(target: str) -> Any:
         return project_locks.acquire_for(target, timeout=2.0) if project_locks is not None else nullcontext()
-
-    def _http_err(exc: Exception) -> HTTPException:
-        if isinstance(exc, FileNotFoundError):
-            return HTTPException(status_code=404, detail=str(exc))
-        if isinstance(exc, PermissionError):
-            return HTTPException(status_code=403, detail=str(exc))
-        if isinstance(exc, TimeoutError):
-            return HTTPException(status_code=409, detail=str(exc))
-        return HTTPException(status_code=400, detail=str(exc))
 
     def _validate_specs_paths(specs: List[Dict[str, Any]]) -> None:
         for spec in specs:
@@ -207,7 +209,14 @@ def build_stage2_router(
                 if r_cnt * c_cnt > MAX_DOE_CELLS:
                     raise ValueError(f"DoE 阵列总数 {r_cnt}x{c_cnt} 超出上限 {MAX_DOE_CELLS} 件。")
             eff_preset, custom_fields = resolve_preset_for_init(req.preset_key)
-            with _lock(os.path.join(safe_dir, f"{safe_name}_config.csv")):
+            cfg_target = os.path.join(safe_dir, f"{safe_name}_config.csv")
+            slices_target = os.path.join(safe_dir, f"{safe_name}_slices")
+            lock_ctx = (
+                project_locks.acquire_many([cfg_target, slices_target], timeout=2.0)
+                if project_locks is not None
+                else nullcontext()
+            )
+            with lock_ctx:
                 res = create_project_from_cli_specs(
                     project_name=safe_name,
                     save_dir=safe_dir,
@@ -262,7 +271,7 @@ def build_stage2_router(
             record_recent_csv(res["csv_path"])
             return res
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _http_err(exc) from exc
 
     @router.post("/api/config/preview-layout")
     def api_config_preview_layout(req: PreviewLayoutReq) -> Dict[str, Any]:
@@ -274,7 +283,7 @@ def build_stage2_router(
                 skip_layout=req.skip_layout,
             )
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _http_err(exc) from exc
 
     @router.post("/api/config/apply-preset")
     def api_config_apply_preset(req: ApplyPresetReq) -> Dict[str, Any]:
@@ -298,7 +307,7 @@ def build_stage2_router(
                 csv_path=req.csv_path,
             )
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _http_err(exc) from exc
 
     @router.post("/api/project/layer/edit")
     def api_project_layer_edit(req: LayerBatchEditReq) -> Dict[str, Any]:
@@ -355,10 +364,8 @@ def build_stage2_router(
                     remove_index=req.remove_index,
                     restore_layers=req.restore_layers,
                 )
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _http_err(exc) from exc
 
     @router.post("/api/metrics/evaluate")
     def api_metrics_evaluate(req: ProjectEvalReq) -> Dict[str, Any]:
@@ -366,16 +373,19 @@ def build_stage2_router(
             safe_proj = validate_local_path_safe(req.project_dir)
             with _lock(safe_proj):
                 return evaluate_project_metrics_payload(safe_proj)
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _http_err(exc) from exc
 
     @router.post("/api/benchmark/start")
     def api_benchmark_start(req: BenchmarkStartReq) -> Dict[str, Any]:
         try:
             safe_out = validate_local_path_safe(req.output_dir or "output/benchmark_web")
             safe_csv = validate_local_path_safe(req.csv_path, required_exts=(".csv",)) if req.csv_path else None
+            eff_schemes = (
+                list(dict.fromkeys(resolve_scheme_name(s) for s in req.schemes))
+                if req.schemes
+                else None
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if safe_csv and not os.path.isfile(safe_csv):
@@ -384,7 +394,7 @@ def build_stage2_router(
             job = job_mgr.start_benchmark(
                 output_dir=safe_out,
                 csv_path=safe_csv,
-                schemes=req.schemes,
+                schemes=eff_schemes,
             )
             return {"job_id": job.job_id}
         except TooManyJobsError as exc:

@@ -37,6 +37,7 @@ from .security import (
     _LOOPBACK_HOSTS,
     _LocalOriginGuardMiddleware,
     _is_allowed_local_origin,
+    to_http_exception as _to_http_exception,
 )
 from .serializers import (
     list_local_fs,
@@ -49,19 +50,6 @@ from .serializers import (
 MAX_LAYER_QUERY_SPAN = 50
 MAX_LAYER_SLICE_BUDGET = 200
 _logger = logging.getLogger(__name__)
-
-
-def _to_http_exception(exc: Exception) -> HTTPException:
-    if isinstance(exc, FileNotFoundError):
-        return HTTPException(status_code=404, detail=str(exc))
-    if isinstance(exc, PermissionError):
-        return HTTPException(status_code=403, detail=str(exc))
-    if isinstance(exc, TimeoutError):
-        return HTTPException(status_code=409, detail=str(exc))
-    if isinstance(exc, ValueError):
-        return HTTPException(status_code=400, detail=str(exc))
-    _logger.exception("Unhandled Web API error")
-    return HTTPException(status_code=500, detail="内部服务错误，请查看服务端日志。")
 
 
 class CsvPathReq(BaseModel):
@@ -125,7 +113,7 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
     _ensure_web_mimetypes()
     cached_version = get_display_version()
     cached_title = get_app_title()
-    app = FastAPI(title=cached_title, version=cached_version)
+    app = FastAPI(title=cached_title, version=cached_version, docs_url=None, redoc_url=None)
     app.state.uvicorn_server = None
     shutdown_event = threading.Event()
     app.state.shutdown_event = shutdown_event
@@ -219,7 +207,7 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
         if job is None:
             raise HTTPException(status_code=404, detail=f"未知编译任务 ID: {job_id}")
         raw_last_id = request.headers.get("last-event-id", "").strip()
-        start_cursor = int(raw_last_id) if (raw_last_id.isascii() and raw_last_id.isdigit()) else 0
+        start_cursor = int(raw_last_id) if (1 <= len(raw_last_id) <= 12 and raw_last_id.isascii() and raw_last_id.isdigit()) else 0
         return StreamingResponse(
             iter_sse_events_async(job, start_cursor=start_cursor, shutdown_event=shutdown_event),
             media_type="text/event-stream",
@@ -240,7 +228,7 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
     @app.get("/api/project/layer")
     def api_project_layer(
         project_dir: str = Query(...),
-        part_id: Optional[int] = Query(default=None),
+        part_id: Optional[int] = Query(default=None, ge=1),
         all_parts: bool = Query(default=False),
         layer_num: int = Query(default=1, ge=1),
         layer_start: Optional[int] = Query(default=None, ge=1),
@@ -251,8 +239,10 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
         active_layer: Optional[int] = Query(default=None, ge=1),
     ) -> Dict[str, Any]:
         try:
+            if (layer_start is None) != (layer_end is None):
+                raise ValueError("layer_start 与 layer_end 必须同时提供或同时省略。")
             safe_dir = validate_local_path_safe(project_dir)
-            with project_locks.lock_for(safe_dir):
+            with project_locks.acquire_for(safe_dir, timeout=2.0):
                 summary = load_project_manifest_light(safe_dir)
                 parts_meta = summary["manifest"].get("parts", {})
                 if all_parts or part_id is None:
@@ -294,12 +284,13 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
 
     @app.post("/api/shutdown")
     def api_shutdown(request: Request) -> Dict[str, str]:
-        client_host = request.client.host if request.client else ""
+        client_host = (request.client.host if request.client else "").lower()
         if client_host not in (_LOOPBACK_HOSTS | {"testclient"}):
             raise HTTPException(status_code=403, detail="仅限本地环回请求退出工作台服务。")
 
         def _trigger_exit() -> None:
             shutdown_event.set()
+            job_mgr.wake_all_sse()
             srv = getattr(app.state, "uvicorn_server", None)
             if srv is not None:
                 srv.should_exit = True

@@ -30,6 +30,7 @@ from ..vector_io import (
     export_layer_vectors_csv,
     import_machine_txt_to_vectors,
     load_edited_vectors_csv,
+    refresh_manifest_layer_summaries,
     save_and_audit_editor_layer,
     scan_project_metadata,
 )
@@ -125,6 +126,7 @@ def batch_edit_layer_vectors(
             vectors,
             time_decimals=gcfg.time_decimal_places,
         )
+        refresh_manifest_layer_summaries(abs_proj, [], exported_vector_csvs=[csv_path])
     return {
         "edited_count": edited_count if rep.passed else 0,
         "applied": bool(rep.passed),
@@ -307,6 +309,9 @@ def apply_project_rule_payload(
     if action == "add_region_strategy":
         if not region_strategy_rule:
             raise ValueError("缺少 region_strategy_rule 参数。")
+        ok, reason = check_project_replan_capability(abs_proj)
+        if not ok:
+            raise ValueError(reason)
         d = _sync_bounds_from_polygon(dict(region_strategy_rule))
         new_reg = RegionStrategyRule(**d)
         new_reg.effective_zones()

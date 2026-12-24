@@ -109,7 +109,7 @@ def list_local_fs(target_path: Optional[str] = None) -> Dict[str, Any]:
                     entries.append({"name": entry.name, "path": full_p, "kind": "dir", "is_project": _is_compiled_project_dir(full_p)})
                 else:
                     try:
-                        size_bytes = entry.stat().st_size
+                        size_bytes = entry.stat(follow_symlinks=False).st_size
                     except OSError:
                         size_bytes = 0
                     entries.append({
@@ -183,11 +183,15 @@ def load_project_manifest_light(project_dir: str) -> Dict[str, Any]:
     if os.path.isfile(manifest_path):
         with open(manifest_path, "r", encoding="utf-8") as f:
             manifest = json.load(f)
+        if not isinstance(manifest, dict):
+            raise ValueError("工程 manifest.json 根节点必须为 JSON 对象。")
     else:
         manifest = _recover_manifest_fallback(abs_proj)
 
     thicks = manifest.get("layer_thickness_um", []) or [30.0]
     total_layers = int(manifest.get("total_layers", len(thicks)))
+    if not (1 <= total_layers <= 200_000):
+        raise ValueError(f"工程 total_layers={total_layers} 超出合法范围 [1, 200000]。")
     layer_z_mm: Dict[str, float] = {}
     cum_z = 0.0
     for lyr in range(1, max(total_layers, 1) + 1):

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from typing import Any, Dict, Literal, Optional
 
-from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Query
+from pydantic import BaseModel, Field
 
+from ..io_utils import validate_local_path_safe
 from ..user_store import (
     clear_recent_items,
+    configure_user_logging,
     delete_user_preset,
     export_preset_bundle,
     get_user_home_dir,
@@ -24,6 +26,7 @@ from ..user_store import (
     save_user_preset,
     update_user_preferences,
 )
+from .security import to_http_exception as _user_http_err
 
 
 class PreferencesPatchReq(BaseModel):
@@ -33,7 +36,7 @@ class PreferencesPatchReq(BaseModel):
 class RecentRecordReq(BaseModel):
     kind: Literal["project", "csv"]
     path: str
-    name: str = ""
+    name: str = Field(default="", max_length=120)
 
 
 class SavePresetReq(BaseModel):
@@ -48,16 +51,6 @@ class SavePresetReq(BaseModel):
 class ImportPresetReq(BaseModel):
     bundle: Dict[str, Any]
     overwrite: bool = False
-
-
-def _user_http_err(exc: Exception) -> HTTPException:
-    if isinstance(exc, FileNotFoundError):
-        return HTTPException(status_code=404, detail=str(exc))
-    if isinstance(exc, FileExistsError):
-        return HTTPException(status_code=409, detail=str(exc))
-    if isinstance(exc, PermissionError):
-        return HTTPException(status_code=403, detail=str(exc))
-    return HTTPException(status_code=400, detail=str(exc))
 
 
 def build_user_router() -> APIRouter:
@@ -77,6 +70,7 @@ def build_user_router() -> APIRouter:
     def api_user_prefs_update(req: PreferencesPatchReq) -> Dict[str, Any]:
         try:
             prefs = update_user_preferences(req.patch)
+            configure_user_logging(prefs["server"]["log_level"])
             return {"preferences": prefs, "saved": True}
         except Exception as exc:
             raise _user_http_err(exc) from exc
@@ -84,17 +78,20 @@ def build_user_router() -> APIRouter:
     @router.post("/api/user/preferences/reset")
     def api_user_prefs_reset() -> Dict[str, Any]:
         try:
-            return {"preferences": reset_user_preferences()}
+            prefs = reset_user_preferences()
+            configure_user_logging(prefs["server"]["log_level"])
+            return {"preferences": prefs}
         except Exception as exc:
             raise _user_http_err(exc) from exc
 
     @router.post("/api/user/recent")
     def api_user_recent_record(req: RecentRecordReq) -> Dict[str, Any]:
         try:
+            safe_p = validate_local_path_safe(req.path)
             rec = (
-                record_recent_project(req.path, name=req.name)
+                record_recent_project(safe_p, name=req.name)
                 if req.kind == "project"
-                else record_recent_csv(req.path, name=req.name)
+                else record_recent_csv(safe_p, name=req.name)
             )
             return {"recent": rec}
         except Exception as exc:
@@ -107,7 +104,8 @@ def build_user_router() -> APIRouter:
     ) -> Dict[str, Any]:
         try:
             if path and kind in ("project", "csv"):
-                rec = remove_recent_item(kind, path)
+                safe_p = validate_local_path_safe(path)
+                rec = remove_recent_item(kind, safe_p)
             else:
                 rec = clear_recent_items(kind)
             return {"recent": rec}
