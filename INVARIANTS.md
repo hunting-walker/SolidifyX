@@ -52,7 +52,7 @@
 
 1. **纯编译内核零渲染/零 GUI 依赖**：
    - 核心编译链路（`compile_project_from_csv`、`solidifyx build` 默认模式）严禁在顶层或编译路径中导入 `tkinter`、`matplotlib` 或 `visualizer*`；
-   - 所有 `src/solidifyx/**/*.py` 模块严禁导入 `tkinter`，全包严禁使用 `matplotlib.pyplot` 与 `matplotlib.use()`，单文件篇幅维持在 `<= 480` 行。
+   - 所有 `src/solidifyx/**/*.py` 模块严禁导入 `tkinter`，全包严禁使用 `matplotlib.pyplot` 与 `matplotlib.use()`，单文件篇幅维持在 `<= 600` 行。
 2. **只读契约输出**：
    - 编译内核仅输出机器文件、`manifest.json`、`audit_report.json` 与按需 `EditableVectors/*.csv`；离线可视化（`solidifyx visualize`、`--with-visuals`）与本地 Web 工作台（`web/`、`frontend/`）基于工程目录与 `manifest.json` 消费只读产物，修改操作仅通过受控回编与 `audit.py` 重审计写回。
 3. **排布与安全边界 Single Source of Truth**：

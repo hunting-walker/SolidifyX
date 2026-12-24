@@ -66,6 +66,9 @@ VECTOR_CSV_COLUMNS: List[str] = [
 _VALID_ZONES = {"contour", "core", "downskin", "upskin", "thinwall", "support"}
 
 
+# === 数值清洗与工程元数据汇总 ===
+
+
 def _parse_bool_flag(raw: str, default: bool = True) -> bool:
     """将 CSV 中的 1/0/true/false/yes/no 解析为布尔值。"""
     s = raw.strip().lower()
@@ -86,6 +89,7 @@ def _clean_coord(val: float, field_name: str = "coord") -> float:
 
 
 def _check_finite(val: float, field_name: str) -> float:
+    """校验浮点参数为有限数值（拒绝 NaN / Inf），失败时抛出带字段名的 `ValueError`。"""
     fval = float(val)
     if not math.isfinite(fval):
         raise ValueError(f"非法非有限浮点值 {field_name}={val!r}")
@@ -158,6 +162,7 @@ def refresh_manifest_layer_summaries(
     for upd in updates:
         key = (int(upd["part_id"]), int(upd["layer_num"]))
         prev = by_key.get(key)
+        # 若本次回编仅源自纯 8 列 .txt（缺失语义 CSV），保留旧 manifest 的 zone_counts 以免分区统计退化为全 core
         if prev and upd.get("_preserve_zone_counts_if_fallback") and prev.get("zone_counts"):
             merged = dict(upd)
             merged.pop("_preserve_zone_counts_if_fallback", None)
@@ -168,6 +173,7 @@ def refresh_manifest_layer_summaries(
             cleaned.pop("_preserve_zone_counts_if_fallback", None)
             by_key[key] = cleaned
     manifest["layers"] = [by_key[k] for k in sorted(by_key.keys())]
+    # 按大小写不敏感路径合并去重，并统一以相对工程根目录路径持久化
     if exported_vector_csvs:
         abs_proj = os.path.abspath(project_dir)
         existing_abs = [
@@ -184,7 +190,11 @@ def refresh_manifest_layer_summaries(
     atomic_write_json(manifest_path, manifest)
 
 
+# === 可编辑 CSV 导出/回编与机器 TXT 反解 ===
+
+
 def _clean_float(val: float, decimals: int, field_name: str) -> str:
+    """按定点小数位格式化非坐标数值并消除 `-0.000` 负零输出。"""
     fv = _check_finite(val, field_name)
     if abs(fv) <= 0.5 * (10.0 ** (-decimals)):
         fv = 0.0
@@ -285,6 +295,7 @@ def load_edited_vectors_csv(
                 island_id=int(float(row.get("island_id") or 0)),
                 round_id=int(float(row.get("round_id") or 0)),
             )
+            # keep_disabled=True 保留原始 reverse_dir 供交互编辑无损往返；回编编译态直接对调端点
             sort_keys.append((raw_order, vid, vec if keep_disabled else vec.with_applied_direction()))
 
     sort_keys.sort(key=lambda item: (item[0], item[1]))
@@ -328,6 +339,9 @@ def import_machine_txt_to_vectors(txt_path: str) -> List[ScanVector]:
                 is_spot=is_spot, zone="core", vec_id=line_no, exec_order=line_no,
             ))
     return vectors
+
+
+# === 工程元数据扫描与暂存预审计写回 ===
 
 
 def scan_project_metadata(project_dir: str) -> Tuple[GlobalConfig, Dict[int, float], Dict[int, List[int]]]:
@@ -395,6 +409,7 @@ def save_and_audit_editor_layer(
     ordered = sorted([v for v in vectors if v.enabled], key=lambda item: (item.exec_order, item.vec_id))
     active = [v.with_applied_direction() for v in ordered]
     if standalone_mode:
+        # 两阶段安全写回：先在临时目录预审单层协议，全部通过后再由 FileRollbackGuard 事务性覆写原文件
         with tempfile.TemporaryDirectory(prefix="sfx_stage_") as tmp_dir:
             tmp_txt = os.path.join(tmp_dir, os.path.basename(standalone_txt_path) or "layer.txt")
             write_layer_txt(tmp_txt, active, global_cfg=global_cfg, min_spot_dwell_s=0.000050)
@@ -427,6 +442,7 @@ def save_and_audit_editor_layer(
     bp_hx = (float(global_cfg.base_plate_x_mm) / 2.0) if global_cfg.base_plate_x_mm > 0 else None
     bp_hy = (float(global_cfg.base_plate_y_mm) / 2.0) if global_cfg.base_plate_y_mm > 0 else None
 
+    # 两阶段安全写回：先在临时目录预审单层协议，全部通过后再由 FileRollbackGuard 事务性覆写原文件
     with tempfile.TemporaryDirectory(prefix="sfx_stage_") as tmp_dir:
         tmp_txt = os.path.join(tmp_dir, os.path.basename(txt_path))
         write_layer_txt(

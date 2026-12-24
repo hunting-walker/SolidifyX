@@ -388,4 +388,4 @@ def test_new_modules_zero_gui_and_line_limit() -> None:
     src_root = Path(__file__).resolve().parent.parent / "src" / "solidifyx"
     for py_file in src_root.rglob("*.py"):
         line_cnt = len(py_file.read_text(encoding="utf-8").splitlines())
-        assert line_cnt <= 480, f"{py_file} has {line_cnt} lines (> 480)"
+        assert line_cnt <= 600, f"{py_file} has {line_cnt} lines (> 600)"

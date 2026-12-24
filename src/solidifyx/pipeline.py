@@ -117,7 +117,15 @@ def build_project_from_csv(
     conflict_report = prepared.conflict_report
 
     if on_progress is not None:
-        on_progress({"event": "layout", "has_severe_collision": conflict_report.has_severe_collision, "summary": conflict_report.format_summary(), "floating_z_warning": prepared.floating_z_warning, "elapsed_s": round(time.perf_counter() - t_start, 3)})
+        on_progress(
+            {
+                "event": "layout",
+                "has_severe_collision": conflict_report.has_severe_collision,
+                "summary": conflict_report.format_summary(),
+                "floating_z_warning": prepared.floating_z_warning,
+                "elapsed_s": round(time.perf_counter() - t_start, 3),
+            }
+        )
 
     generated_plots: List[str] = []
     overview_path = ""
@@ -129,8 +137,17 @@ def build_project_from_csv(
         generated_plots.append(overview_path)
 
     if conflict_report.has_severe_collision and not allow_collision:
-        return {"aborted": True, "project_dir": project_dir, "laser1_dir": laser1_dir, "global_cfg": global_cfg, "conflict_report": conflict_report, "placements": placements, "overview_path": overview_path}
+        return {
+            "aborted": True,
+            "project_dir": project_dir,
+            "laser1_dir": laser1_dir,
+            "global_cfg": global_cfg,
+            "conflict_report": conflict_report,
+            "placements": placements,
+            "overview_path": overview_path,
+        }
 
+    # 按零件收集覆盖规则；多零件共用同一规则 JSON 时通过 seen_rule_paths 去重，避免工程级持久化重复叠加
     rulesets_by_pid: Dict[int, Optional[OverrideRuleSet]] = {}
     eff_part_configs: List[Any] = []
     merged_region_rules: List[Any] = []
@@ -153,18 +170,28 @@ def build_project_from_csv(
             rulesets_by_pid[p.part_id] = None
             eff_part_configs.append(p)
 
-    write_global_and_position_files(project_dir=project_dir, global_cfg=global_cfg, part_configs=eff_part_configs, placements=placements, effective_thickness_um=eff_thick)
+    write_global_and_position_files(
+        project_dir=project_dir,
+        global_cfg=global_cfg,
+        part_configs=eff_part_configs,
+        placements=placements,
+        effective_thickness_um=eff_thick,
+    )
     # 始终保留未升格的原始配置快照，确保删除 region_strategy 规则后可无损还原 pure_scan_mode
     save_project_source_snapshot(project_dir, global_cfg, part_configs)
     proj_rules_path = os.path.join(project_dir, "override_rules.json")
     if merged_region_rules or merged_roi_rules or merged_tpl_rules:
         save_override_ruleset(
-            OverrideRuleSet(roi_rules=merged_roi_rules, template_rules=merged_tpl_rules, region_strategy_rules=merged_region_rules),
+            OverrideRuleSet(
+                roi_rules=merged_roi_rules,
+                template_rules=merged_tpl_rules,
+                region_strategy_rules=merged_region_rules,
+            ),
             proj_rules_path,
         )
     elif os.path.exists(proj_rules_path):
         os.remove(proj_rules_path)
-    # 清理同名输出目录下可能残留的旧层轨迹、旧导出 CSV 与旧离线可视化文件
+    # 清理同名输出目录下可能残留的旧层轨迹、旧导出 CSV 与旧离线可视化文件（保留刚生成的排布总览图）
     if os.path.isdir(laser1_dir):
         for name in os.listdir(laser1_dir):
             if _LAYER_TXT_RE.match(name):
@@ -225,21 +252,57 @@ def build_project_from_csv(
 
         part_region_rules = override_ruleset.region_strategy_rules if override_ruleset is not None else ()
         for layer_num in range(placement.layer_start, placement.layer_end + 1):
+            # 仅在需要输出空跳对比图的关键层才保存优化前轨迹快照，节省大件内存
             need_raw = generate_visuals and layer_num in plot_layers and part.switch_create_jump_view == 1
             if part.geometry_source == "cli":
                 assert entity_window is not None
-                plan_res = plan_single_cli_layer(entity_window=entity_window, entity_spans=entity_layer_maps[pid], part_cfg=part, layer_num=layer_num, effective_thickness_um=eff_thick, local_shift_xy_mm=placement.local_shift_xy_mm, support_index=support_indices.get(pid), support_spans=support_layer_maps.get(pid), support_window=support_window, time_decimals=global_cfg.time_decimal_places, collect_raw_snapshot=need_raw, region_rules=part_region_rules)
+                plan_res = plan_single_cli_layer(
+                    entity_window=entity_window,
+                    entity_spans=entity_layer_maps[pid],
+                    part_cfg=part,
+                    layer_num=layer_num,
+                    effective_thickness_um=eff_thick,
+                    local_shift_xy_mm=placement.local_shift_xy_mm,
+                    support_index=support_indices.get(pid),
+                    support_spans=support_layer_maps.get(pid),
+                    support_window=support_window,
+                    time_decimals=global_cfg.time_decimal_places,
+                    collect_raw_snapshot=need_raw,
+                    region_rules=part_region_rules,
+                )
             else:
-                plan_res = plan_single_rect_layer(part, layer_num, time_decimals=global_cfg.time_decimal_places, collect_raw_snapshot=need_raw, region_rules=part_region_rules)
+                plan_res = plan_single_rect_layer(
+                    part,
+                    layer_num,
+                    time_decimals=global_cfg.time_decimal_places,
+                    collect_raw_snapshot=need_raw,
+                    region_rules=part_region_rules,
+                )
 
             layer_vectors = plan_res.vectors
             if override_ruleset is not None:
-                apply_ruleset_to_layer(layer_vectors, part_id=pid, layer_num=layer_num, ruleset=override_ruleset, min_spot_dwell_s=part.min_spot_dwell_s, time_decimals=global_cfg.time_decimal_places)
+                apply_ruleset_to_layer(
+                    layer_vectors,
+                    part_id=pid,
+                    layer_num=layer_num,
+                    ruleset=override_ruleset,
+                    min_spot_dwell_s=part.min_spot_dwell_s,
+                    time_decimals=global_cfg.time_decimal_places,
+                )
 
-            ordered_vecs = sorted([v for v in layer_vectors if v.enabled], key=lambda item: (item.exec_order, item.vec_id))
+            ordered_vecs = sorted(
+                [v for v in layer_vectors if v.enabled],
+                key=lambda item: (item.exec_order, item.vec_id),
+            )
             active_txt_vectors = [v.with_applied_direction() for v in ordered_vecs]
             txt_path = os.path.join(laser1_dir, f"laser_1_part_{pid}_layer_{layer_num}.txt")
-            write_layer_txt(txt_path, active_txt_vectors, global_cfg=global_cfg, min_spot_dwell_s=part.min_spot_dwell_s, pure_scan_mode=part.pure_scan_mode)
+            write_layer_txt(
+                txt_path,
+                active_txt_vectors,
+                global_cfg=global_cfg,
+                min_spot_dwell_s=part.min_spot_dwell_s,
+                pure_scan_mode=part.pure_scan_mode,
+            )
             summary_item = summarize_layer_vectors(pid, layer_num, layer_vectors, active_txt_vectors)
             layer_summaries.append(summary_item)
             done_layer_tasks += 1
@@ -283,8 +346,22 @@ def build_project_from_csv(
         html_path = os.path.join(vis_dir, "Interactive_3D_Preview.html")
         generated_plots.append(render_3d_interactive_html(project_dir, out_path=html_path))
 
-    manifest_path = write_project_manifest(project_dir=project_dir, global_cfg=global_cfg, part_configs=eff_part_configs, placements=placements, effective_thickness_um=eff_thick, conflict_report=conflict_report, layer_summaries=layer_summaries, exported_vector_csvs=exported_vector_csvs)
-    audit_report = audit_project_directory(project_dir=project_dir, base_plate_x_mm=global_cfg.base_plate_x_mm, base_plate_y_mm=global_cfg.base_plate_y_mm, min_spot_dwell_by_part={p.part_id: p.min_spot_dwell_s for p in eff_part_configs})
+    manifest_path = write_project_manifest(
+        project_dir=project_dir,
+        global_cfg=global_cfg,
+        part_configs=eff_part_configs,
+        placements=placements,
+        effective_thickness_um=eff_thick,
+        conflict_report=conflict_report,
+        layer_summaries=layer_summaries,
+        exported_vector_csvs=exported_vector_csvs,
+    )
+    audit_report = audit_project_directory(
+        project_dir=project_dir,
+        base_plate_x_mm=global_cfg.base_plate_x_mm,
+        base_plate_y_mm=global_cfg.base_plate_y_mm,
+        min_spot_dwell_by_part={p.part_id: p.min_spot_dwell_s for p in eff_part_configs},
+    )
     if on_progress is not None:
         on_progress({
             "event": "audit",
@@ -332,15 +409,40 @@ def _render_layer_visuals(
 
     pid = part.part_id
     if part.switch_create_local_view == 1:
-        generated_plots.append(render_layer_heatmap(layer_vectors, pid, layer_num, os.path.join(vis_dir, f"Power_Speed_Heatmap_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi))
+        generated_plots.append(
+            render_layer_heatmap(
+                layer_vectors, pid, layer_num,
+                os.path.join(vis_dir, f"Power_Speed_Heatmap_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi,
+            )
+        )
     if part.switch_create_zone_view == 1 and plan_res.zones is not None:
-        generated_plots.append(render_zone_partition(plan_res.zones, plan_res.thinwall_vectors, pid, layer_num, os.path.join(vis_dir, f"Zone_Partition_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi))
+        generated_plots.append(
+            render_zone_partition(
+                plan_res.zones, plan_res.thinwall_vectors, pid, layer_num,
+                os.path.join(vis_dir, f"Zone_Partition_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi,
+            )
+        )
     if part.switch_create_jump_view == 1:
-        generated_plots.append(render_jump_comparison(plan_res.raw_unoptimized_vectors, layer_vectors, pid, layer_num, os.path.join(vis_dir, f"Jump_Comparison_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi))
+        generated_plots.append(
+            render_jump_comparison(
+                plan_res.raw_unoptimized_vectors, layer_vectors, pid, layer_num,
+                os.path.join(vis_dir, f"Jump_Comparison_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi,
+            )
+        )
     if part.switch_create_vector_id_view == 1 and (layer_num in export_layers or layer_num == layer_start):
-        generated_plots.append(render_vector_id_map(layer_vectors, pid, layer_num, os.path.join(vis_dir, f"Vector_ID_Map_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi))
+        generated_plots.append(
+            render_vector_id_map(
+                layer_vectors, pid, layer_num,
+                os.path.join(vis_dir, f"Vector_ID_Map_Part_{pid}_Layer_{layer_num}.png"), dpi=dpi,
+            )
+        )
     if part.switch_create_animation == 1 and (layer_num in export_layers or layer_num == layer_start):
-        generated_plots.append(render_scan_animation(active_txt_vectors, pid, layer_num, os.path.join(vis_dir, f"Scan_Animation_Part_{pid}_Layer_{layer_num}.gif"), dpi=min(dpi, 150)))
+        generated_plots.append(
+            render_scan_animation(
+                active_txt_vectors, pid, layer_num,
+                os.path.join(vis_dir, f"Scan_Animation_Part_{pid}_Layer_{layer_num}.gif"), dpi=min(dpi, 150),
+            )
+        )
 
 
 def _load_global_cfg_from_project(project_dir: str) -> Tuple[GlobalConfig, Dict[str, Any]]:
@@ -422,6 +524,7 @@ def recompile_edited_vectors(
     }
     bp_hx = (global_cfg.base_plate_x_mm / 2.0) if global_cfg.base_plate_x_mm > 0 else None
     bp_hy = (global_cfg.base_plate_y_mm / 2.0) if global_cfg.base_plate_y_mm > 0 else None
+    # 阶段 1：先在临时目录写出全部目标层并执行单层预审计，任一失败绝不触碰原工程目录
     staged: List[Tuple[int, int, str, List[ScanVector], List[ScanVector], float, str]] = []
     with tempfile.TemporaryDirectory(prefix="sfx_recomp_") as tmp_dir:
         for csv_file in targets:
@@ -450,6 +553,7 @@ def recompile_edited_vectors(
             if not pre_rep.passed:
                 return {"project_dir": project_dir, "recompiled_files": [], "audit_report": pre_rep}
             staged.append((pid, lyr, os.path.join(laser1_dir, f"laser_1_part_{pid}_layer_{lyr}.txt"), raw_vectors, edited_vecs, min_dwell, pure_mode))
+    # 阶段 2：在 FileRollbackGuard 事务保护下批量写回并执行全目录协议审计；通过后才刷新可视化图
     abs_proj = os.path.abspath(project_dir)
     guard_meta = [os.path.join(abs_proj, "manifest.json"), os.path.join(abs_proj, "audit_report.json"), os.path.join(vis_dir, "audit_report.json")]
     with FileRollbackGuard("recompile_csv") as guard:
