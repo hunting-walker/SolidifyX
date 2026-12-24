@@ -120,6 +120,7 @@ def _prune_voronoi_spurs(
     clearance: Dict[int, float] = {}
 
     def _radius(vid: int) -> float:
+        """缓存计算 Voronoi 顶点 `vid` 到多边形边界的最大内切圆半径。"""
         if vid not in clearance:
             clearance[vid] = float(boundary.distance(Point(float(verts[vid, 0]), float(verts[vid, 1]))))
         return clearance[vid]
@@ -182,6 +183,7 @@ def _extract_ordered_chains(
     chains: List[Tuple[List[Tuple[float, float]], bool, bool]] = []
 
     def _edge_key(a: int, b: int) -> Tuple[int, int]:
+        """无向图边规范键（小端在前）。"""
         return (a, b) if a < b else (b, a)
 
     def _trace_chain(start: int, nxt: int) -> List[int]:

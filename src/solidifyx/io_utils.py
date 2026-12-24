@@ -22,6 +22,7 @@ def _replace_with_retry(src: str, dst: str, retries: int = 5) -> None:
                 raise
             time.sleep(0.02 * (attempt + 1))
 
+# Windows 保留设备名与非法路径字符集合（即使带扩展名如 CON.csv 也会在 Windows 下异常）
 _WINDOWS_RESERVED_STEMS = {
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{i}" for i in range(1, 10)),
@@ -84,6 +85,7 @@ def validate_local_path_safe(
     if os.name == "nt" and ":" in tail:
         raise ValueError(f"出于本地安全策略，禁止访问 NTFS 备用数据流路径: '{raw}'")
 
+    # 拦截符号链接或目录联接把合法本地路径重定向到 UNC 或 NTFS 备用数据流
     real_p = os.path.realpath(abs_p)
     if real_p != abs_p:
         r_drive, r_tail = os.path.splitdrive(real_p)

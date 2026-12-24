@@ -10,6 +10,7 @@ from typing import Literal, Optional, Sequence, Tuple
 from .cli_loader import inspect_cli_summary
 from .io_utils import validate_local_path_safe
 
+# 基板自动推荐的标准尺寸档位（单位：mm）
 _PLATE_TIERS_MM: Tuple[float, ...] = (120.0, 150.0, 200.0, 250.0, 300.0, 400.0, 500.0)
 
 
@@ -23,6 +24,7 @@ def resolve_path_against_csv(raw_path: str, csv_path: str = "") -> str:
     slash_norm = cleaned.replace("/", "\\")
     if slash_norm.startswith("\\\\"):
         raise ValueError(f"出于本地安全策略，禁止访问 UNC/设备命名空间路径: '{cleaned}'")
+    # 盘符相对路径（如 "C:foo.cli"）依赖进程当前盘工作目录，存在歧义，强制拒绝
     has_drive = len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha()
     is_drive_abs = has_drive and len(cleaned) >= 3 and cleaned[2] in ("\\", "/")
     if has_drive and not is_drive_abs:
@@ -157,6 +159,7 @@ def recommend_plate_xy_mm(bounds_list: Sequence[Tuple[float, float, float, float
         return [100.0, 100.0]
 
     def _pick_tier(req: float) -> float:
+        """为所需跨度加 4mm 工艺余量后向上取最接近的标准基板档位。"""
         need = req + 4.0
         for tier in _PLATE_TIERS_MM:
             if tier >= need:

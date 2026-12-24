@@ -224,6 +224,7 @@ def evaluate_compiled_project(
                     short_sub_cnt += 1
                 line_energies.append(v.power_w / max(v.speed_or_dwell, 1e-6))
 
+                # 维度 3：近距反向折返（间隔 < 0.25mm 且夹角 > 90°）若等效间隔低于热弛豫阈值则记为热点风险
                 if idx > 0 and not vecs[idx - 1].is_spot:
                     prev = vecs[idx - 1]
                     _, _, px2, py2 = prev.effective_endpoints()

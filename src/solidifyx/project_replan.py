@@ -171,6 +171,7 @@ def replan_project_layers(
     bp_hx = (global_cfg.base_plate_x_mm / 2.0) if global_cfg.base_plate_x_mm > 0 else None
     bp_hy = (global_cfg.base_plate_y_mm / 2.0) if global_cfg.base_plate_y_mm > 0 else None
 
+    # 1) 计算纯扫模式（full_spot/full_line）是否因跨模式区域策略而需晋升为 adaptive
     eff_parts: List[PartConfig] = []
     promoted_parts: List[int] = []
     warnings: List[str] = []
@@ -187,6 +188,7 @@ def replan_project_layers(
             if msg:
                 warnings.append(msg)
 
+    # 2) 解析受影响的目标层集合：优先采用调用方指定层，否则仅重编区域规则命中的层
     targets: Dict[int, List[int]] = {}
     if target_layers_by_part is not None:
         for pid, lyrs in target_layers_by_part.items():
@@ -240,6 +242,7 @@ def replan_project_layers(
             "promoted_parts": promoted_parts if rep.passed else [], "audit_report": rep,
         }
 
+    # 3) 在临时目录暂存重编结果并逐层预审计；任一失败均不触碰原工程磁盘文件
     staged: List[Tuple[str, Optional[str], List[ScanVector], List[ScanVector], float, str, int, int]] = []
     stage_errors: List[str] = []
     replanned_keys: Set[Tuple[int, int]] = set()
@@ -365,6 +368,7 @@ def replan_project_layers(
             "audit_report": failed_rep,
         }
 
+    # 4) 全部预审计通过后进入回滚事务，原子写回层文件、CSV、manifest 与审计报告
     owns_guard = tx_guard is None
     guard = FileRollbackGuard("replan") if owns_guard else tx_guard
     try:

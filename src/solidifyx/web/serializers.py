@@ -22,6 +22,7 @@ from ..user_store import load_user_preferences
 from ..vector_io import import_machine_txt_to_vectors, load_edited_vectors_csv
 from ..version_info import get_resource_root
 
+# 轨迹分区名称与前端 Compact TypedArray 整型编码的双向映射（须与前端 types.ts 一致）
 _TXT_LAYER_RE = re.compile(r"^laser_1_part_(\d+)_layer_(\d+)\.txt$")
 ZONE_CODES: Dict[str, int] = {
     "contour": 0,
@@ -35,12 +36,14 @@ CODE_TO_ZONE: List[str] = ["contour", "core", "downskin", "upskin", "thinwall", 
 
 
 def _is_compiled_project_dir(path: str) -> bool:
+    """判断目录是否具备最小已编译工程结构（`layer_setting.txt` 与 `laser1/`）。"""
     return os.path.isfile(os.path.join(path, "layer_setting.txt")) and os.path.isdir(
         os.path.join(path, "laser1")
     )
 
 
 def _list_windows_drives() -> List[str]:
+    """通过 Win32 `GetLogicalDrives` 枚举可用盘符，失败时回退逐字母探测。"""
     try:
         bitmask = ctypes.windll.kernel32.GetLogicalDrives()
         if bitmask:
@@ -108,6 +111,7 @@ def list_local_fs(target_path: Optional[str] = None) -> Dict[str, Any]:
                 if is_dir:
                     entries.append({"name": entry.name, "path": full_p, "kind": "dir", "is_project": _is_compiled_project_dir(full_p)})
                 else:
+                    # 禁用符号链接跟随读取文件大小，避免悬空/网络链接引发异常或探测泄露
                     try:
                         size_bytes = entry.stat(follow_symlinks=False).st_size
                     except OSError:
@@ -190,6 +194,7 @@ def load_project_manifest_light(project_dir: str) -> Dict[str, Any]:
 
     thicks = manifest.get("layer_thickness_um", []) or [30.0]
     total_layers = int(manifest.get("total_layers", len(thicks)))
+    # 防御损坏或手工篡改的超大 total_layers 导致下方层号映射循环耗尽内存
     if not (1 <= total_layers <= 200_000):
         raise ValueError(f"工程 total_layers={total_layers} 超出合法范围 [1, 200000]。")
     layer_z_mm: Dict[str, float] = {}

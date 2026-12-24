@@ -1,3 +1,6 @@
+/**
+ * 视口底部轨迹回放控制条（单层/全层连续播放、倍速切换、进度拖动与重置）。
+ */
 import React from "react";
 import type { StackMode } from "../../types";
 import { IconLayers, IconPause, IconPlay, IconRotateCcw } from "../Icons";

@@ -1,3 +1,6 @@
+/**
+ * 支持输入态草稿缓冲的受控数值框：允许清空/输入负号小数点，失焦或回车时再按上下界提交。
+ */
 import React, { useEffect, useRef, useState } from "react";
 
 export interface DraftNumberInputProps {

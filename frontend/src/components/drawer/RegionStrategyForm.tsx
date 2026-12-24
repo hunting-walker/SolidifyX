@@ -1,3 +1,6 @@
+/**
+ * 局部区域填充策略重规划表单（线扫 / 矩形或蜂窝点熔 / 内外回形线、角度与搭接控制）。
+ */
 import React, { useState } from "react";
 import { applyProjectRule } from "../../api";
 import type {

@@ -40,6 +40,7 @@ from .models import (
 
 
 def _fmt_float_list(vals: Sequence[float]) -> str:
+    """将浮点序列格式化为逗号分隔的紧凑十进制字符串（保留至 12 位有效数字）。"""
     return ", ".join(f"{v:.12g}" for v in vals)
 
 
@@ -226,6 +227,7 @@ def clone_part_as_doe_grid(
     pitch_x = max(w_mm, 0.5) + max(gap_x_mm, 0.0)
     pitch_y = max(h_mm, 0.5) + max(gap_y_mm, 0.0)
 
+    # 基板坐标按居中阵列公式对称布置；行方向递增功率，列方向递增速度或点熔驻留时间
     out: List[PartConfig] = []
     next_id = start_part_id
     for r in range(r_cnt):

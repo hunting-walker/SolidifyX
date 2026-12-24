@@ -47,6 +47,7 @@ def build_interlace_pass_order(order: int, mode: str = "sequential") -> List[int
         return list(range(n))
 
     def _circ_dist(a: int, b: int) -> int:
+        """计算环状索引 `[0, n)` 上两轮次的最小圆周间距。"""
         d = abs(a - b)
         return min(d, n - d)
 

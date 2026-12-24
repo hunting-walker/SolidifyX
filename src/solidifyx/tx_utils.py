@@ -35,9 +35,11 @@ class FileRollbackGuard:
         self._rolled_back = False
 
     def _norm_key(self, path: str) -> str:
+        """归一化绝对路径与大小写，避免 Windows 下同一文件被重复登记。"""
         return os.path.normcase(os.path.abspath(path))
 
     def _ensure_backup_dir(self) -> str:
+        """按需惰性创建临时备份目录，无写操作时不产生任何磁盘残留。"""
         if self._backup_dir is None:
             self._backup_dir = tempfile.mkdtemp(prefix=f"solidifyx_{self._label}_")
         return self._backup_dir
@@ -79,6 +81,7 @@ class FileRollbackGuard:
                     parent = os.path.dirname(orig_path)
                     if parent:
                         os.makedirs(parent, exist_ok=True)
+                    # 先写入同目录临时文件再原子替换，避免回滚中途断电/异常留下半截文件
                     fd, tmp_path = tempfile.mkstemp(prefix=".rb_", dir=parent or None)
                     os.close(fd)
                     shutil.copy2(bak_path, tmp_path)
@@ -105,13 +108,16 @@ class FileRollbackGuard:
             raise first_err
 
     def _cleanup(self) -> None:
+        """尽力清理临时备份目录，忽略文件系统残留占用错误。"""
         if self._backup_dir and os.path.isdir(self._backup_dir):
             shutil.rmtree(self._backup_dir, ignore_errors=True)
         self._backup_dir = None
 
     def __enter__(self) -> "FileRollbackGuard":
+        """进入上下文返回事务守卫本身。"""
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        """退出时若未显式 commit 则自动回滚；已有原异常时不掩盖原异常。"""
         if not self._committed:
             self.rollback(raise_on_error=(exc_type is None))

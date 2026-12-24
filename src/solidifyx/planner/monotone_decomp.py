@@ -30,6 +30,7 @@ def extract_line_pieces(geom) -> List[Tuple[float, float]]:
     pieces: List[Tuple[float, float]] = []
 
     def _collect(g) -> None:
+        """递归展开复合几何中的 `LineString`，仅保留长度大于 `1e-7 mm` 的水平区间。"""
         if isinstance(g, LineString):
             coords = list(g.coords)
             if len(coords) >= 2:

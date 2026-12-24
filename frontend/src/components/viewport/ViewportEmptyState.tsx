@@ -1,3 +1,6 @@
+/**
+ * 未加载工程且未开启排布预览时的视口引导空状态卡片。
+ */
 import React from "react";
 import { IconBox, IconFile, IconPlus } from "../Icons";
 

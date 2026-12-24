@@ -15,6 +15,7 @@ from ..models import DEFAULT_TIME_DECIMALS, SUSPICIOUS_DWELL_MAX_S, PartConfig, 
 
 
 def _point_to_seg_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+    """计算二维点 `(px, py)` 到线段 `(x1, y1)-(x2, y2)` 的最短欧氏距离。"""
     dx, dy = x2 - x1, y2 - y1
     l2 = dx * dx + dy * dy
     if l2 <= 1e-12:
@@ -38,6 +39,7 @@ def _segment_dist_mm(
         return cutoff + 1.0
 
     def _orient(px: float, py: float, qx: float, qy: float, rx: float, ry: float) -> float:
+        """二维叉积方向判定：正/负分别表示左转/右转，用于快速线段相交测试。"""
         return (qx - px) * (ry - py) - (qy - py) * (rx - px)
 
     o1 = _orient(ax1, ay1, ax2, ay2, bx1, by1)

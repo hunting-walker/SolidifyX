@@ -1,3 +1,6 @@
+/**
+ * 右侧抽屉输入解析辅助函数（将可选文本安全解析为有限浮点数并附带中文报错）。
+ */
 export function parseOptionalFinite(
   raw: string,
   label: string,

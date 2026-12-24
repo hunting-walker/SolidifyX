@@ -1,3 +1,6 @@
+/**
+ * 工作台顶部标题与操作栏（版本/工程审计徽章、2D/3D 切换、编译触发、偏好设置与安全退出）。
+ */
 import React from "react";
 import type { ProjectOpenResponse, ViewMode } from "../types";
 import { IconBox, IconPlay, IconPower, IconSliders } from "./Icons";

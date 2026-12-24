@@ -22,6 +22,7 @@ FALLBACK_VERSION = "2.0.0"
 
 
 def _find_pyproject(start_dir: Optional[str]) -> Optional[str]:
+    """向上最多回溯 6 层定位所属 `solidifyx` 仓库的 `pyproject.toml`。"""
     cur = os.path.abspath(start_dir or os.path.dirname(os.path.abspath(__file__)))
     for _ in range(6):
         cand = os.path.join(cur, "pyproject.toml")
@@ -59,6 +60,7 @@ def read_base_version(repo_dir: Optional[str] = None) -> str:
 
 
 def _find_git_root(start_dir: str) -> Optional[str]:
+    """从起始目录向上查找最近的 `.git` 根目录（兼容工作树 `.git` 文件）。"""
     cur = os.path.abspath(start_dir)
     while True:
         if os.path.exists(os.path.join(cur, ".git")):
@@ -70,6 +72,7 @@ def _find_git_root(start_dir: str) -> Optional[str]:
 
 
 def _run_git(args: List[str], cwd: str) -> Optional[subprocess.CompletedProcess[str]]:
+    """带 1.5s 超时执行只读 git 查询；无 git 或超时均安全返回 `None`。"""
     try:
         return subprocess.run(
             ["git", *args],

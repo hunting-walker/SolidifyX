@@ -1,3 +1,6 @@
+/**
+ * React 局部错误边界组件，隔离 3D 视口或子面板异常并提供一键恢复重置入口。
+ */
 import React from "react";
 
 interface ErrorBoundaryProps {

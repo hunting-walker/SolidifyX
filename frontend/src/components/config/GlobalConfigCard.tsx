@@ -1,3 +1,6 @@
+/**
+ * 全局设备参数配置卡片（基板尺寸、层厚序列、层间等待与高级全局选项）。
+ */
 import React from "react";
 import type { GlobalConfigForm } from "../../types";
 import { DraftNumberInput } from "../DraftNumberInput";

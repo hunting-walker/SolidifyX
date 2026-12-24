@@ -1,3 +1,11 @@
+/**
+ * SolidifyX 2D/3D Three.js 核心交互视口组件。
+ *
+ * 架构说明：
+ *  1. 渲染调度采用按需 `requestAnimationFrame`（`scheduleRender`）+ 阻尼余震帧（`settleFramesRef`），静止时零 GPU 空转；
+ *  2. 2D 模式切换为正交顶视相机（锁旋转），3D 模式为透视相机，通过 `worldGroup` / `highlightGroup` / `roiGroup` 分层隔离重建开销；
+ *  3. 交互支持：零件布局拖拽与 Shift(1mm)/Alt(5mm) 吸附、矩形/多点折线 ROI 绘制与顶点浮窗跟随、单/多选轨迹拾取及 WebGL 上下文丢失恢复。
+ */
 import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
@@ -205,6 +213,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     const effectiveZScale = (mode = propsRef.current.displayMode, zScale = propsRef.current.zScale) =>
       mode === "layout" ? 1 : zScale;
 
+    /** 返回当前激活层的世界 Z 坐标（mm × 有效 Z 拉伸比），统一反投影/吸附/拖拽平面。 */
     const getActiveSliceZWorld = (): number => {
       if (propsRef.current.displayMode === "layout") return 0;
       const ld = propsRef.current.layerData;
@@ -213,6 +222,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       return zMm * effectiveZScale();
     };
 
+    /** 调度按需渲染帧：同步 ViewCube 姿态、布局徽章及多边形 ROI 顶点/坐标浮窗屏幕投影。 */
     const scheduleRender = (extraSettleFrames = 2) => {
       settleFramesRef.current = Math.max(settleFramesRef.current, extraSettleFrames);
       if (contextLostRef.current) return;
@@ -327,6 +337,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       rafHandleRef.current = requestAnimationFrame(run);
     };
 
+    /** 按当前显示模式与 Z 拉伸比同步相机近/远裁剪面及包围球中心，防止 Z 缩放后画面裁切。 */
     const syncScaledBounds = (scaleZ: number) => {
       const effScale = effectiveZScale(propsRef.current.displayMode, scaleZ);
       const rb = rawBoundsRef.current;
@@ -370,6 +381,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       return list.slice(0, pCnt);
     };
 
+    /** 根据回放进度通过 `setDrawRange` 动态裁剪顶层轨迹显示范围，零几何体重建开销。 */
     const applyPlaybackDrawRange = () => {
       const r = Math.max(0.01, Math.min(1, playbackRatioRef.current));
       const timeline = topTimelineRef.current;
@@ -631,6 +643,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       props.showArrows,
     ]);
 
+    // === 轻量快速通道：仅调整下层透明度材质，避免滑块拖动触发全量场景重建 ===
     useEffect(() => {
       if (lowerLinesMatRef.current) {
         lowerLinesMatRef.current.opacity = props.lowerOpacity;
@@ -1026,6 +1039,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       props.onRoiChange(nextRoi, matched);
     };
 
+    /** 将屏幕像素坐标反投影至当前激活层（或布局模式 Z=0）的水平工作平面。 */
     const unprojectToBuildPlane = (clientX: number, clientY: number): THREE.Vector3 | null => {
       const host = hostRef.current;
       const cam = activeCamRef.current;
@@ -1053,6 +1067,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       }
     };
 
+    /** 在捕获阶段拦截布局拖拽、多边形 ROI 落点与矩形框选，防止 OrbitControls 抢占左键。 */
     handleHostPointerDownCaptureRef.current = (e: PointerEvent) => {
       const host = hostRef.current;
       const wrap = wrapRef.current;
@@ -1386,6 +1401,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       abortActiveInteraction(e.currentTarget, e.pointerId);
     };
 
+    /** 单击拾取最近扫描向量（支持 Shift 同层同零件多选/反选，阈值 12px 半径）。 */
     const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
       if (dragMovedRef.current) {
         dragMovedRef.current = false;

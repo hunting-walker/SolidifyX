@@ -33,6 +33,7 @@ from .serializers import preview_csv_layout
 
 
 def _parse_float_seq(raw: Any, default: List[float]) -> List[float]:
+    """将逗号字符串、数字或列表解析为有限浮点数序列（显式拒绝 `bool` 与 NaN/Inf）。"""
     if isinstance(raw, (list, tuple)):
         vals: List[float] = []
         for x in raw:
@@ -61,6 +62,7 @@ def _parse_float_seq(raw: Any, default: List[float]) -> List[float]:
 
 
 def _parse_int_seq(raw: Any, default: List[int]) -> List[int]:
+    """将逗号/分号分隔字符串或列表解析为严格整数序列（拒绝 `bool` 与小数）。"""
     if isinstance(raw, (list, tuple)):
         out: List[int] = []
         for x in raw:
@@ -107,6 +109,7 @@ def _coerce_value(val: Any, default_val: Any, field_name: str) -> Any:
             raise ValueError(f"字段 '{field_name}' 布尔字符串 '{val}' 无效。")
         return bool(val)
     if isinstance(default_val, int):
+        # Python 中 isinstance(True, int) 为 True，须提前拒绝布尔值混入数值字段
         if isinstance(val, bool):
             raise ValueError(f"字段 '{field_name}' 不接受布尔值。")
         fval = float(val)

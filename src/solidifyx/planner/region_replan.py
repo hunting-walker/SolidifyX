@@ -161,6 +161,7 @@ def _resolve_zone_defaults(
     part_cfg: PartConfig,
     zone: ZoneType,
 ) -> Tuple[int, float, float, Optional[float]]:
+    """提取指定特征分区未覆盖时的默认 `(strategy, power_w, speed_mm_s, dwell_s)`。"""
     if zone == "downskin":
         strat = part_cfg.melt_strategy if part_cfg.downskin_strategy == 0 else part_cfg.downskin_strategy
         return strat, part_cfg.downskin_power_w, part_cfg.downskin_speed_mm_s, part_cfg.downskin_dwell_s
@@ -195,6 +196,7 @@ def compute_rect_base_angle_deg(part_cfg: PartConfig, layer_num: int) -> float:
 
 
 def _compute_base_angle_deg(part_cfg: PartConfig, layer_num: int, is_rect_mode: bool) -> float:
+    """计算当前层基准线扫角度（兼容 `rect` 4 层块角与 `cli` 层间等步长旋转）。"""
     if is_rect_mode:
         return compute_rect_base_angle_deg(part_cfg, layer_num)
     d_layer = layer_num - part_cfg.layer_start

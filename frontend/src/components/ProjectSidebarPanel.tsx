@@ -1,3 +1,6 @@
+/**
+ * 左侧工程管理侧边栏：向导创建、CSV/工程打开、编译参数开关、排布预览与最近打开列表。
+ */
 import React from "react";
 import type { ProjectOpenResponse, RecentState } from "../types";
 import { IconBox, IconClose, IconFile, IconFolder, IconPlus, IconSliders } from "./Icons";

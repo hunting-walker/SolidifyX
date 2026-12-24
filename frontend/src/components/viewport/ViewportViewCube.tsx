@@ -1,3 +1,6 @@
+/**
+ * 视口右上角 CSS 3D 姿态指示方块（ViewCube），通过 ref 接收相机四元数并支持点击切预设视角。
+ */
 import React, { useImperativeHandle, useRef } from "react";
 import * as THREE from "three";
 import type { CameraPreset } from "../../types";

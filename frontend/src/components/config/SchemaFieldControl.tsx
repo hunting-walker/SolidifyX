@@ -1,3 +1,6 @@
+/**
+ * 配置编辑器单字段动态控件渲染器（依据后端 Schema 渲染开关/枚举/数值/序列列表/文件路径拾取与校验高亮）。
+ */
 import React from "react";
 import type { CliInspectResponse, ConfigFieldSchema, PartConfigForm } from "../../types";
 import { DraftNumberInput } from "../DraftNumberInput";

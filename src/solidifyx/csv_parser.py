@@ -33,6 +33,7 @@ from .models import (
     ThinwallStrategy,
 )
 
+# 路径类字段严禁按 `#` 截断行内注释，避免误切包含 `#` 的本地目录/文件名
 _PATH_KEYS = {"Cli_file_path", "Support_cli_file_path", "Override_rules_path"}
 
 
@@ -225,6 +226,7 @@ def parse_csv_config(csv_path: str) -> Tuple[GlobalConfig, List[PartConfig]]:
 
     raw_data: Dict[str, List[str]] = {}
 
+    # 先按 UTF-8-BOM 读取，兼容 Excel 中文 Windows 默认导出的 GB18030 编码
     try:
         with open(csv_path, "r", encoding="utf-8-sig", newline="") as f:
             rows = list(csv.reader(f))

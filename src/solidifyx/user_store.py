@@ -40,6 +40,7 @@ _STACK_MODES = ("cutaway3d", "single", "range")
 _COLOR_MODES = ("zone", "power", "speed", "order")
 _PATH_MODES = ("relative", "absolute")
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+# 进程内可重入锁：串行化偏好、最近记录、预设与轮转日志文件的读写替换
 _STORE_LOCK = threading.RLock()
 _logger = logging.getLogger(__name__)
 
@@ -99,6 +100,7 @@ def get_user_presets_dir() -> str:
 
 
 def default_user_preferences() -> Dict[str, Any]:
+    """返回工作台偏好设置（输出路径、视口状态、服务参数）的默认快照。"""
     return {
         "schema_version": "1",
         "default_output_dir": "",
@@ -255,6 +257,7 @@ def _reject_json_constant(token: str) -> Any:
 
 
 def _read_json_safe(path: str) -> Optional[Any]:
+    """带大小上限与 NaN/Inf 拒绝的安全 JSON 读取，失败时记录告警并返回 `None`。"""
     if not os.path.isfile(path):
         return None
     try:
@@ -288,6 +291,7 @@ def load_user_preferences() -> Dict[str, Any]:
 
 
 def update_user_preferences(patch: Dict[str, Any]) -> Dict[str, Any]:
+    """对 `viewport`/`server` 做单层浅合并后严格校验，并原子化写入 `preferences.json`。"""
     if not isinstance(patch, dict):
         raise ValueError("偏好更新请求体必须为 JSON 对象。")
     with _STORE_LOCK:
@@ -359,6 +363,7 @@ def load_recent_items() -> Dict[str, List[Dict[str, Any]]]:
 
 
 def _record_recent(bucket: Literal["projects", "csvs"], target_path: str, name: str = "") -> Dict[str, List[Dict[str, Any]]]:
+    """按归一化路径去重并置顶插入最近记录，超过 `MAX_RECENT_ITEMS` 时截断尾部。"""
     with _STORE_LOCK:
         cur = _load_recent_raw()
         try:
@@ -424,6 +429,7 @@ def configure_user_logging(log_level: Optional[str] = None) -> Optional[str]:
                 return None
             pkg_logger = logging.getLogger("solidifyx")
             pkg_logger.setLevel(lv)
+            # 通过私有标记复用同一轮转日志 handler，避免热改级别或重载时重复挂载
             for h in list(pkg_logger.handlers):
                 if getattr(h, "_solidifyx_user_log", False):
                     if os.path.normcase(getattr(h, "baseFilename", "")) == os.path.normcase(log_path):

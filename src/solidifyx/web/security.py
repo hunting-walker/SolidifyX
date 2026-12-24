@@ -14,9 +14,12 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
 _logger = logging.getLogger(__name__)
+# 仅信任本地环回地址；testclient/testserver 仅在 FastAPI TestClient 环境下放行
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
 _MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+# 敏感无体操作须显式携带 application/json，利用浏览器 CORS 预检阻止简单表单 CSRF
 _JSON_REQUIRED_PATHS = {"/api/shutdown", "/api/user/preferences/reset"}
+# 离线工作台 HTML 的严格内容安全策略：仅允许同源脚本与内联样式，禁止外链和 iframe 嵌入
 _HTML_CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; "
@@ -25,7 +28,7 @@ _HTML_CSP = (
 
 
 def to_http_exception(exc: Exception) -> HTTPException:
-    """将业务/IO 异常统一映射为安全的 HTTP 状态码响应。"""
+    """将业务/IO 异常统一映射为安全的 HTTP 状态码响应（隐藏未知内部异常堆栈）。"""
     if isinstance(exc, FileNotFoundError):
         return HTTPException(status_code=404, detail=str(exc))
     if isinstance(exc, FileExistsError):
@@ -71,6 +74,7 @@ def _is_allowed_local_host(host_header: str, client_host: str = "") -> bool:
     req_host, _ = _extract_host_port(host_header)
     if not req_host:
         return False
+    # 显式开启 SOLIDIFYX_ALLOW_REMOTE=1 时允许局域网/反代访问
     if os.environ.get("SOLIDIFYX_ALLOW_REMOTE", "").strip() == "1":
         return True
     if req_host in _LOOPBACK_HOSTS:
@@ -113,7 +117,7 @@ def _is_allowed_local_origin(
 
 
 class _LocalOriginGuardMiddleware:
-    """纯 ASGI 本地环回 Host + 变更操作同源 Origin 防护中间件。"""
+    """纯 ASGI 安全中间件：执行来源/Host 校验、CSRF 防护并注入安全响应头与 CSP。"""
 
     def __init__(self, app: Any) -> None:
         self.app = app
@@ -151,16 +155,19 @@ class _LocalOriginGuardMiddleware:
                     sec_fetch_site = v.decode("latin-1").strip().lower()
                 elif kl == b"content-type":
                     content_type = v.decode("latin-1").strip().lower()
+            # 拒绝重复的安全敏感头，防止 HTTP 请求走私或中间件与下游解析不一致
             if host_count > 1 or origin_count > 1 or sfs_count > 1:
                 await JSONResponse(status_code=403, content={"detail": "检测到重复的 Host/Origin/Sec-Fetch-Site 请求头，已拒绝。"})(scope, receive, send)
                 return
             if not _is_allowed_local_host(host_header, client_host):
                 await JSONResponse(status_code=403, content={"detail": f"禁止通过非本地 Host 访问工作台: {host_header}"})(scope, receive, send)
                 return
+            # 跨站浏览器请求禁止访问任何 /api/* 接口或执行状态变更操作
             if sec_fetch_site == "cross-site" and (path.startswith("/api/") or method in _MUTATING_METHODS):
                 await JSONResponse(status_code=403, content={"detail": f"禁止跨站 {method} 请求 (Sec-Fetch-Site=cross-site)。"})(scope, receive, send)
                 return
             if method in _MUTATING_METHODS:
+                # 变更请求依次校验 Origin、Referer，并对缺少 Origin 的同站请求与敏感接口做 CSRF 拦截
                 if origin is not None:
                     if not _is_allowed_local_origin(origin, host_header, client_host):
                         await JSONResponse(status_code=403, content={"detail": f"禁止跨源 {method} 请求: {origin}"})(scope, receive, send)
@@ -207,7 +214,7 @@ class _LocalOriginGuardMiddleware:
 
 
 class _BodyTooLargeError(Exception):
-    pass
+    """内部哨兵异常：流式读取 chunked 请求体超出上限时用于中断下游消费。"""
 
 
 class MaxBodySizeMiddleware:
@@ -222,6 +229,7 @@ class MaxBodySizeMiddleware:
             await self.app(scope, receive, send)
             return
 
+        # 1) 快速路径：带 Content-Length 头的请求直接预检拦截
         for k, v in scope.get("headers", []):
             if k.lower() == b"content-length":
                 try:
@@ -235,6 +243,7 @@ class MaxBodySizeMiddleware:
                 except ValueError:
                     pass
 
+        # 2) 流式路径：逐块累加字节数；body_exceeded 抑制下游 400，确保稳定返回 413
         total = 0
         response_started = False
         body_exceeded = False
@@ -298,6 +307,8 @@ class _TrackedRLock:
 
 
 class _LockEntry:
+    """锁表条目：`pin` 统计正在等待或持有该锁的上下文数，防止淘汰误删。"""
+
     __slots__ = ("lock", "pin")
 
     def __init__(self) -> None:
@@ -314,9 +325,11 @@ class ProjectLockManager:
         self._max_entries = max(32, int(max_entries))
 
     def _norm_key(self, path_or_dir: str) -> str:
+        """归一化大小写与符号链接，确保同一物理目录/文件映射到同一把锁。"""
         return os.path.normcase(os.path.realpath(os.path.abspath(path_or_dir or ".")))
 
     def _prune_idle_locked(self, keep_key: str) -> None:
+        """仅淘汰 `pin == 0` 且 `depth == 0` 的完全空闲锁，避免破坏并发互斥。"""
         if len(self._locks) < self._max_entries:
             return
         for k in list(self._locks.keys()):
@@ -343,6 +356,7 @@ class ProjectLockManager:
 
     @contextmanager
     def acquire_for(self, path_or_dir: str, timeout: float = 2.0) -> Generator[None, None, None]:
+        """带引用计数保护的单路径加锁上下文，超时抛出 `TimeoutError`。"""
         key = self._norm_key(path_or_dir)
         with self._guard:
             entry = self._get_entry_locked(key)
@@ -365,6 +379,7 @@ class ProjectLockManager:
         paths_or_dirs: Sequence[str],
         timeout: Optional[float] = None,
     ) -> Generator[None, None, None]:
+        """按规范键字典序依次获取多把锁（防止 AB-BA 死锁），退出时逆序释放。"""
         keys = sorted({self._norm_key(p) for p in paths_or_dirs if p})
         entries: list[_LockEntry] = []
         with self._guard:

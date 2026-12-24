@@ -186,6 +186,7 @@ def _tsp_order_band(
     rev_pref = [0.0] * m
 
     def _refresh_prefixes() -> None:
+        """重建正向/反向累计空跳前缀和数组，支持 O(1) 评估 2-opt 翻转代价。"""
         acc_f = 0.0
         acc_r = 0.0
         for k in range(m - 1):
@@ -379,6 +380,7 @@ def optimize_scan_path(
                 zone_distinct_rounds.setdefault(blk.zone, set()).add(blk.round_id)
 
         def _transfer_zone_round_waits(orig_bucket: List[_ScanBlock], sub_ordered: List[_ScanBlock]) -> None:
+            """同分区多轮重排后，将原末块上的 `wait_after_round_s` 迁移至新的真实末块。"""
             w = part_cfg.wait_after_round_s
             if w <= 0.0 or len(sub_ordered) <= 1:
                 return

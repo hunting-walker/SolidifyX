@@ -1,3 +1,8 @@
+/**
+ * 四步新建工程向导弹窗（导入 `.cli` -> 基板排布 -> 工艺预设 -> 保存与创建）。
+ *
+ * 约定：仅在用户未手动改动间距前保留非对称点熔预设的原始 X/Y 点距；支持 `defaultPathMode` 透传与 Escape 关闭。
+ */
 import React, { useEffect, useRef, useState } from "react";
 import {
   fetchPresets,
@@ -171,6 +176,7 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
     }
   };
 
+  /** 构造步骤 2 预览与步骤 4 落盘共用的请求载荷（点熔且未改间距时不覆写非对称点距）。 */
   const buildRequestPayload = () => ({
     parts_specs: draftParts.map((p) => ({
       cli_file_path: p.cli_file_path,

@@ -1,3 +1,11 @@
+/**
+ * 2D/3D 视口主场景构建器（基板排布预览 + 分层刀路轨迹）。
+ *
+ * 设计要点：
+ *  - 布局模式：将外轮廓与内孔转为 `ShapeGeometry` 填充（对退化自相交轮廓用 `try/catch` 兜底仅保留边线）；
+ *  - 刀路模式：分离下层半透明参考线材质 `lowerLinesMat` 以便滑块实时调透明度；
+ *  - 顶层轨迹按绘制顺序记录 `timeline` 顶点前缀计数，供播放条直接驱动 `setDrawRange`。
+ */
 import * as THREE from "three";
 import type {
   ColorMode,
@@ -50,6 +58,7 @@ export interface BuildSceneResult {
   bounds: RawBounds;
 }
 
+/** 生成单条轨迹在视口选择集合中的全局唯一键 `part_id:layer_num:vec_id`。 */
 export function vectorKeyOf(v: PickedVectorInfo): string {
   return `${v.part_id}:${v.layer_num}:${v.vec_id}`;
 }
@@ -200,6 +209,7 @@ export function buildToolpathOrLayoutScene(params: {
     const arrowPos: number[] = [];
 
     const isTopSlice = (lyr: number) => (stackMode === "range" ? true : lyr === activeLayer);
+    // 超过 8000 条顶层矢量时按步长抽稀方向箭头三角形，防止大件帧率骤降
     const totalTopEst = slices.reduce((acc, sl) => acc + (isTopSlice(sl.layer_num) ? sl.count : 0), 0);
     const MAX_ARROWS = 8000;
     const arrowStride = totalTopEst > MAX_ARROWS ? Math.ceil(totalTopEst / MAX_ARROWS) : 1;

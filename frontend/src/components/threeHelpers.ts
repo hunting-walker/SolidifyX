@@ -1,6 +1,10 @@
+/**
+ * Three.js 视口通用辅助库：色带映射、基板网格与气流标识、资源释放与二维几何拾取判定。
+ */
 import * as THREE from "three";
 import type { ColorMode, LayoutPartPreview, ZoneKey } from "../types";
 
+/** 分区着色固定调色板（RGB 0~1），与右侧抽屉分区徽章色系保持一致。 */
 export const ZONE_PALETTE: Record<ZoneKey, [number, number, number]> = {
   contour: [0.13, 0.83, 0.93],
   core: [0.23, 0.51, 0.96],
@@ -56,6 +60,7 @@ export function turboColor(t: number): [number, number, number] {
   return sampleStops(TURBO_STOPS, t);
 }
 
+/** 生成柔和径向渐变圆形纹理，用于渲染点熔激光光斑点云。 */
 export function createSpotSpriteTexture(): THREE.CanvasTexture {
   const cv = document.createElement("canvas");
   cv.width = 64;
@@ -142,6 +147,7 @@ export function buildChamberEnvelopeGroup(
   return grp;
 }
 
+/** 构建三维成形基板模型（含顶底边框、5/20mm 刻度网格、标尺文字与保护气流方向箭头）。 */
 export function buildBuildPlateGroup(
   bpX: number,
   bpY: number,
@@ -340,6 +346,7 @@ export function distToSegmentSq2D(
   return (px - qx) * (px - qx) + (py - qy) * (py - qy);
 }
 
+/** 根据当前着色模式（分区 / 功率 / 速度或驻留 / 顺序）计算单条向量 RGB 颜色。 */
 export function colorForVector(
   mode: ColorMode,
   zone: ZoneKey,
@@ -365,6 +372,7 @@ export function colorForVector(
   return turboColor((order - 1) / Math.max(totalInSlice - 1, 1));
 }
 
+/** 射线法判断点是否在二维多边形环内（含边上容差命中，`yi/yj` 异侧已保证分母非零）。 */
 export function pointInRing2D(px: number, py: number, ring: [number, number][]): boolean {
   const tolSq = 1e-12;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -382,6 +390,7 @@ export function pointInRing2D(px: number, py: number, ring: [number, number][]):
   return inside;
 }
 
+/** 判断全局坐标 `(px, py)` 是否落入布局零件真实多边形内（自动挖除内孔）。 */
 export function pointInLayoutPart(px: number, py: number, part: LayoutPartPreview): boolean {
   for (const poly of part.polygons) {
     if (poly.exterior.length >= 3 && pointInRing2D(px, py, poly.exterior)) {

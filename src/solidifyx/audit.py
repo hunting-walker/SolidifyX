@@ -46,6 +46,7 @@ def _has_at_most_decimals(token: str, max_decimals: int) -> bool:
 
 
 def _parse_strict_int(token: str) -> int:
+    """严格解析 ASCII 十进制整数（拒绝小数、科学计数法及空白外字符）。"""
     s = str(token).strip()
     if not s or not s.isascii() or not re.fullmatch(r"[+-]?\d+", s):
         raise ValueError(f"非严格十进制整数: '{token}'")
@@ -63,6 +64,7 @@ def _write_audit_reports(
     errors: Sequence[str],
     warnings: Sequence[str],
 ) -> str:
+    """原子写出工程根目录（及已存在 `VisualOutput/`）的 `audit_report.json`。"""
     payload = {
         "passed": passed,
         "checked_files": checked_files,
@@ -396,6 +398,7 @@ def audit_project_directory(
             errors.extend(layer_rep.errors)
             warnings.extend(layer_rep.warnings)
 
+    # 反向排查 laser1/ 下超出有效零件/层闭区间的孤儿轨迹文件，防止误上机读取旧层
     expected_layer_files = {
         f"laser_1_part_{idx + 1}_layer_{lyr}.txt"
         for idx in range(part_count)

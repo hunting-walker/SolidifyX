@@ -1,3 +1,8 @@
+/**
+ * 五维工艺指标评估与多策略对比评测页签。
+ *
+ * 使用 `evalSeqRef` 请求序号防止切换工程或重复点击时过期响应覆盖当前指标与 `busy` 状态。
+ */
 import React, { useEffect, useRef, useState } from "react";
 import { evaluateProjectMetrics, startBenchmarkJob } from "../../api";
 import type { ProjectOpenResponse, SchemeMetrics } from "../../types";

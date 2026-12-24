@@ -1,3 +1,6 @@
+/**
+ * 最左侧图标导航轨：在工程、配置、检查三模式间切换并控制左右面板折叠。
+ */
 import React from "react";
 import { IconActivity, IconLayers, IconPanelLeft, IconProject, IconSliders } from "./Icons";
 

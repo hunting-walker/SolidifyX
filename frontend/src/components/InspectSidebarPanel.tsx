@@ -1,3 +1,6 @@
+/**
+ * 左侧轨迹检查侧边栏：零件与叠层模式切换、层区间控制、Z 拉伸/透明度、着色方式与分区显隐开关。
+ */
 import React from "react";
 import type { ColorMode, LayerQueryResponse, ProjectOpenResponse, StackMode, ViewMode, ZoneKey } from "../types";
 import { ZONE_META } from "../types";

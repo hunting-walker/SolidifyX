@@ -1,3 +1,7 @@
+/**
+ * 本地文件系统浏览与选择弹窗（支持 `.csv` / `.cli` / 多选 `.cli` / `.json` / 工程目录 / 保存位置）。
+ * 使用 `browseSeqRef` 防止快速连续点击目录时慢响应覆盖当前列表，并支持键盘回车/空格操作。
+ */
 import React, { useEffect, useRef, useState } from "react";
 import { fetchFsList } from "../api";
 import type { FsEntry, FsListResponse } from "../types";

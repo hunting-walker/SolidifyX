@@ -40,20 +40,30 @@ from .jobs import BuildJobManager, TooManyJobsError
 from .rules_schemas import LayerBatchEditReq, RulesApplyReq, ensure_finite_opt as _ensure_finite
 from .security import ProjectLockManager, to_http_exception as _http_err
 
+# 单次 DoE 正交阵列最大允许零件数，防止误操作生成巨型配置文件
 MAX_DOE_CELLS = 100
 
 
+# === CLI 预检与向导初始化请求模型 ===
+
+
 class CliInspectReq(BaseModel):
+    """单个 `.cli` 切片元信息预检请求。"""
+
     cli_path: str
     csv_path: str = ""
 
 
 class CliBatchInspectReq(BaseModel):
+    """批量 `.cli` 或目录扫描预检请求（上限 200 个文件）。"""
+
     cli_paths: List[str] = Field(default_factory=list, max_length=200)
     directory: Optional[str] = None
 
 
 class InitFromCliReq(BaseModel):
+    """向导步骤 2 预览与步骤 4 落盘共用的工程初始化请求模型。"""
+
     project_name: str = "solidifyx_project"
     save_dir: str = "output"
     parts_specs: List[Dict[str, Any]] = Field(max_length=200)
@@ -79,11 +89,18 @@ class InitFromCliReq(BaseModel):
         return self
 
 
+# === CSV 配置与 DoE 请求模型 ===
+
+
 class CsvPathOnlyReq(BaseModel):
+    """仅携带配置 CSV 路径的加载请求。"""
+
     csv_path: str
 
 
 class SaveCsvConfigReq(BaseModel):
+    """全量保存全局与零件配置至 CSV 的请求（上限 200 个零件）。"""
+
     csv_path: str
     global_config: Dict[str, Any]
     parts: List[Dict[str, Any]] = Field(max_length=200)
@@ -91,6 +108,8 @@ class SaveCsvConfigReq(BaseModel):
 
 
 class PreviewLayoutReq(BaseModel):
+    """内存级配置校验与基板排布预览请求。"""
+
     csv_path: str = ""
     global_config: Dict[str, Any]
     parts: List[Dict[str, Any]] = Field(max_length=200)
@@ -98,12 +117,16 @@ class PreviewLayoutReq(BaseModel):
 
 
 class ApplyPresetReq(BaseModel):
+    """向单个零件草稿套用内置或自定义预设的请求。"""
+
     part: Dict[str, Any]
     preset_key: str
     time_decimal_places: Optional[int] = Field(default=None, ge=3, le=6)
 
 
 class DoeGridReq(BaseModel):
+    """基于模板零件生成正交工艺阵列（rows × cols <= 100）的请求。"""
+
     part: Dict[str, Any]
     rows: int = Field(default=2, ge=1, le=50)
     cols: int = Field(default=2, ge=1, le=50)
@@ -123,11 +146,18 @@ class DoeGridReq(BaseModel):
         return self
 
 
+# === 评测与多策略 Benchmark 请求模型 ===
+
+
 class ProjectEvalReq(BaseModel):
+    """单工程五维工艺指标评估请求。"""
+
     project_dir: str
 
 
 class BenchmarkStartReq(BaseModel):
+    """多策略对比评测异步任务启动请求（最多 8 组方案）。"""
+
     output_dir: str = "output/benchmark_web"
     csv_path: Optional[str] = None
     schemes: Optional[List[str]] = Field(default=None, max_length=8)
@@ -211,6 +241,7 @@ def build_stage2_router(
             eff_preset, custom_fields = resolve_preset_for_init(req.preset_key)
             cfg_target = os.path.join(safe_dir, f"{safe_name}_config.csv")
             slices_target = os.path.join(safe_dir, f"{safe_name}_slices")
+            # 同时锁定配置文件与拷贝切片目录，避免并发初始化交叉写入
             lock_ctx = (
                 project_locks.acquire_many([cfg_target, slices_target], timeout=2.0)
                 if project_locks is not None
@@ -381,6 +412,7 @@ def build_stage2_router(
         try:
             safe_out = validate_local_path_safe(req.output_dir or "output/benchmark_web")
             safe_csv = validate_local_path_safe(req.csv_path, required_exts=(".csv",)) if req.csv_path else None
+            # 统一将历史方案别名映射为规范 Key，并按首次出现顺序去重
             eff_schemes = (
                 list(dict.fromkeys(resolve_scheme_name(s) for s in req.schemes))
                 if req.schemes

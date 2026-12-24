@@ -15,6 +15,7 @@ from .models import (
     VALID_MELT_STRATEGIES,
 )
 
+# 需校验非 NaN/Inf 的零件浮点字段清单（属性名, CSV 列名）
 _FINITE_PART_FLOAT_FIELDS: Tuple[Tuple[str, str], ...] = (
     ("cx_mm", "Part_coordinate_x"),
     ("cy_mm", "Part_coordinate_y"),
@@ -90,6 +91,7 @@ _MIN_LINE_SPEED_MM_S = 10.0 ** (-SPEED_DECIMALS)
 
 
 def _require_finite(pid: int, csv_key: str, val: float) -> None:
+    """要求零件浮点字段为非布尔有限数值（拦截 NaN / Inf）。"""
     if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
         raise ValueError(f"[Part {pid}] {csv_key}={val} 必须为有限数值（不可为 NaN/Inf）。")
 
@@ -101,6 +103,7 @@ def _require_strict_int(
     lo: Optional[int] = None,
     hi: Optional[int] = None,
 ) -> int:
+    """严格校验整数字段（拒绝布尔值、非整数浮点）及可选闭区间 `[lo, hi]`。"""
     if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) or not float(val).is_integer():
         raise ValueError(f"{scope}{csv_key}={val!r} 必须为严格整数。")
     iv = int(val)
@@ -175,6 +178,7 @@ def validate_global_config(global_cfg: GlobalConfig) -> None:
 
 
 def _validate_enum_and_switches(part: PartConfig) -> None:
+    """校验所有枚举字符串取值与 0/1 开关字段合法性。"""
     pid = part.part_id
     if part.geometry_source not in ("cli", "rect"):
         raise ValueError(f"[Part {pid}] Geometry_source='{part.geometry_source}' 无效，仅支持 'cli' 或 'rect'。")
@@ -305,6 +309,7 @@ def validate_part_config(
         if part.switch_support == 1 and (part.support_mesh_number_x < 1 or part.support_mesh_number_y < 1):
             raise ValueError(f"[Part {pid}] 开启支撑时 Support_mesh_number_x/y 必须 >= 1。")
 
+    # 汇总当前零件实际可能激活的熔融策略集合（含自适应分区覆写），用于后续交叉约束校验
     eff_strategies = {part.melt_strategy}
     zoning_on = part.geometry_source == "cli" and part.switch_adaptive_zoning == 1
     if zoning_on:
@@ -379,6 +384,7 @@ def validate_part_config(
     dwell_floor = max(part.min_spot_dwell_s, min_time_res) - 1e-12
 
     def _bad_dwell(d: float) -> bool:
+        """判断驻留时间是否低于硬件/量化下限、超异常上限，或舍入后退化为 0。"""
         return d < dwell_floor or d > SUSPICIOUS_DWELL_MAX_S or round(d, td_eff) <= 0.0 or round(d, td_eff) < part.min_spot_dwell_s - 1e-9
 
     if any(s in SPOT_MELT_STRATEGIES for s in eff_strategies) and any(_bad_dwell(d) for d in part.spot_dwell_time_s):

@@ -1,3 +1,6 @@
+/**
+ * 新建工程向导步骤 1：多选/目录扫描 `.cli` 切片、自动支撑配对与实体 ID 绑定管理。
+ */
 import React from "react";
 import type { CliBatchInspectResponse, CliBatchPartItem } from "../../types";
 import { IconAlert, IconCheck } from "../Icons";

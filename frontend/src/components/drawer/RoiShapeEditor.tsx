@@ -1,3 +1,6 @@
+/**
+ * 空间 ROI 几何形状编辑器：支持矩形范围 ↔ 多点闭合折线互转及顶点坐标逐项增删改。
+ */
 import React from "react";
 import type { RoiBoxLocal } from "../../types";
 import { DraftNumberInput } from "../DraftNumberInput";

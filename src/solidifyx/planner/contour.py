@@ -161,6 +161,7 @@ def _coords_to_contour_vectors(
 
 
 def _collect_linestrings(geom, out: List[LineString]) -> None:
+    """递归提取复合几何中的有效 `LineString` 线段（至少 2 个顶点）。"""
     if geom is None or geom.is_empty:
         return
     if isinstance(geom, LineString):

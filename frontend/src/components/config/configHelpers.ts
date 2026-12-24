@@ -1,3 +1,6 @@
+/**
+ * 配置编辑器纯函数辅助集：浮点/整数列表草稿解析、字段动态显隐判断与排布几何签名生成。
+ */
 import type { ConfigFieldSchema, GlobalConfigForm, PartConfigForm } from "../../types";
 
 export function parseFloatListInput(raw: string, fallback: number[]): number[] {

@@ -22,7 +22,11 @@ from ..region_rules import (
 )
 
 
+# === 通用校验辅助 ===
+
+
 def ensure_finite_opt(v: Optional[float]) -> Optional[float]:
+    """校验可选浮点数非 NaN/Inf，供各请求模型复用。"""
     if v is not None and not math.isfinite(float(v)):
         raise ValueError("数值必须为有限浮点数。")
     return v
@@ -34,6 +38,7 @@ _ALL_ZONES = ("contour", "core", "downskin", "upskin", "thinwall", "support")
 def _validate_polygon_xy(
     pts: Optional[List[Tuple[float, float]]],
 ) -> Optional[List[Tuple[float, float]]]:
+    """校验闭合多边形 ROI 顶点数量（3~2048）与坐标有限性。"""
     if pts is None:
         return None
     if len(pts) < 3 or len(pts) > 2048:
@@ -44,7 +49,12 @@ def _validate_polygon_xy(
     return [(float(x), float(y)) for x, y in pts]
 
 
+# === 单层逐向量批量编辑请求 ===
+
+
 class LayerBatchEditReq(BaseModel):
+    """单零件单层的逐向量参数/方向/顺序/启停批量编辑请求（禁止未知字段）。"""
+
     model_config = ConfigDict(extra="forbid")
     project_dir: str
     part_id: int = Field(ge=1)
@@ -85,7 +95,12 @@ class LayerBatchEditReq(BaseModel):
         return self
 
 
+# === 跨层覆盖与区域策略重规划请求 ===
+
+
 class RoiOverrideRuleReq(BaseModel):
+    """按 2D 矩形或多点折线 ROI 跨层覆盖轨迹参数与方向的规则请求。"""
+
     model_config = ConfigDict(extra="forbid")
     part_id: int = Field(ge=1)
     layer_start: int = Field(ge=1, le=1_000_000)
@@ -142,6 +157,8 @@ class RoiOverrideRuleReq(BaseModel):
 
 
 class LayerTemplateRuleReq(BaseModel):
+    """从参考层提取 `vec_id`/分区模板并跨层广播覆盖的规则请求。"""
+
     model_config = ConfigDict(extra="forbid")
     part_id: int = Field(ge=1)
     source_layer: int = Field(ge=1, le=1_000_000)
@@ -198,6 +215,8 @@ class LayerTemplateRuleReq(BaseModel):
 
 
 class RegionStrategyRuleReq(BaseModel):
+    """局部区域填充策略重规划规则请求（限内部填充区，驻留时间受异常上限保护）。"""
+
     model_config = ConfigDict(extra="forbid")
     part_id: int = Field(ge=1)
     layer_start: int = Field(ge=1, le=1_000_000)
@@ -260,6 +279,8 @@ class RegionStrategyRuleReq(BaseModel):
 
 
 class RulesApplyReq(BaseModel):
+    """跨层规则增删/清空统一入口请求模型。"""
+
     model_config = ConfigDict(extra="forbid")
     project_dir: str
     action: Literal["add_roi", "add_template", "add_region_strategy", "remove_rule", "clear"]

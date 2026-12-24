@@ -1,3 +1,6 @@
+/**
+ * 工艺预设管理栏：支持套用内置/自定义预设、另存为新预设、删除及 JSON 预设包导入导出。
+ */
 import React, { useRef, useState } from "react";
 import type { PresetOption } from "../../types";
 

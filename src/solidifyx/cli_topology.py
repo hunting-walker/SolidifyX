@@ -95,6 +95,7 @@ def _route_polyline(
 
 
 def _parse_strict_cli_int(tok: str, label: str) -> int:
+    """将 ASCII CLI 指令中的整数 token 严格解析为有限整数，拒绝小数与 NaN/Inf。"""
     try:
         fv = float(tok)
     except ValueError as exc:
@@ -283,6 +284,7 @@ def clean_polyline_points(
 
 
 def _collect_valid_polygons(geom, min_area: float, out: List[Polygon]) -> None:
+    """递归提取 Shapely 复合几何中面积大于 `min_area` 的有效 `Polygon`。"""
     if geom is None or geom.is_empty:
         return
     if isinstance(geom, Polygon):
@@ -371,6 +373,8 @@ def reconstruct_multipolygon(rings: Sequence[Sequence[Tuple[float, float]]]) -> 
             dedup_rings.append(cand)
     valid_rings = dedup_rings
 
+    # 构建面积降序的空间索引（>=20 个环时启用 STRtree 加速），统计每个环的真包含祖先深度
+    # 偶数深度为外轮廓（实心域），奇数深度为内孔（挖空域）
     n = len(valid_rings)
     depths: List[int] = [0] * n
     parents: List[Optional[int]] = [None] * n

@@ -47,24 +47,33 @@ from .serializers import (
     preview_csv_layout,
 )
 
+# 单次分层查询允许的最大层跨度与切片总数上限（零件数 × 层数），防止大件请求打爆内存
 MAX_LAYER_QUERY_SPAN = 50
 MAX_LAYER_SLICE_BUDGET = 200
 _logger = logging.getLogger(__name__)
 
 
 class CsvPathReq(BaseModel):
+    """仅包含配置 CSV 路径的通用请求模型。"""
+
     csv_path: str
 
 
 class ProjectDirReq(BaseModel):
+    """已编译工程目录路径请求模型。"""
+
     project_dir: str
 
 
 class ExportTemplateReq(BaseModel):
+    """导出标准配置模板 CSV 的目标路径请求模型。"""
+
     out_path: str
 
 
 class BuildStartReq(BaseModel):
+    """启动异步纯内核编译任务的参数请求模型。"""
+
     csv_path: str
     output_root: str = "output"
     project_name: Optional[str] = None
@@ -113,6 +122,7 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
     _ensure_web_mimetypes()
     cached_version = get_display_version()
     cached_title = get_app_title()
+    # 离线本地工作台关闭 Swagger/ReDoc（避免引入外部 CDN 依赖或暴露多余接口面）
     app = FastAPI(title=cached_title, version=cached_version, docs_url=None, redoc_url=None)
     app.state.uvicorn_server = None
     shutdown_event = threading.Event()
@@ -203,10 +213,12 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
 
     @app.get("/api/build/stream/{job_id}")
     async def api_build_stream(job_id: str, request: Request) -> StreamingResponse:
+        """以 SSE 流推送后台编译/评测事件，支持通过 `Last-Event-ID` 断点续传。"""
         job = job_mgr.get(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"未知编译任务 ID: {job_id}")
         raw_last_id = request.headers.get("last-event-id", "").strip()
+        # 限制 ID 长度至 12 位纯 ASCII 数字，防止超大整数解析或异常输入
         start_cursor = int(raw_last_id) if (1 <= len(raw_last_id) <= 12 and raw_last_id.isascii() and raw_last_id.isdigit()) else 0
         return StreamingResponse(
             iter_sse_events_async(job, start_cursor=start_cursor, shutdown_event=shutdown_event),
@@ -284,6 +296,7 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
 
     @app.post("/api/shutdown")
     def api_shutdown(request: Request) -> Dict[str, str]:
+        """仅限环回地址触发的优雅退出入口：先唤醒所有 SSE 订阅者再通知 Uvicorn 退出。"""
         client_host = (request.client.host if request.client else "").lower()
         if client_host not in (_LOOPBACK_HOSTS | {"testclient"}):
             raise HTTPException(status_code=403, detail="仅限本地环回请求退出工作台服务。")
@@ -295,6 +308,7 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
             if srv is not None:
                 srv.should_exit = True
 
+        # 延时 150ms 让 HTTP 响应先正常 flush 回浏览器
         timer = threading.Timer(0.15, _trigger_exit)
         timer.daemon = True
         timer.start()
@@ -330,6 +344,7 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
 
 
 def _pick_free_port(host: str) -> int:
+    """向操作系统申请指定地址上的临时空闲 TCP 端口。"""
     infos = socket.getaddrinfo(host, 0, type=socket.SOCK_STREAM)
     family, socktype, proto, _, sockaddr = infos[0]
     with socket.socket(family, socktype, proto) as s:
@@ -338,6 +353,7 @@ def _pick_free_port(host: str) -> int:
 
 
 def _probe_port_available(host: str, port: int) -> bool:
+    """探测偏好端口当前是否可绑定，被占用时由启动器平滑回退至随机空闲端口。"""
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         family, socktype, proto, _, sockaddr = infos[0]

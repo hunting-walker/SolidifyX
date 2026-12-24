@@ -237,6 +237,7 @@ def run_ablation_benchmark(
     else:
         tasks.extend(_discover_default_archetypes())
 
+    # 序列化访问进程级 tracemalloc，防止并发对比评测任务互相重置峰值内存计数
     records: List[Dict[str, Any]] = []
     with _TRACEMALLOC_LOCK:
         was_tracing = tracemalloc.is_tracing()

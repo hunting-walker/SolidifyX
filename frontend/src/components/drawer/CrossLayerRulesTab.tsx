@@ -1,3 +1,10 @@
+/**
+ * 空间区域与跨层规则管理页签（区域策略重规划 / 参数与方向覆盖）。
+ *
+ * 注意：
+ *  - `roi` 覆盖规则必须基于真实绘制或编辑的 `roiBox`，避免静默提交合成默认值；
+ *  - `vecKind` 选择器对所有匹配方式开放，以便跨层广播时限定“仅线扫”突破 10s 驻留防呆。
+ */
 import React, { useEffect, useState } from "react";
 import { applyProjectRule, fetchProjectRules } from "../../api";
 import type {
@@ -137,6 +144,7 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
     ymax_mm: 2,
   };
 
+  /** 提交参数/方向覆盖规则（ROI 模式或分区/vec_id 跨层广播），预审计失败不刷新磁盘状态。 */
   const handleApplyOverrideRule = async () => {
     if (!project) return;
     const pw = parseOptionalFinite(rulePowerStr, "目标功率", { min: 0 });

@@ -24,6 +24,7 @@ from typing import List, Optional
 
 
 def _out(msg: str, err: bool = False) -> None:
+    """安全输出文本到 stdout/stderr，兼容无控制台窗口（PyInstaller windowed）环境。"""
     stream = sys.stderr if err else sys.stdout
     if getattr(stream, "write", None) is None:
         stream = sys.stdout if err else None
@@ -253,6 +254,7 @@ def _handle_visualize(args: argparse.Namespace) -> int:
 
 
 def _configure_stdio_utf8() -> None:
+    """尽量将标准输入输出流切换为 UTF-8，避免 Windows GBK 终端中文日志乱码。"""
     for stream in (sys.stdout, sys.stderr):
         reconf = getattr(stream, "reconfigure", None)
         if reconf is not None:
@@ -286,6 +288,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 def _dispatch_command(args: argparse.Namespace) -> int:
+    """按解析后的子命令名分发至对应内核流程或本地 Web 启动器。"""
 
     if args.command == "web":
         if args.port is not None and (args.port < 0 or args.port > 65535):

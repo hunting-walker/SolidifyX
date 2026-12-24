@@ -1,3 +1,6 @@
+/**
+ * 用户级工作台偏好设置弹窗（持久化至 `~/.solidifyx/preferences.json`，包含端口/日志级别/默认输出目录）。
+ */
 import React, { useEffect, useRef, useState } from "react";
 import type { UserPreferences } from "../types";
 import { FsPickerModal } from "./FsPickerModal";

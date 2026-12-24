@@ -311,6 +311,7 @@ def prepare_project_layout(
     support_indices: Dict[int, CliFileIndex] = {}
     all_cli_indices: List[CliFileIndex] = []
 
+    # 阶段 1：扫描并索引全部 CLI 实体与独立支撑文件
     for part in part_configs:
         if part.geometry_source == "cli":
             ent_idx = index_cli_file(part.cli_file_path)
@@ -325,6 +326,7 @@ def prepare_project_layout(
     entity_layer_maps: Dict[int, Dict[int, CliLayerSpan]] = {}
     support_layer_maps: Dict[int, Dict[int, CliLayerSpan]] = {}
 
+    # 阶段 2：构建全局统一 Z 网格，确保多零件层号严格按物理高度对齐
     if all_cli_indices:
         z_grid = build_global_z_grid(
             all_cli_indices,
@@ -335,7 +337,9 @@ def prepare_project_layout(
         for pid, sup_idx in support_indices.items():
             support_layer_maps[pid] = map_index_to_global_layers(sup_idx, z_grid)
 
+    # 阶段 3：计算各零件局部归中偏移、基板全局坐标与联合起止层区间
     placements: List[PartPlacement] = []
+    # 阶段 1：扫描并索引全部 CLI 实体与独立支撑文件
     for part in part_configs:
         if part.geometry_source == "cli":
             ent_layers = list(entity_layer_maps[part.part_id].keys())
@@ -370,6 +374,7 @@ def prepare_project_layout(
     else:
         eff_thick = list(global_cfg.layer_thickness_um)
 
+    # 阶段 4：构造滑窗切片索引，执行三级碰撞与悬浮 Z（Floating-Z）检查
     entity_windows: Optional[Dict[int, SlidingSliceWindow]] = None
     support_windows: Optional[Dict[int, SlidingSliceWindow]] = None
     if len(placements) > 1:
@@ -407,6 +412,7 @@ def prepare_project_layout(
         if (z_grid is not None and z_grid.layer_thickness_um)
         else (global_cfg.layer_thickness_um[0] / 1000.0 if global_cfg.layer_thickness_um else 0.03)
     )
+    # 阶段 1：扫描并索引全部 CLI 实体与独立支撑文件
     for part in part_configs:
         if part.geometry_source != "cli":
             continue

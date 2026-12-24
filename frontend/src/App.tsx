@@ -1,3 +1,11 @@
+/**
+ * SolidifyX v2.0 本地 Web 工作台根组件。
+ *
+ * 职责概览：
+ *  1. 维护全局偏好水合（~/.solidifyx）与防抖持久化，通过 `suppressPrefSaveRef` 避免程序化切视图污染用户偏好；
+ *  2. 调度工程打开、排布预览、按零件数动态限流的零抽稀分层轨迹查询（单次 <= 200 切片）及请求序号防竞态；
+ *  3. 管理后台编译 / 多策略 Benchmark 的 SSE 实时日志流、逐层播放动画与离开未保存配置的确认保护。
+ */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   exportTemplateCsv,
@@ -44,6 +52,7 @@ import type {
   ZoneKey,
 } from "./types";
 
+/** 单次分层查询允许的最大层跨度上限（与后端 MAX_LAYER_QUERY_SPAN 保持一致）。 */
 const MAX_LAYER_QUERY_SPAN = 50;
 
 const ALL_ZONES_ON: Record<ZoneKey, boolean> = {
@@ -62,10 +71,12 @@ export const App: React.FC = () => {
   const buildEventSourceRef = useRef<EventSource | null>(null);
   const benchmarkEventSourceRef = useRef<EventSource | null>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
+  // === 异步防竞态序号与偏好持久化抑制标记 ===
   const fitSeqRef = useRef(0);
   const openSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
   const suppressPrefSaveRef = useRef(false);
+  /** 跳过下一次偏好自动回写，防止代码自动切 2D/单层或改宽时覆盖用户显式偏好。 */
   const suppressNextPrefSave = () => {
     suppressPrefSaveRef.current = true;
   };
@@ -211,6 +222,7 @@ export const App: React.FC = () => {
     }
   };
 
+  // === 启动阶段：拉取健康信息、用户偏好与最近记录（支持 ?project= 深链自动打开） ===
   useEffect(() => {
     void (async () => {
       try {
@@ -266,6 +278,7 @@ export const App: React.FC = () => {
     })();
   }, []);
 
+  // === 偏好自动持久化（500ms 防抖；跳过程序化状态同步引发的一次性变更） ===
   useEffect(() => {
     if (!prefsHydratedRef.current) return;
     if (suppressPrefSaveRef.current) {
@@ -319,6 +332,7 @@ export const App: React.FC = () => {
     showChamberEnvelope,
   ]);
 
+  // === 分层查询预算计算：确保 (零件数 × 层数) 严格不超过后端 200 切片上限 ===
   const fetchLowerContourOnly = stackMode === "cutaway3d" && lowerContourOnly;
   const totalLayers = Math.max(1, project?.manifest.total_layers || 1);
   const projectPartCount = Math.max(1, Object.keys(project?.manifest.parts || {}).length);
@@ -401,6 +415,7 @@ export const App: React.FC = () => {
     };
   }, [project, displayMode, stackMode, partFilter, clampedActiveLayer, rangeStart, rangeEnd, ghostPrev, includeDisabled, fetchLowerContourOnly, layerReloadSeq, currentLayerReqKey, effectiveMaxSpan]);
 
+  // === 键盘快捷键：左右/上下方向键逐层步进（弹窗或折线绘制期间禁用） ===
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
@@ -422,6 +437,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("keydown", onKey);
   }, [project, displayMode, pickerMode, wizardOpen, confirmExitOpen, confirmCompileDirtyOpen, pendingNavAction, prefsOpen, roiTool]);
 
+  // === 浏览器标签页关闭/刷新保护：存在未保存 CSV 草稿时触发原生离开提示 ===
   useEffect(() => {
     const onBeforeUnload = (ev: BeforeUnloadEvent) => {
       if (configEditorRef.current?.hasUnsavedChanges()) {
@@ -566,6 +582,7 @@ export const App: React.FC = () => {
 
   useEffect(() => () => closeEventSource(), []);
 
+  /** 订阅编译或 Benchmark 的 SSE 日志流，支持有限次自动重连与终态自动收尾。 */
   const attachJobStream = (jobId: string, kind: "build" | "benchmark") => {
     closeEventSource(kind);
     const refSlot = kind === "build" ? buildEventSourceRef : benchmarkEventSourceRef;

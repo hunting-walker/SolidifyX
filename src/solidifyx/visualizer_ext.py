@@ -267,6 +267,7 @@ def render_3d_interactive_html(
                 ]
             )
 
+    # 全局向量数封顶 120k，防止超大零件导出的离线单文件 HTML 在浏览器中卡死
     max_total_segments = 120_000
     if len(segments) > max_total_segments:
         stride = max(1, math.ceil(len(segments) / max_total_segments))

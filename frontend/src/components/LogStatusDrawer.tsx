@@ -1,3 +1,6 @@
+/**
+ * 底部可折叠运行日志与编译进度状态抽屉（支持级别过滤、自动滚底与一键清空）。
+ */
 import React, { useEffect, useRef } from "react";
 import type { LogEntry } from "../types";
 import { IconChevronDown, IconChevronUp } from "./Icons";

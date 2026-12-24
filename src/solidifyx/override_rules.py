@@ -235,6 +235,7 @@ def _apply_rule_payload(
 
 
 def _match_parity_and_kind(layer_num: int, parity: str, vec: ScanVector, kind: str) -> bool:
+    """检查目标层奇偶性与向量类型（`all` / `line` / `spot`）是否满足规则过滤条件。"""
     if not layer_matches_parity(layer_num, parity):
         return False
     if kind == "line" and vec.is_spot:
@@ -341,6 +342,7 @@ def apply_ruleset_to_project(
     total_hits = 0
     promoted_parts: List[int] = []
 
+    # 统一在回滚事务内执行区域重规划 + 参数覆盖：任一步预审计失败则整体零残留回滚
     with FileRollbackGuard("apply_rules") as guard:
         if ruleset.region_strategy_rules:
             from .project_replan import replan_project_layers

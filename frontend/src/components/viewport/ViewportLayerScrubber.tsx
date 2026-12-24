@@ -1,3 +1,6 @@
+/**
+ * 视口右侧垂直层号拖动条（Scrubber），支持指针拖拽浏览层高及当前物理 Z 高度提示。
+ */
 import React, { useRef, useState } from "react";
 import { IconChevronDown, IconChevronUp } from "../Icons";
 

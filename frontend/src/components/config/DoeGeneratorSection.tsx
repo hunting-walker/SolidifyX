@@ -1,3 +1,6 @@
+/**
+ * 配置编辑器内置正交工艺阵列（DoE）快速生成区块。
+ */
 import React from "react";
 import { DraftNumberInput } from "../DraftNumberInput";
 

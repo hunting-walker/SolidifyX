@@ -47,6 +47,7 @@ _logger = logging.getLogger(__name__)
 
 
 def _reject_json_constant(token: str) -> Any:
+    """拒绝 JSON 中的 `NaN`/`Infinity`/`-Infinity` 非标准常量。"""
     raise ValueError(f"预设 JSON 包含非法非有限常量: {token}")
 
 
@@ -82,6 +83,7 @@ def slugify_preset_name(label: str, explicit_slug: str = "") -> str:
 
 
 def _coerce_preset_field(fname: str, val: Any, default_val: Any) -> Any:
+    """按 `PartConfig` 默认类型严格转换预设字段，防止布尔值混入数值或非有限浮点落盘。"""
     if fname == "spot_dwell_time_s":
         if isinstance(val, (list, tuple)):
             vals = []
@@ -110,6 +112,7 @@ def _coerce_preset_field(fname: str, val: Any, default_val: Any) -> Any:
 
 
 def _coerce_and_validate_preset_fields(raw_fields: Dict[str, Any]) -> Dict[str, Any]:
+    """仅保留允许的工艺字段，并构造临时零件执行 `validate_part_config` 全量边界校验。"""
     if not isinstance(raw_fields, dict):
         raise ValueError("预设 fields 必须为 JSON 对象。")
     coerced: Dict[str, Any] = {}
@@ -163,6 +166,7 @@ def save_user_preset(
     base_preset: str = "",
     overwrite: bool = True,
 ) -> Dict[str, Any]:
+    """校验并原子化保存自定义工艺预设至用户 presets 目录。"""
     from .user_store import _STORE_LOCK, _utc_now_iso
 
     if not isinstance(label, str) or not isinstance(slug, str) or not isinstance(description, str):
@@ -194,6 +198,7 @@ def save_user_preset(
 
 
 def load_user_preset(key_or_slug: str) -> Dict[str, Any]:
+    """读取并复验单个自定义预设（执行 `commonpath` 越界与文件大小上限检查）。"""
     from .user_store import _STORE_LOCK, get_user_presets_dir
 
     slug = _extract_user_slug(key_or_slug)
@@ -225,6 +230,7 @@ def load_user_preset(key_or_slug: str) -> Dict[str, Any]:
 
 
 def delete_user_preset(key_or_slug: str) -> str:
+    """删除指定自定义工艺预设文件（内置预设不可删除）。"""
     from .user_store import _STORE_LOCK
 
     slug = _extract_user_slug(key_or_slug)
@@ -237,6 +243,7 @@ def delete_user_preset(key_or_slug: str) -> str:
 
 
 def list_user_presets() -> List[Dict[str, Any]]:
+    """扫描并返回全部有效自定义预设，损坏文件仅记录告警后跳过。"""
     from .user_store import _STORE_LOCK, get_user_presets_dir
 
     with _STORE_LOCK:
@@ -259,6 +266,7 @@ def list_user_presets() -> List[Dict[str, Any]]:
 
 
 def list_all_presets() -> List[Dict[str, Any]]:
+    """合并返回内置预设（在前）与用户自定义预设（在后）的统一列表。"""
     items: List[Dict[str, Any]] = [
         {"key": k, "label": v, "builtin": True, "defaults": get_preset_defaults(k)}
         for k, v in PROCESS_PRESETS.items()
@@ -268,6 +276,7 @@ def list_all_presets() -> List[Dict[str, Any]]:
 
 
 def apply_any_preset_to_part(part: PartConfig, preset_key: str, time_decimal_places: Optional[int] = None) -> PartConfig:
+    """统一按 `user:` 前缀分发套用自定义预设或内置预设。"""
     raw = (preset_key or "").strip()
     if raw.lower().startswith(USER_PRESET_PREFIX):
         preset = load_user_preset(raw)
@@ -276,6 +285,7 @@ def apply_any_preset_to_part(part: PartConfig, preset_key: str, time_decimal_pla
 
 
 def resolve_preset_for_init(preset_key: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """为工程初始化向导解析预设：自定义预设返回默认基准键及覆盖字段字典。"""
     raw = (preset_key or "").strip()
     if raw.lower().startswith(USER_PRESET_PREFIX):
         preset = load_user_preset(raw)
@@ -284,6 +294,7 @@ def resolve_preset_for_init(preset_key: str) -> Tuple[str, Optional[Dict[str, An
 
 
 def export_preset_bundle(preset_key: str) -> Dict[str, Any]:
+    """将内置或自定义预设封装为可迁移分享的 `solidifyx_preset_bundle` 字典。"""
     raw = (preset_key or "").strip()
     if raw.lower().startswith(USER_PRESET_PREFIX):
         pr = load_user_preset(raw)
@@ -307,6 +318,7 @@ def export_preset_bundle(preset_key: str) -> Dict[str, Any]:
 
 
 def import_preset_bundle(bundle: Dict[str, Any], overwrite: bool = False) -> Dict[str, Any]:
+    """校验体积与结构后导入外部预设包，复用 `save_user_preset` 完成严格落地。"""
     if not isinstance(bundle, dict):
         raise ValueError("导入预设文件必须为 JSON 对象。")
     if len(json.dumps(bundle, ensure_ascii=False).encode("utf-8")) > MAX_PRESET_JSON_BYTES:

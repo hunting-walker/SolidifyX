@@ -1,3 +1,6 @@
+/**
+ * 新建工程向导步骤 4：工程名称、保存目录、便携式切片拷贝选项与摘要确认。
+ */
 import React from "react";
 
 const LAYOUT_MODE_LABELS: Record<"keep_magics" | "auto_grid" | "doe_grid", string> = {

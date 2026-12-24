@@ -1,3 +1,6 @@
+/**
+ * 右侧精调工作抽屉容器，统一托管“单层精调”、“跨层规则”与“工艺评估”三个页签及共享忙碌态。
+ */
 import React, { useState } from "react";
 import type {
   AuditReport,

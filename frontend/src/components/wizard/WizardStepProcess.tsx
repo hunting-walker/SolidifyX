@@ -1,3 +1,6 @@
+/**
+ * 新建工程向导步骤 3：工艺预设选择与常用快捷参数（功率/速度/驻留/间距/轮廓/分区）设置。
+ */
 import React from "react";
 import type { PresetOption } from "../../types";
 import { DraftNumberInput } from "../DraftNumberInput";

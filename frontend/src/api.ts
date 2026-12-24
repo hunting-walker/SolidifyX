@@ -1,3 +1,10 @@
+/**
+ * SolidifyX Web 工作台后端 REST API 客户端封装。
+ *
+ * 约定：
+ *  - 所有非 2xx 响应统一解析 FastAPI `detail`（兼容 Pydantic 校验数组）并抛出携带 HTTP `status` 的 `ApiError`；
+ *  - 所有写操作默认使用 `application/json` 以配合后端本地环回 CSRF 防护中间件。
+ */
 import type {
   CliBatchInspectResponse,
   CliInspectResponse,
@@ -24,6 +31,7 @@ import type {
   UserStateResponse,
 } from "./types";
 
+/** 携带 HTTP 状态码的结构化 API 异常，供调用方精确区分 409 冲突等业务状态。 */
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -79,6 +87,8 @@ function postJson<T>(url: string, body: unknown): Promise<T> {
     body: JSON.stringify(body),
   });
 }
+
+// === 基础与工程管理接口 ===
 
 export function fetchHealth(): Promise<HealthInfo> {
   return reqJson<HealthInfo>("/api/health");
@@ -152,7 +162,7 @@ export function fetchLayerData(params: {
   return reqJson<LayerQueryResponse>(`/api/project/layer?${qs.toString()}`, { signal: params.signal });
 }
 
-// Stage 2 APIs
+// === 配置编辑、向导初始化与 DoE 接口 ===
 export function inspectCliFile(cliPath: string, csvPath = ""): Promise<CliInspectResponse> {
   return postJson<CliInspectResponse>("/api/cli/inspect", { cli_path: cliPath, csv_path: csvPath });
 }
@@ -327,7 +337,7 @@ export function shutdownServer(): Promise<{ status: string }> {
   return postJson<{ status: string }>("/api/shutdown", {});
 }
 
-// User store (~/.solidifyx) APIs
+// === 用户级偏好、最近记录与自定义预设接口 ===
 export function fetchUserState(): Promise<UserStateResponse> {
   return reqJson<UserStateResponse>("/api/user/state");
 }

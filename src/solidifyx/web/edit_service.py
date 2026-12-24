@@ -37,6 +37,7 @@ from ..vector_io import (
 
 
 def _audit_to_dict(rep: AuditReport) -> Dict[str, Any]:
+    """将审计报告 dataclass 序列化为前端响应字典（复制列表防止意外共享修改）。"""
     return {
         "passed": rep.passed,
         "checked_files": rep.checked_files,
@@ -120,6 +121,7 @@ def batch_edit_layer_vectors(
         part_id=part_id,
         layer_num=layer_num,
     )
+    # 仅在预审计通过后才首次物化 CSV，并同步登记至 manifest.json 供后续摘要读取
     if not had_csv and rep.passed:
         export_layer_vectors_csv(
             csv_path,
@@ -151,6 +153,7 @@ def get_project_rules_payload(project_dir: str) -> Dict[str, Any]:
 
 
 def _sync_bounds_from_polygon(d: Dict[str, Any]) -> Dict[str, Any]:
+    """规范化多边形顶点并同步外接矩形边界，同时提前验证 ROI 几何合法性。"""
     poly = normalize_polygon_points(d.get("polygon_xy_mm"))
     d["polygon_xy_mm"] = poly
     if poly is not None:
@@ -174,6 +177,7 @@ def _collect_region_layers(
     rules: Sequence[RegionStrategyRule],
     project_dir: Optional[str] = None,
 ) -> Dict[int, List[int]]:
+    """按零件真实层区间与奇偶过滤汇总区域规则涉及的目标层号（防巨型层范围 OOM）。"""
     bounds_by_part: Dict[int, tuple[int, int]] = {}
     if project_dir:
         try:
@@ -309,6 +313,7 @@ def apply_project_rule_payload(
     if action == "add_region_strategy":
         if not region_strategy_rule:
             raise ValueError("缺少 region_strategy_rule 参数。")
+        # 先校验工程是否具备重规划所需的几何快照，避免无效几何校验或无谓解析
         ok, reason = check_project_replan_capability(abs_proj)
         if not ok:
             raise ValueError(reason)
@@ -360,6 +365,7 @@ def apply_project_rule_payload(
             f"不支持的规则操作 '{action}'，仅支持 add_roi / add_template / add_region_strategy / remove_rule / clear。"
         )
 
+    # 仅在预审计通过后才把新增规则追加并持久化至 override_rules.json
     res = apply_ruleset_to_project(abs_proj, delta_set, refresh_csvs=True)
     if res["audit_report"].passed:
         if new_roi is not None:

@@ -1,3 +1,6 @@
+/**
+ * 新建工程向导步骤 2：基板排布模式选择、SVG 轮廓实时预览与面积占用率统计。
+ */
 import React from "react";
 import type { LayoutPreviewResponse } from "../../types";
 import { DraftNumberInput } from "../DraftNumberInput";

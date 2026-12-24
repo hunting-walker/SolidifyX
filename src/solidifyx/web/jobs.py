@@ -29,11 +29,13 @@ def _now_ts() -> str:
     return datetime.now().strftime("%H:%M:%S.%f")[:-3]
 
 
+# 单任务事件环形缓冲与并发 SSE 订阅上限，避免慢客户端或长构建耗尽内存
 MAX_JOB_EVENTS = 2000
 MAX_SSE_WAITERS_PER_JOB = 16
 
 
 def _sanitize_json_obj(obj: Any) -> Any:
+    """递归将 NaN/Inf 替换为 `None`，确保 SSE 事件严格符合 JSON 规范。"""
     if isinstance(obj, float):
         return obj if math.isfinite(obj) else None
     if isinstance(obj, dict):
@@ -75,6 +77,7 @@ class BuildJob:
             self._notify_async_locked()
 
     def push(self, payload: Dict[str, Any]) -> None:
+        # 锁外预序列化 JSON，降低持锁时间；终态事件不受环形淘汰影响
         item = {"ts": _now_ts(), **payload}
         try:
             body_json = json.dumps(item, ensure_ascii=False, allow_nan=False)
@@ -155,6 +158,7 @@ class BuildJobManager:
         return True
 
     def wake_all_sse(self) -> None:
+        """服务关闭时唤醒所有阻塞在条件变量或异步事件上的 SSE 订阅者。"""
         with self._lock:
             jobs = list(self._jobs.values())
         for j in jobs:
@@ -230,6 +234,7 @@ class BuildJobManager:
                 job.project_name or os.path.splitext(os.path.basename(job.csv_path))[0]
             )
             target_dir = os.path.abspath(os.path.join(job.output_root, proj_name))
+            # 按字典序同时锁住输入 CSV 与目标输出目录，防止并发编辑/编译竞态
             lock_ctx = (
                 self._project_locks.acquire_many([job.csv_path, target_dir])
                 if self._project_locks is not None
@@ -403,6 +408,7 @@ async def iter_sse_events_async(
             limit_reached = True
         else:
             job._async_waiters.append(waiter)
+    # 必须先释放条件锁再 yield，防止消费端挂起期间阻塞工作线程 push/finish
     if limit_reached:
         yield f"data: {json.dumps({'event': 'error', 'message': '当前任务 SSE 订阅数已达上限'}, ensure_ascii=False)}\n\n"
         return

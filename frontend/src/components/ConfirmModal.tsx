@@ -1,3 +1,6 @@
+/**
+ * 通用二次确认模态框（支持 Escape 关闭、危险操作高亮与防拖拽误触背景关闭）。
+ */
 import React, { useEffect, useRef } from "react";
 import { IconAlert, IconClose } from "./Icons";
 

@@ -163,6 +163,7 @@ def write_layer_txt(
     if not active_vecs:
         if global_cfg.empty_layer_policy == "error":
             raise ValueError(f"文件 '{fpath}' 无任何有效指令且 Empty_layer_policy='error'。")
+        # 空层安全占位：full_line 写入 0W 微线扫以保纯度，其余模式写入 0W 最小驻留点熔
         if pure_scan_mode == "full_line":
             active_vecs = [
                 ScanVector(

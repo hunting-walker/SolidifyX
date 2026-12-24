@@ -1,3 +1,9 @@
+/**
+ * CSV 多零件工艺配置编辑器面板。
+ *
+ * 功能：按后端 `/api/config/schema` 动态渲染参数表单，维护文本草稿列表（`flushDraftsToConfig`），
+ * 基于磁盘快照计算未保存脏状态，并支持防抖排布预览、DoE 阵列生成及自定义预设 CRUD/409 覆盖导入。
+ */
 import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import {
   ApiError,
@@ -277,7 +283,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       setSupportIdsDraft(partSupportIdsKey);
     }, [activeIdx, partDwellKey, partSupportIdsKey]);
 
-    // 将逗号分隔的文本草稿（层厚、等待时间、驻留时间、支撑 ID）统一回刷进结构化配置对象
+    /** 将逗号分隔的文本草稿（层厚、等待时间、驻留时间、支撑 ID）统一回刷进结构化配置对象。 */
     const flushDraftsToConfig = () => {
       if (!globalCfg) return { nextGlobalCfg: globalCfg as unknown as GlobalConfigForm, nextParts: parts };
       const nextThickness = parseFloatListInput(layerThicknessDraft, globalCfg.layer_thickness_um);
@@ -560,6 +566,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       }
     };
 
+    /** 执行外部预设包导入；遇到 HTTP 409 同名冲突且未允许覆盖时弹出确认对话框。 */
     const runImportBundle = async (bundle: Record<string, unknown>, overwrite: boolean) => {
       setBusy(true);
       try {

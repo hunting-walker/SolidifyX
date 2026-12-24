@@ -1,3 +1,6 @@
+/**
+ * 多零件参数横向对比矩阵弹窗（支持关键字搜索、仅差异项钉选、一键对齐 P1 与线性递增填充）。
+ */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ConfigFieldSchema,
@@ -120,6 +123,7 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
     onChangeParts(next);
   };
 
+  /** 将 P1 的当前字段值深拷贝同步至其余全部零件。 */
   const syncAllToP1 = (f: ConfigFieldSchema) => {
     if (parts.length <= 1) return;
     const p1Val = (parts[0] as unknown as Record<string, unknown>)[f.field];

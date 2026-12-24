@@ -1,3 +1,9 @@
+/**
+ * 多边形 ROI 顶点 DOM 手柄与选中顶点坐标编辑浮窗。
+ *
+ * 注意：新建手柄在首帧 WebGL 投影定位前保持隐藏（避免闪现在左上角 `(0, 0)`），
+ * 随后由 `ThreeViewport.scheduleRender` 直接通过 DOM ref 同步屏幕位置与浮窗偏移，避免触发 React 重渲染。
+ */
 import React, { useEffect, useState } from "react";
 import type { RoiBoxLocal } from "../../types";
 import { round3 } from "./roiGeometry";
@@ -79,6 +85,7 @@ export const ViewportRoiVertexOverlay: React.FC<ViewportRoiVertexOverlayProps> =
           <div
             key={`rv-${idx}`}
             ref={(el) => {
+              // 仅在首次挂载时隐藏，防止后续 React 重渲染把已定位手柄重置为 display:none
               if (el) {
                 if (!vertexRefs.current.has(idx)) el.style.display = "none";
                 vertexRefs.current.set(idx, el);

@@ -1,3 +1,6 @@
+/**
+ * 离线内联 SVG 线性图标组件集合（零外部字体/图标库网络依赖）。
+ */
 import React from "react";
 
 interface IconProps {

@@ -1,3 +1,10 @@
+/**
+ * 单层逐向量参数精调页签。
+ *
+ * 安全防护：
+ *  - 提交前严格按 `(targetPartId, targetLayer)` 过滤选中轨迹，防止跨层 `vec_id` 误改当前层；
+ *  - 若选区包含点熔轨迹且目标/终止驻留 > 10s，立即前端拦截以防误填线扫速度造成过烧。
+ */
 import React, { useState } from "react";
 import { editLayerVectors } from "../../api";
 import type {
@@ -156,6 +163,7 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
     }
   };
 
+  /** 快捷执行选中轨迹的逐条反向或执行顺序整体反转。 */
   const runQuickDirectionOrOrder = async (mode: "reverse" | "flip_order") => {
     if (!project || selectedVectors.length === 0) return;
     const scopedVectors = selectedVectors.filter(

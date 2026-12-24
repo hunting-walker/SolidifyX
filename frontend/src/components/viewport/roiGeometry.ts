@@ -1,12 +1,20 @@
+/**
+ * 空间 ROI（矩形 / 多点折线）局部坐标几何运算与 Three.js 叠层构建工具。
+ *
+ * 约定：所有 `RoiBoxLocal` 与 `PickedVectorInfo` 判定均使用**零件局部平面坐标（mm）**，
+ * 仅在构建 Three.js 叠层对象时叠加零件中心偏移 `(cx, cy)` 与当前层高 `z`。
+ */
 import * as THREE from "three";
 import type { PickedVectorInfo, RoiBoxLocal } from "../../types";
 import { pointInRing2D } from "../threeHelpers";
 
+/** 坐标四舍五入至微米级（0.001 mm）并消除 JavaScript 负零 `-0`。 */
 export function round3(v: number): number {
   const r = Number(v.toFixed(3));
   return Object.is(r, -0) ? 0 : r;
 }
 
+/** 计算多边形顶点的轴对齐外接矩形边界（空数组返回默认 `[-2, 2]`）。 */
 export function computePolygonBounds(pts: [number, number][]): {
   xmin_mm: number;
   xmax_mm: number;
@@ -34,6 +42,7 @@ export function computePolygonBounds(pts: [number, number][]): {
   };
 }
 
+/** 将矩形 ROI 展开为逆时针 4 顶点闭合多边形环，便于切换为自由折线编辑。 */
 export function rectToPolygon(roi: RoiBoxLocal): [number, number][] {
   const xlo = Math.min(roi.xmin_mm, roi.xmax_mm);
   const xhi = Math.max(roi.xmin_mm, roi.xmax_mm);
@@ -47,6 +56,7 @@ export function rectToPolygon(roi: RoiBoxLocal): [number, number][] {
   ];
 }
 
+/** 规范化 ROI 边界顺序（保证 `xmin <= xmax`、`ymin <= ymax`）并同步多边形外接框。 */
 export function normalizeRoiBounds(roi: RoiBoxLocal): RoiBoxLocal {
   if (roi.shape === "polygon" && roi.polygon_xy_mm && roi.polygon_xy_mm.length >= 3) {
     const cleanPts: [number, number][] = roi.polygon_xy_mm.map(([x, y]) => [round3(x), round3(y)]);
@@ -109,6 +119,7 @@ export function pointInRoiLocal(px: number, py: number, roi: RoiBoxLocal): boole
   return px >= xlo && px <= xhi && py >= ylo && py <= yhi;
 }
 
+/** 判断局部坐标线段/点是否按指定模式（中点 / 任一端点 / 相交）命中 ROI。 */
 export function vectorMatchesRoiLocal(
   vec: PickedVectorInfo,
   roi: RoiBoxLocal,
@@ -134,6 +145,7 @@ export function vectorMatchesRoiLocal(
   return false;
 }
 
+/** 构建已定稿 ROI 区域、绘制中多边形草稿与选中顶点高亮标记的 Three.js 叠层组。 */
 export function buildRoiOverlayThreeGroup(
   activeRoi: RoiBoxLocal | null,
   draftGlobalPts: [number, number][],

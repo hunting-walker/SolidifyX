@@ -1,3 +1,6 @@
+/**
+ * 单条选中轨迹的浮动详情 HUD（展示局部/全局坐标、长度、功率、速度/驻留及前后等待时间）。
+ */
 import React from "react";
 import type { PickedVectorInfo } from "../../types";
 import { ZONE_META } from "../../types";
