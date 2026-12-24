@@ -68,7 +68,7 @@ def _write_min_cli(path: Path) -> str:
     return str(path)
 
 
-def test_iron_rule1_compiler_kernel_zero_user_store_dependency() -> None:
+def test_kernel_zero_user_store_dependency() -> None:
     """铁律 1：纯编译内核与规划/校验/初始化模块严禁导入 user/user_store/user_presets 或读取 SOLIDIFYX_HOME/.solidifyx。"""
     src_root = Path(__file__).resolve().parents[1] / "src" / "solidifyx"
     allowed_files = {"cli.py"}
@@ -93,7 +93,7 @@ def test_iron_rule1_compiler_kernel_zero_user_store_dependency() -> None:
         assert ".solidifyx" not in text, f"{rel} 不得引用 .solidifyx"
 
 
-def test_iron_rule2_solidifyx_home_override_and_security(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_solidifyx_home_override_and_security(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """铁律 2：支持 SOLIDIFYX_HOME 覆盖、未设置时回落 ~/.solidifyx，并拦截 UNC/ADS。"""
     custom_home = tmp_path / "portable_home"
     monkeypatch.setenv("SOLIDIFYX_HOME", str(custom_home))
@@ -114,7 +114,7 @@ def test_iron_rule2_solidifyx_home_override_and_security(tmp_path: Path, monkeyp
         get_user_home_dir()
 
 
-def test_iron_rule3_corrupt_and_unwritable_graceful_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_corrupt_and_unwritable_user_home_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """铁律 3：损坏 JSON 或目录不可写时静默降级默认值，不阻断启动与列表读取。"""
     home = tmp_path / "corrupt_home"
     presets_dir = home / "presets"
@@ -147,7 +147,7 @@ def test_iron_rule3_corrupt_and_unwritable_graceful_fallback(tmp_path: Path, mon
     assert configure_user_logging("INFO") is None
 
 
-def test_step1_preferences_recent_logging_bookmarks_and_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_preferences_recent_logging_bookmarks_and_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """验证 Step 1：偏好深合并/校验/重置、最近记录去重/上限/存在性、轮转日志无重复挂载、书签及路由处理器。"""
     home = tmp_path / "u_home"
     out_dir = tmp_path / "my_outputs"
@@ -232,7 +232,7 @@ def test_step1_preferences_recent_logging_bookmarks_and_routes(tmp_path: Path, m
     assert any(p["key"] == "user:imp_demo" for p in imp_res["presets"])
 
 
-def test_step2_user_presets_crud_slug_isolation_and_reproducible_build(
+def test_user_presets_crud_slug_isolation_and_reproducible_build(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """验证 Step 2：中文 slug 去重防撞、排除字段保留、互斥重置、精度对齐、导入导出及删预设后 CSV 仍可独立复现编译。"""

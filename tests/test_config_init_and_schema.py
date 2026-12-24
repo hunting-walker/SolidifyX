@@ -44,7 +44,7 @@ def _write_rect_cli(
 
 
 @pytest.mark.web
-def test_p1_cli_batch_inspect_and_init_from_cli_modes(tmp_path: Path) -> None:
+def test_cli_batch_inspect_and_init_from_cli_modes(tmp_path: Path) -> None:
     """P1 验收：批量 .cli 预检自动配对支撑、keep_magics/auto_grid/doe_grid 新建工程与便携拷贝编译。"""
     src_dir = tmp_path / "slices"
     p_a = _write_rect_cli(src_dir / "partA.cli", -4.0, -4.0, 4.0, 4.0, (0.03, 0.06))
@@ -146,7 +146,7 @@ def test_p1_cli_batch_inspect_and_init_from_cli_modes(tmp_path: Path) -> None:
     assert compile_project_from_csv(doe_d["csv_path"], str(tmp_path / "out_doe"))["audit_report"].passed is True
 
 
-def test_p1_cli_init_subcommand_end_to_end(tmp_path: Path) -> None:
+def test_cli_init_subcommand_end_to_end(tmp_path: Path) -> None:
     """P1 验收：`solidifyx init` 命令行子命令端到端生成 CSV 并可编译通过审计。"""
     c1 = _write_rect_cli(tmp_path / "raw" / "c1.cli", -3.0, -3.0, 3.0, 3.0, (0.03, 0.06))
     c2 = _write_rect_cli(tmp_path / "raw" / "c2.cli", -3.0, -3.0, 3.0, 3.0, (0.03, 0.06))
@@ -176,7 +176,7 @@ def test_p1_cli_init_subcommand_end_to_end(tmp_path: Path) -> None:
 
 
 @pytest.mark.web
-def test_p2_csv_schema_completeness_and_api_endpoint(tmp_path: Path) -> None:
+def test_csv_schema_completeness_and_api_endpoint(tmp_path: Path) -> None:
     """P2 验收：csv_schema.py 全部 csv_key 与 csv_serializer.py 写出键集合严格 1:1 相等，且覆盖全部模型字段。"""
     from dataclasses import fields
     from solidifyx.config.csv_schema import GLOBAL_SCHEMA, PART_SCHEMA, get_config_schema

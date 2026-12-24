@@ -1,4 +1,4 @@
-"""Stage 2 FastAPI Web 后端安全防护、并发锁、异步 SSE 与严格输入校验测试。"""
+"""FastAPI Web 中间件安全防护、并发锁、异步 SSE 与严格输入校验测试。"""
 
 from __future__ import annotations
 

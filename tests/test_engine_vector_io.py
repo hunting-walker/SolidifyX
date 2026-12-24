@@ -1,4 +1,4 @@
-"""Milestone 1 端到端闭环（CLI 复杂嵌套 + Rect 模式 + v1.0 兼容）与两阶段可编辑 CSV 往返测试。"""
+"""CLI 复杂嵌套与 Rect 模式端到端闭环、v1.0 兼容及两阶段可编辑 CSV 往返测试。"""
 
 from __future__ import annotations
 

@@ -193,7 +193,7 @@ def test_version_info_release_hash_and_dirty_matrix(tmp_path: Path) -> None:
 
 
 @pytest.mark.web
-def test_web_api_stage2_config_crud_cli_inspect_presets_and_doe(tmp_path: Path) -> None:
+def test_web_api_config_crud_cli_inspect_presets_and_doe(tmp_path: Path) -> None:
     """验证 Stage 2：默认配置、CLI 预检与自动配对支撑、预设切换、DoE 阵列及 CSV 双向保存重读。"""
     app = create_app()
     client = TestClient(app)
@@ -261,7 +261,7 @@ def test_web_api_stage2_config_crud_cli_inspect_presets_and_doe(tmp_path: Path) 
 
 
 @pytest.mark.web
-def test_web_api_stage2_layer_vector_edit_roi_rules_metrics_and_benchmark(tmp_path: Path) -> None:
+def test_web_api_layer_vector_edit_roi_rules_metrics_and_benchmark(tmp_path: Path) -> None:
     """验证 Stage 2：TXT 自动物化 CSV、逐向量改参启禁、跨层 ROI 增量规则、五维评估与 SSE 消融对比。"""
     app = create_app()
     client = TestClient(app)
@@ -513,7 +513,7 @@ def test_web_api_lower_contour_only_origin_guard_shutdown_and_job_eviction(
 
 
 @pytest.mark.web
-def test_web_api_p0_preview_layout_bool_coerce_and_relative_path_save(tmp_path: Path) -> None:
+def test_web_api_preview_layout_bool_coerce_and_relative_path_save(tmp_path: Path) -> None:
     """P0 验收：_coerce_value bool 解析、无落盘内存排布预览（含碰撞与非法参数 200）、相对路径保存。"""
     import csv as _csv
     import pytest

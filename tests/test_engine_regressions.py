@@ -1,4 +1,4 @@
-"""SolidifyX v2.0 10 项高/中危缺陷 TDD 最小复现回归测试集。"""
+"""编译内核、排布碰撞、热控、预设互切与几何修复回归测试集。"""
 
 from __future__ import annotations
 
@@ -66,7 +66,7 @@ def _write_ascii_cli_layers(path: Path, layers: dict[float, list[list[tuple[floa
     return str(path)
 
 
-def test_bug1_entity_support_overlap_and_per_layer_support_collision(tmp_path: Path) -> None:
+def test_entity_support_overlap_and_per_layer_support_collision(tmp_path: Path) -> None:
     """Bug #1: 实体与支撑重叠不得抛 TopologyException，且逐层检测须包含独立支撑文件。"""
     # Part 1: 实体仅在层 2 (z=0.06)，支撑在层 1 (z=0.03) 且在 XY 投影上与实体部分重叠
     p1_ent = _write_ascii_cli_layers(
@@ -124,7 +124,7 @@ def test_bug1_entity_support_overlap_and_per_layer_support_collision(tmp_path: P
     assert not rep.has_severe_collision
 
 
-def test_bug2_post_rounding_zero_rejected_and_global_waits_validated(tmp_path: Path) -> None:
+def test_post_rounding_zero_rejected_and_global_waits_validated(tmp_path: Path) -> None:
     """Bug #2: 舍入后为 0.000 的速度/驻留必须拦截，且全局等待时间与时间分辨率必须校验。"""
     # 极小线速在 SPEED_DECIMALS=3 下舍入成 0.000
     tiny_line = ScanVector(0.0, 0.0, 1.0, 0.0, power_w=100.0, speed_or_dwell=0.0004, is_spot=False)
@@ -180,7 +180,7 @@ def test_bug2_post_rounding_zero_rejected_and_global_waits_validated(tmp_path: P
     assert len(parsed_parts) == 1
 
 
-def test_bug3_empty_layer_gif_export(tmp_path: Path) -> None:
+def test_empty_layer_gif_export(tmp_path: Path) -> None:
     """Bug #3: 空层导出 .gif 动画不得因 Figure.savefig() 崩溃，且生成有效 GIF。"""
     gif_path = tmp_path / "empty_layer.gif"
     out = render_scan_animation([], part_id=1, layer_num=1, out_path=str(gif_path))
@@ -189,7 +189,7 @@ def test_bug3_empty_layer_gif_export(tmp_path: Path) -> None:
         assert im.format == "GIF"
 
 
-def test_bug4_optimizer_locks_multi_round_spot_and_multi_island_spiral() -> None:
+def test_optimizer_locks_multi_round_spot_and_multi_island_spiral() -> None:
     """Bug #4: 多轮点熔必须锁死轮次且不翻转轮末等待；多岛回形线不得跨岛分桶拆散。"""
     spot_cfg = PartConfig(
         part_id=1,
@@ -235,7 +235,7 @@ def test_bug4_optimizer_locks_multi_round_spot_and_multi_island_spiral() -> None
     assert transitions <= 1, f"多岛回形线发生跨岛交错空跳，切换次数={transitions}"
 
 
-def test_bug5_thermal_relax_counts_existing_waits() -> None:
+def test_thermal_relax_counts_existing_waits() -> None:
     """Bug #5: 规则 C 热弛豫补偿应计入已有的 curr_v.after_wait_s + next_v.before_wait_s。"""
     cfg = PartConfig(
         part_id=1,
@@ -262,7 +262,7 @@ def test_bug5_thermal_relax_counts_existing_waits() -> None:
     assert math.isclose(out2[0].after_wait_s, 0.00152, abs_tol=1e-6)
 
 
-def test_bug6_spiral_closed_ring_short_last_segment_closes_cleanly() -> None:
+def test_spiral_closed_ring_short_last_segment_closes_cleanly() -> None:
     """Bug #6: 回形线闭合环末段过短时应回退倒数第二点并严格闭合到起点，不留缺口。"""
     cfg = PartConfig(part_id=1, short_vec_min_len_mm=0.05)
     pts = [
@@ -279,7 +279,7 @@ def test_bug6_spiral_closed_ring_short_last_segment_closes_cleanly() -> None:
     assert all(v.length_mm >= 0.05 for v in vecs)
 
 
-def test_bug7_all_presets_pairwise_switch_and_missing_csv_fields_roundtrip(tmp_path: Path) -> None:
+def test_all_presets_pairwise_switch_and_missing_csv_fields_roundtrip(tmp_path: Path) -> None:
     """Bug #7: 全部预设两两切换后必须通过校验；CSV 序列化须包含 4 个可视化参数字段。"""
     preset_keys = list(PROCESS_PRESETS.keys())
     for gsrc, cli_p in (("rect", ""), ("cli", "dummy.cli")):
@@ -308,7 +308,7 @@ def test_bug7_all_presets_pairwise_switch_and_missing_csv_fields_roundtrip(tmp_p
     assert rp.switch_create_support_view == 1
 
 
-def test_bug8_hash_path_not_truncated_and_ablation_clone_multipart(tmp_path: Path) -> None:
+def test_hash_path_not_truncated_and_ablation_clone_multipart(tmp_path: Path) -> None:
     """Bug #8: 含 `#` 与空格的路径不得被截断，且消融克隆需剥离引号并覆写全部有效零件列。"""
     special_dir = tmp_path / "Run#1 Dir"
     cli_file = _write_ascii_cli_layers(
@@ -349,7 +349,7 @@ def test_bug8_hash_path_not_truncated_and_ablation_clone_multipart(tmp_path: Pat
     assert cloned_parts[1].switch_short_vec_control == 0
 
 
-def test_bug9_partial_vectors_csv_compression_ratio_and_zone_fallback_warning(tmp_path: Path) -> None:
+def test_partial_vectors_csv_compression_ratio_and_zone_fallback_warning(tmp_path: Path) -> None:
     """Bug #9: 部分导出 _vectors.csv 时不得虚高压缩比，规则回退 .txt 且含非 core zone 须告警。"""
     cli_path = _write_ascii_cli_layers(
         tmp_path / "block4.cli",
@@ -404,7 +404,7 @@ def test_bug9_partial_vectors_csv_compression_ratio_and_zone_fallback_warning(tm
     assert len(warnings) >= 1
 
 
-def test_bug10_make_valid_preserves_holes_and_layout_consistency(tmp_path: Path) -> None:
+def test_make_valid_preserves_holes_and_layout_consistency(tmp_path: Path) -> None:
     """Bug #10: make_valid 保留内孔；共享排布校验正确处理阶梯错层与 rect 支撑层；批改透传 min_spot_dwell_s。"""
     # 1) 自相交带孔多边形：外环带一个局部自相交结且内部含一个嵌套孔洞
     bowtie_with_hole = [

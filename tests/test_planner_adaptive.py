@@ -1,4 +1,4 @@
-"""Milestone 2 自适应规划器单测（薄壁 Voronoi 中轴、棋盘格合并、单调分解 TSP、短线热调控与三算例 Scheme B 闭环）。"""
+"""自适应规划器单元测试：薄壁 Voronoi 中轴、棋盘格合并、单调分解 TSP、短线热调控与多算例闭环。"""
 
 from __future__ import annotations
 

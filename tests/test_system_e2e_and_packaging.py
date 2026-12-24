@@ -1,4 +1,4 @@
-"""SolidifyX v2.0 Milestone 3 全系统端到端集成测试。
+"""SolidifyX v2.0 全系统端到端集成与打包约束测试。
 
 覆盖范围：
     1. 单文件 CLI `Support_entity_ids` 支撑隔离、Down-skin 支撑屏蔽与逐层真实几何碰撞判定；

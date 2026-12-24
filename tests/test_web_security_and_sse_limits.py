@@ -1,4 +1,4 @@
-"""Stage 4 审计修复回归测试：锁引用计数、SSE 防死锁、分块 413、CSRF/安全头与 Schema 边界。"""
+"""Web 安全与 SSE 限流测试：锁引用计数、SSE 防死锁、分块 413、CSRF/安全头与 Schema 边界。"""
 
 from __future__ import annotations
 

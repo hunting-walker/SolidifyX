@@ -1,4 +1,4 @@
-"""Stage 1 核心编译内核、几何拓扑、规划器、校验与 CLI 回归测试。"""
+"""核心编译内核、几何拓扑、规划器、校验与 CLI 回归测试。"""
 
 from __future__ import annotations
 

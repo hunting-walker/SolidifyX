@@ -1,4 +1,4 @@
-"""Stage 3 审计修复回归测试：配置边界校验、预设重置、用户存储锁、CLI、Benchmark 与孔洞绕向。"""
+"""配置、用户存储与 CLI 边界加固测试：配置校验、预设重置、存储锁、CLI、Benchmark 与孔洞绕向。"""
 
 from __future__ import annotations
 
