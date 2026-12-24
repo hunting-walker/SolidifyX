@@ -6,6 +6,7 @@ interface ViewportRoiVertexOverlayProps {
   activeRoi: RoiBoxLocal;
   selectedVertexIdx: number | null;
   vertexRefs: React.MutableRefObject<Map<number, HTMLDivElement>>;
+  popoverRef: React.MutableRefObject<HTMLDivElement | null>;
   hostWidth: number;
   hostHeight: number;
   draggingVertexIdx: number | null;
@@ -20,6 +21,7 @@ export const ViewportRoiVertexOverlay: React.FC<ViewportRoiVertexOverlayProps> =
   activeRoi,
   selectedVertexIdx,
   vertexRefs,
+  popoverRef,
   hostWidth,
   hostHeight,
   draggingVertexIdx,
@@ -77,8 +79,12 @@ export const ViewportRoiVertexOverlay: React.FC<ViewportRoiVertexOverlayProps> =
           <div
             key={`rv-${idx}`}
             ref={(el) => {
-              if (el) vertexRefs.current.set(idx, el);
-              else vertexRefs.current.delete(idx);
+              if (el) {
+                if (!vertexRefs.current.has(idx)) el.style.display = "none";
+                vertexRefs.current.set(idx, el);
+              } else {
+                vertexRefs.current.delete(idx);
+              }
             }}
             className={`roi-vertex-handle ${isSel ? "selected" : ""}`}
             title={`顶点 #${idx + 1}：单击手改坐标 · 拖拽移动 (Shift 0.5mm / Alt 1mm) · 右键删除`}
@@ -102,6 +108,7 @@ export const ViewportRoiVertexOverlay: React.FC<ViewportRoiVertexOverlayProps> =
 
       {selectedVertexIdx !== null && selPt && draggingVertexIdx === null && (
         <div
+          ref={popoverRef}
           className="roi-vertex-popover"
           style={{ left: popPos.left, top: popPos.top }}
           onPointerDown={(e) => e.stopPropagation()}

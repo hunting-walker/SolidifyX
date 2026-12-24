@@ -158,13 +158,26 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
 
   const runQuickDirectionOrOrder = async (mode: "reverse" | "flip_order") => {
     if (!project || selectedVectors.length === 0) return;
+    const scopedVectors = selectedVectors.filter(
+      (v) => v.part_id === targetPartId && v.layer_num === targetLayer
+    );
+    if (scopedVectors.length === 0) {
+      onLog("WARN", `当前选区不包含 Part ${targetPartId} 第 ${targetLayer} 层轨迹，已取消操作`);
+      return;
+    }
+    if (scopedVectors.length < selectedVectors.length) {
+      onLog(
+        "WARN",
+        `已忽略 ${selectedVectors.length - scopedVectors.length} 条跨层/跨零件轨迹，仅编辑 P${targetPartId}/L${targetLayer} 的 ${scopedVectors.length} 条`
+      );
+    }
     onBusyChange(true);
     try {
       const res = await editLayerVectors({
         project_dir: project.project_dir,
         part_id: targetPartId,
         layer_num: targetLayer,
-        vec_ids: selectedVectors.map((v) => v.vec_id),
+        vec_ids: scopedVectors.map((v) => v.vec_id),
         power_mode: "keep",
         power_val: 0,
         power_end_val: 0,
@@ -199,6 +212,19 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
 
   const handleSaveLayerEdit = async () => {
     if (!project || selectedVectors.length === 0) return;
+    const scopedVectors = selectedVectors.filter(
+      (v) => v.part_id === targetPartId && v.layer_num === targetLayer
+    );
+    if (scopedVectors.length === 0) {
+      onLog("WARN", `当前选区不包含 Part ${targetPartId} 第 ${targetLayer} 层轨迹，已取消操作`);
+      return;
+    }
+    if (scopedVectors.length < selectedVectors.length) {
+      onLog(
+        "WARN",
+        `已忽略 ${selectedVectors.length - scopedVectors.length} 条跨层/跨零件轨迹，仅编辑 P${targetPartId}/L${targetLayer} 的 ${scopedVectors.length} 条`
+      );
+    }
     if (powerMode !== "keep" && (!Number.isFinite(powerVal) || powerVal < 0)) {
       onLog("ERROR", "批量改参被拦截：功率目标值/倍率必须为非负有限数值");
       return;
@@ -215,7 +241,7 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
       onLog("ERROR", "批量改参被拦截：终止速度/驻留必须大于 0");
       return;
     }
-    const hasSpotSelected = selectedVectors.some((v) => v.is_spot);
+    const hasSpotSelected = scopedVectors.some((v) => v.is_spot);
     if (
       (speedMode === "set" || speedMode === "ramp") &&
       hasSpotSelected &&
@@ -241,7 +267,7 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
         project_dir: project.project_dir,
         part_id: targetPartId,
         layer_num: targetLayer,
-        vec_ids: selectedVectors.map((v) => v.vec_id),
+        vec_ids: scopedVectors.map((v) => v.vec_id),
         power_mode: powerMode,
         power_val: powerVal,
         power_end_val: powerEndVal,

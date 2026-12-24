@@ -48,6 +48,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     >
       <div
         className="modal-box"
+        role="dialog"
+        aria-modal="true"
         style={{ width: 420, maxWidth: "92vw" }}
         onClick={(e) => e.stopPropagation()}
       >

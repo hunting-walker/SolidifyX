@@ -63,16 +63,21 @@ def test_web_api_end_to_end_sse_build_open_and_layer_fallback(tmp_path: Path) ->
     root_html = client.get("/")
     assert root_html.status_code == 200
     assert "http://" not in root_html.text and "https://" not in root_html.text
-    js_match = re.search(r'src="(/assets/[^"]+\.js)"', root_html.text)
-    assert js_match is not None
-    js_res = client.get(js_match.group(1))
-    assert js_res.status_code == 200
-    assert "javascript" in js_res.headers.get("content-type", "").lower()
-    assert js_res.headers.get("cache-control") == "no-store"
-    etag = js_res.headers.get("etag", '"dummy"')
-    js_reval = client.get(js_match.group(1), headers={"If-None-Match": etag})
-    assert js_reval.status_code == 200
-    assert "javascript" in js_reval.headers.get("content-type", "").lower()
+    dist_index = Path(__file__).resolve().parents[1] / "frontend" / "dist" / "index.html"
+    if dist_index.is_file():
+        js_match = re.search(r'src="(/assets/[^"]+\.js)"', root_html.text)
+        assert js_match is not None
+        js_res = client.get(js_match.group(1))
+        assert js_res.status_code == 200
+        assert "javascript" in js_res.headers.get("content-type", "").lower()
+        assert js_res.headers.get("cache-control") == "no-store"
+        etag = js_res.headers.get("etag", '"dummy"')
+        js_reval = client.get(js_match.group(1), headers={"If-None-Match": etag})
+        assert js_reval.status_code == 200
+        assert "javascript" in js_reval.headers.get("content-type", "").lower()
+    else:
+        assert "frontend/dist/index.html" in root_html.text
+        assert "pnpm --dir frontend build" in root_html.text
 
     # 2) 排布预览接口
     cli_path = _write_demo_cli(tmp_path / "web_part.cli")

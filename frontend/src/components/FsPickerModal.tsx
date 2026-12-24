@@ -127,7 +127,7 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
         backdropPressedRef.current = false;
       }}
     >
-      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-box" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div
           style={{
             display: "flex",
@@ -210,12 +210,20 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
               <div
                 key={item.path}
                 className="fs-entry"
+                role={clickable ? "button" : undefined}
+                tabIndex={clickable ? 0 : -1}
                 style={{
                   opacity: clickable ? 1 : 0.42,
                   borderColor: checked ? "var(--accent)" : undefined,
                   background: checked ? "rgba(245, 158, 11, 0.12)" : undefined,
                 }}
                 onClick={() => clickable && handleEntryClick(item)}
+                onKeyDown={(e) => {
+                  if (clickable && (e.key === "Enter" || e.key === " ")) {
+                    e.preventDefault();
+                    handleEntryClick(item);
+                  }
+                }}
               >
                 <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   {mode === "cli_multi" && isCli && (

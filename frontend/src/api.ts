@@ -24,6 +24,15 @@ import type {
   UserStateResponse,
 } from "./types";
 
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, init);
   if (!resp.ok) {
@@ -58,7 +67,7 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
         if (snippet) msg = `${msg}: ${snippet}`;
       }
     }
-    throw new Error(msg);
+    throw new ApiError(resp.status, msg);
   }
   return (await resp.json()) as T;
 }

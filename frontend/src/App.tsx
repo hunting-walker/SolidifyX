@@ -63,6 +63,12 @@ export const App: React.FC = () => {
   const benchmarkEventSourceRef = useRef<EventSource | null>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
   const fitSeqRef = useRef(0);
+  const openSeqRef = useRef(0);
+  const previewSeqRef = useRef(0);
+  const suppressPrefSaveRef = useRef(false);
+  const suppressNextPrefSave = () => {
+    suppressPrefSaveRef.current = true;
+  };
   const [fitRequest, setFitRequest] = useState<{
     id: number;
     preset: CameraPreset;
@@ -70,6 +76,7 @@ export const App: React.FC = () => {
   } | null>(null);
   const [shuttingDown, setShuttingDown] = useState(false);
   const [confirmExitOpen, setConfirmExitOpen] = useState(false);
+  const [confirmCompileDirtyOpen, setConfirmCompileDirtyOpen] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [userHomeDir, setUserHomeDir] = useState("");
   const [logsDir, setLogsDir] = useState("");
@@ -157,8 +164,10 @@ export const App: React.FC = () => {
   };
 
   const loadOpenedProject = async (projDir: string) => {
+    const seq = ++openSeqRef.current;
     try {
       const res = await openProjectDir(projDir);
+      if (seq !== openSeqRef.current) return;
       setProject(res);
       setDisplayMode("toolpath");
       setRailSection("inspect");
@@ -170,14 +179,17 @@ export const App: React.FC = () => {
       setBenchmarkRecords([]);
       setLayerData(null);
       const maxLyr = Math.max(1, res.manifest.total_layers || 1);
+      const initPartCount = Math.max(1, Object.keys(res.manifest.parts || {}).length);
+      const initSpan = Math.max(1, Math.min(MAX_LAYER_QUERY_SPAN, Math.floor(200 / initPartCount)));
       setActiveLayer(maxLyr);
       setRangeStart(1);
-      setRangeEnd(Math.min(maxLyr, MAX_LAYER_QUERY_SPAN));
+      setRangeEnd(Math.min(maxLyr, initSpan));
       setPartFilter("all");
       setPlaybackRatio(1.0);
       setPlaying(false);
       setPlayAllLayers(false);
       setLoadedLayerKey("");
+      suppressNextPrefSave();
       if (maxLyr > 50) setStackMode("single");
 
       const totalH = res.layer_z_mm[String(maxLyr)] || maxLyr * 0.03;
@@ -194,6 +206,7 @@ export const App: React.FC = () => {
         .then((st) => setRecentState(st.recent))
         .catch(() => undefined);
     } catch (e) {
+      if (seq !== openSeqRef.current) return;
       pushLog("ERROR", `打开工程失败: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
@@ -255,6 +268,10 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!prefsHydratedRef.current) return;
+    if (suppressPrefSaveRef.current) {
+      suppressPrefSaveRef.current = false;
+      return;
+    }
     if (savePrefsTimerRef.current !== null) window.clearTimeout(savePrefsTimerRef.current);
     savePrefsTimerRef.current = window.setTimeout(() => {
       void updateUserPreferences({
@@ -304,6 +321,9 @@ export const App: React.FC = () => {
 
   const fetchLowerContourOnly = stackMode === "cutaway3d" && lowerContourOnly;
   const totalLayers = Math.max(1, project?.manifest.total_layers || 1);
+  const projectPartCount = Math.max(1, Object.keys(project?.manifest.parts || {}).length);
+  const activePartCount = partFilter === "all" ? projectPartCount : 1;
+  const effectiveMaxSpan = Math.max(1, Math.min(MAX_LAYER_QUERY_SPAN, Math.floor(200 / activePartCount)));
   const clampedActiveLayer = Math.max(1, Math.min(totalLayers, activeLayer));
   const currentLayerReqKey =
     project && displayMode === "toolpath"
@@ -332,14 +352,14 @@ export const App: React.FC = () => {
     const reqKey = currentLayerReqKey;
 
     const rangeLo = Math.max(1, Math.min(rangeStart, rangeEnd));
-    const rangeHi = Math.min(totalLayers, Math.max(rangeStart, rangeEnd), rangeLo + MAX_LAYER_QUERY_SPAN - 1);
+    const rangeHi = Math.min(totalLayers, Math.max(rangeStart, rangeEnd), rangeLo + effectiveMaxSpan - 1);
     const queryParams =
       stackMode === "cutaway3d"
         ? {
             projectDir: project.project_dir,
             partId: partFilter,
             layerNum: lyr,
-            layerStart: Math.max(1, lyr - MAX_LAYER_QUERY_SPAN + 1),
+            layerStart: Math.max(1, lyr - effectiveMaxSpan + 1),
             layerEnd: lyr,
             includeDisabled,
             lowerContourOnly: fetchLowerContourOnly,
@@ -379,14 +399,14 @@ export const App: React.FC = () => {
       window.clearTimeout(timer);
       ac.abort();
     };
-  }, [project, displayMode, stackMode, partFilter, clampedActiveLayer, rangeStart, rangeEnd, ghostPrev, includeDisabled, fetchLowerContourOnly, layerReloadSeq, currentLayerReqKey]);
+  }, [project, displayMode, stackMode, partFilter, clampedActiveLayer, rangeStart, rangeEnd, ghostPrev, includeDisabled, fetchLowerContourOnly, layerReloadSeq, currentLayerReqKey, effectiveMaxSpan]);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
       const tgt = ev.target as HTMLElement | null;
       if (tgt instanceof HTMLInputElement || tgt instanceof HTMLSelectElement || tgt instanceof HTMLTextAreaElement || tgt?.isContentEditable) return;
-      if (!project || displayMode === "layout" || pickerMode || wizardOpen || confirmExitOpen || pendingNavAction) return;
+      if (!project || displayMode === "layout" || pickerMode || wizardOpen || confirmExitOpen || confirmCompileDirtyOpen || pendingNavAction || prefsOpen || roiTool === "polygon") return;
       const maxL = Math.max(1, project.manifest.total_layers || 1);
       if (ev.key === "ArrowLeft" || ev.key === "ArrowDown") {
         if (ev.key === "ArrowDown") ev.preventDefault();
@@ -400,7 +420,18 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [project, displayMode, pickerMode, wizardOpen, confirmExitOpen, pendingNavAction]);
+  }, [project, displayMode, pickerMode, wizardOpen, confirmExitOpen, confirmCompileDirtyOpen, pendingNavAction, prefsOpen, roiTool]);
+
+  useEffect(() => {
+    const onBeforeUnload = (ev: BeforeUnloadEvent) => {
+      if (configEditorRef.current?.hasUnsavedChanges()) {
+        ev.preventDefault();
+        ev.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
 
   useEffect(() => {
     setSelectedVectors([]);
@@ -474,6 +505,7 @@ export const App: React.FC = () => {
     setLeftCollapsed(false);
     setRailSection(sec);
     if (sec === "config") {
+      suppressNextPrefSave();
       if (sidebarWidth < 400) setSidebarWidth(420);
       setDisplayMode("layout");
       setViewMode("2d");
@@ -495,14 +527,18 @@ export const App: React.FC = () => {
   };
 
   const handlePreviewLayout = async () => {
+    const seq = ++previewSeqRef.current;
     try {
       const rep = await fetchLayoutPreview(csvPath);
+      if (seq !== previewSeqRef.current) return;
       setLayoutPreview(rep);
       setDisplayMode("layout");
+      suppressNextPrefSave();
       setViewMode("2d");
       pushLog(rep.has_severe_collision ? "WARN" : "INFO", `[排布预览] ${rep.summary}${rep.floating_z_warning ? "\n" + rep.floating_z_warning : ""}`);
       requestViewportFit("top", "layout");
     } catch (e) {
+      if (seq !== previewSeqRef.current) return;
       pushLog("ERROR", `排布预览失败: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
@@ -568,6 +604,7 @@ export const App: React.FC = () => {
       } else if (evt.event === "error") {
         closeCurrent();
         setDrawerOpen(true);
+        pushLog("ERROR", String(evt.message || "后台任务异常中止"));
         if (kind === "build") {
           setBuilding(false);
           setBuildProgress(null);
@@ -604,6 +641,7 @@ export const App: React.FC = () => {
   };
 
   const handleStartBuild = async (overrideCsv?: string, overrideProjectName?: string) => {
+    if (building) return;
     closeEventSource("build");
     setBuilding(true);
     setBuildProgress(null);
@@ -643,7 +681,13 @@ export const App: React.FC = () => {
         buildProgress={buildProgress}
         shuttingDown={shuttingDown}
         onViewModeChange={setViewMode}
-        onStartBuild={() => void handleStartBuild()}
+        onStartBuild={() => {
+          if (railSection === "config" && configEditorRef.current?.hasUnsavedChanges()) {
+            setConfirmCompileDirtyOpen(true);
+            return;
+          }
+          void handleStartBuild();
+        }}
         onOpenPrefs={() => setPrefsOpen(true)}
         onRequestShutdown={() => setConfirmExitOpen(true)}
       />
@@ -683,6 +727,7 @@ export const App: React.FC = () => {
               setLayoutPreview(preview);
               setDisplayMode("layout");
               if (fitTop) {
+                suppressNextPrefSave();
                 setViewMode("2d");
                 requestViewportFit("top", "layout");
               }
@@ -693,6 +738,7 @@ export const App: React.FC = () => {
               if (res.layout_preview) {
                 setLayoutPreview(res.layout_preview);
                 setDisplayMode("layout");
+                suppressNextPrefSave();
                 setViewMode("2d");
                 requestViewportFit("top", "layout");
               }
@@ -779,6 +825,8 @@ export const App: React.FC = () => {
             onPartFilterChange={(v) => {
               stopPlayback();
               setPartFilter(v);
+              const nextSpan = Math.max(1, Math.min(MAX_LAYER_QUERY_SPAN, Math.floor(200 / (v === "all" ? projectPartCount : 1))));
+              setRangeEnd((prev) => Math.max(rangeStart, Math.min(totalLayers, prev, rangeStart + nextSpan - 1)));
             }}
             onStackModeChange={(m) => {
               if (m === "range") stopPlayback();
@@ -787,12 +835,12 @@ export const App: React.FC = () => {
             onRangeStartChange={(v) => {
               const s = Math.max(1, Math.min(totalLayers, v));
               setRangeStart(s);
-              setRangeEnd((prev) => Math.max(s, Math.min(totalLayers, prev, s + MAX_LAYER_QUERY_SPAN - 1)));
+              setRangeEnd((prev) => Math.max(s, Math.min(totalLayers, prev, s + effectiveMaxSpan - 1)));
             }}
             onRangeEndChange={(v) => {
               const e = Math.max(1, Math.min(totalLayers, v));
               setRangeEnd(e);
-              setRangeStart((prev) => Math.min(e, Math.max(1, prev, e - MAX_LAYER_QUERY_SPAN + 1)));
+              setRangeStart((prev) => Math.min(e, Math.max(1, prev, e - effectiveMaxSpan + 1)));
             }}
             onGhostPrevChange={setGhostPrev}
             onLowerOpacityChange={setLowerOpacity}
@@ -891,6 +939,7 @@ export const App: React.FC = () => {
             if (tool !== "none") {
               setSelectedRoiVertexIdx(null);
               setDisplayMode("toolpath");
+              suppressNextPrefSave();
               setViewMode("2d");
             }
           }}
@@ -960,12 +1009,14 @@ export const App: React.FC = () => {
               if (tool !== "none") {
                 setSelectedRoiVertexIdx(null);
                 setDisplayMode("toolpath");
+                suppressNextPrefSave();
                 setViewMode("2d");
               }
             }}
             onSelectVertex={setSelectedRoiVertexIdx}
             onRoiBoxChange={(nextRoi) => setRoiBox(nextRoi)}
             onProjectMutated={(newAudit, msg, promotedParts) => {
+              setSelectedVectors([]);
               if (newAudit || (promotedParts && promotedParts.length > 0)) {
                 setProject((prev) => {
                   if (!prev) return prev;
@@ -1025,6 +1076,19 @@ export const App: React.FC = () => {
       />
 
       <ConfirmModal
+        open={confirmCompileDirtyOpen}
+        title="配置尚未保存"
+        message="CSV 配置编辑器尚有未保存的修改。若直接编译，后端将仅读取磁盘上的旧 CSV 文件。确定忽略未保存修改并继续编译？"
+        confirmLabel="仍按磁盘文件编译"
+        danger
+        onCancel={() => setConfirmCompileDirtyOpen(false)}
+        onConfirm={() => {
+          setConfirmCompileDirtyOpen(false);
+          void handleStartBuild();
+        }}
+      />
+
+      <ConfirmModal
         open={Boolean(pendingNavAction)}
         title="离开配置工作台"
         message="CSV 配置编辑器尚有未保存的修改，切换面板将丢失未保存草稿，确定继续？"
@@ -1075,8 +1139,10 @@ export const App: React.FC = () => {
           }}
           onReset={async () => {
             const res = await resetUserPreferences();
+            suppressNextPrefSave();
             setUserPrefs(res.preferences);
             setOutputRoot("output");
+            setLastBrowseDir("");
             setDefaultPathMode(res.preferences.path_mode);
             setAllowCollision(res.preferences.allow_collision);
             setExportAllSemantics(res.preferences.export_all_semantics);
@@ -1100,6 +1166,7 @@ export const App: React.FC = () => {
       {wizardOpen && (
         <NewProjectWizardModal
           defaultOutputDir={outputRoot}
+          defaultPathMode={defaultPathMode}
           samplesDir={samplesDir}
           onClose={() => setWizardOpen(false)}
           onLog={pushLog}
@@ -1110,6 +1177,7 @@ export const App: React.FC = () => {
             setProjectName("");
             setLayoutPreview(res.layout_preview);
             setDisplayMode("layout");
+            suppressNextPrefSave();
             setViewMode("2d");
             setLeftCollapsed(false);
             setRailSection("config");
@@ -1123,6 +1191,7 @@ export const App: React.FC = () => {
             setProjectName("");
             setLayoutPreview(res.layout_preview);
             setDisplayMode("layout");
+            suppressNextPrefSave();
             setViewMode("2d");
             setDrawerOpen(true);
             requestViewportFit("top", "layout");

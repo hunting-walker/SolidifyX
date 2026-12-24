@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { evaluateProjectMetrics, startBenchmarkJob } from "../../api";
 import type { ProjectOpenResponse, SchemeMetrics } from "../../types";
 
@@ -45,24 +45,34 @@ export const EvaluationTab: React.FC<EvaluationTabProps> = ({
   // 评测数据源："builtin_samples" 使用内置三类标准件；"current_csv" 使用当前配置文件
   const [benchSource, setBenchSource] = useState<"builtin_samples" | "current_csv">("builtin_samples");
 
+  const evalSeqRef = useRef(0);
+
   useEffect(() => {
+    evalSeqRef.current += 1;
     setMetrics(null);
   }, [project?.project_dir]);
 
+  useEffect(() => () => {
+    evalSeqRef.current += 1;
+  }, []);
+
   const handleEvaluateMetrics = async () => {
     if (!project) return;
+    const seq = ++evalSeqRef.current;
     onBusyChange(true);
     try {
       const res = await evaluateProjectMetrics(project.project_dir);
+      if (seq !== evalSeqRef.current) return;
       setMetrics(res.metrics);
       onLog(
         "INFO",
         `工艺指标评估完成: 总轨迹 ${res.metrics.total_vectors}, 空跳 ${res.metrics.total_jump_mm.toFixed(1)} mm (${res.metrics.jump_ratio_pct.toFixed(1)}%), 能量 CV ${res.metrics.energy_cv_pct.toFixed(2)}%`
       );
     } catch (e) {
+      if (seq !== evalSeqRef.current) return;
       onLog("ERROR", `工艺指标评估失败: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
-      onBusyChange(false);
+      if (seq === evalSeqRef.current) onBusyChange(false);
     }
   };
 

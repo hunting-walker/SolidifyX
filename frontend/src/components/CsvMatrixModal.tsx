@@ -61,6 +61,16 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
     setPinnedDiffFields(diffSet);
   }, [onlyDiff]);
 
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape") return;
+      if (rampPopup) setRampPopup(null);
+      else onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [rampPopup, onClose]);
+
   const errSet = useMemo(() => {
     const s = new Set<string>();
     for (const err of validationErrors) {
@@ -274,7 +284,7 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
         backdropPressedRef.current = false;
       }}
     >
-      <div className="modal-box matrix-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-box matrix-modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="wizard-header">
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <strong>多零件参数对比表</strong>
@@ -412,7 +422,7 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
               rampBackdropPressedRef.current = false;
             }}
           >
-            <div className="modal-box" style={{ width: 380, padding: 14, gap: 10 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-box" role="dialog" aria-modal="true" style={{ width: 380, padding: 14, gap: 10 }} onClick={(e) => e.stopPropagation()}>
               <strong>线性递增填充：{rampPopup.field.label} ({rampPopup.field.csv_key})</strong>
               <div className="grid-2">
                 <div className="field-row">

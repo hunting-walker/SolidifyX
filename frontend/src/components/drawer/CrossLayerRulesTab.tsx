@@ -110,16 +110,18 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
   }, [roiBox]);
 
   useEffect(() => {
-    if (!project) {
-      setRulesHistory(null);
-      return;
-    }
+    setRulesHistory(null);
+    if (!project) return;
     let cancelled = false;
     void fetchProjectRules(project.project_dir)
       .then((res) => {
         if (!cancelled) setRulesHistory(res);
       })
-      .catch(() => undefined);
+      .catch((e) => {
+        if (!cancelled) {
+          onLog("ERROR", `读取规则历史失败: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -178,7 +180,12 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
     try {
       let res: RulesResponse;
       if (ruleKind === "roi") {
-        const isPoly = activeBox.shape === "polygon" && (activeBox.polygon_xy_mm?.length || 0) >= 3;
+        if (!roiBox) {
+          onLog("WARN", "请先在视口框选/绘制 ROI 区域或手动输入坐标，再应用 ROI 跨层规则");
+          onBusyChange(false);
+          return;
+        }
+        const isPoly = roiBox.shape === "polygon" && (roiBox.polygon_xy_mm?.length || 0) >= 3;
         res = await applyProjectRule({
           project_dir: project.project_dir,
           action: "add_roi",
@@ -187,11 +194,11 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
             part_id: rulePartId,
             layer_start: layerStart,
             layer_end: layerEnd,
-            xmin_mm: activeBox.xmin_mm,
-            xmax_mm: activeBox.xmax_mm,
-            ymin_mm: activeBox.ymin_mm,
-            ymax_mm: activeBox.ymax_mm,
-            polygon_xy_mm: isPoly ? activeBox.polygon_xy_mm : null,
+            xmin_mm: roiBox.xmin_mm,
+            xmax_mm: roiBox.xmax_mm,
+            ymin_mm: roiBox.ymin_mm,
+            ymax_mm: roiBox.ymax_mm,
+            polygon_xy_mm: isPoly ? roiBox.polygon_xy_mm : null,
             zones: roiZones,
             match_mode: matchMode,
           },
@@ -251,7 +258,12 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
         remove_index: index,
       });
       setRulesHistory(res);
-      if (kind === "region_strategy") {
+      if (res.applied === false) {
+        onLog(
+          "ERROR",
+          `删除规则预审计未通过（未写入磁盘）：${(res.audit_report?.errors || []).join("; ")}`
+        );
+      } else if (kind === "region_strategy") {
         onProjectMutated(
           res.audit_report,
           `已删除区域策略规则 #${index + 1} 并还原 ${(res.updated_files || []).length} 个层文件`,
@@ -278,7 +290,12 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
         restore_layers: restoreLayers,
       });
       setRulesHistory(res);
-      if (restoreLayers && (res.updated_files?.length || 0) > 0) {
+      if (res.applied === false) {
+        onLog(
+          "ERROR",
+          `清空规则预审计未通过（未写入磁盘）：${(res.audit_report?.errors || []).join("; ")}`
+        );
+      } else if (restoreLayers && (res.updated_files?.length || 0) > 0) {
         onProjectMutated(
           res.audit_report,
           `已清空规则并还原 ${res.updated_files!.length} 个重规划层文件`
@@ -388,40 +405,40 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
           />
         ) : (
           <>
-            <div className="field-row">
-              <label>匹配方式</label>
-              <select
-                value={ruleKind}
-                onChange={(e) => setRuleKind(e.target.value as "roi" | "zone_broadcast" | "vector_id_broadcast")}
-              >
-                <option value="roi">按 2D 矩形/多点折线区域 (ROI)</option>
-                <option value="zone_broadcast">按特征分区批量应用</option>
-                <option value="vector_id_broadcast">按选中轨迹编号批量应用</option>
-              </select>
+            <div className="grid-2">
+              <div className="field-row">
+                <label>匹配方式</label>
+                <select
+                  value={ruleKind}
+                  onChange={(e) => setRuleKind(e.target.value as "roi" | "zone_broadcast" | "vector_id_broadcast")}
+                >
+                  <option value="roi">按 2D 矩形/多点折线区域 (ROI)</option>
+                  <option value="zone_broadcast">按特征分区批量应用</option>
+                  <option value="vector_id_broadcast">按选中轨迹编号批量应用</option>
+                </select>
+              </div>
+              <div className="field-row">
+                <label>向量类型</label>
+                <select value={vecKind} onChange={(e) => setVecKind(e.target.value as "all" | "line" | "spot")}>
+                  <option value="all">全部轨迹</option>
+                  <option value="line">仅线扫</option>
+                  <option value="spot">仅点熔</option>
+                </select>
+              </div>
             </div>
 
             {ruleKind === "roi" && (
               <>
-                <div className="grid-2">
-                  <div className="field-row">
-                    <label>向量类型</label>
-                    <select value={vecKind} onChange={(e) => setVecKind(e.target.value as "all" | "line" | "spot")}>
-                      <option value="all">全部轨迹</option>
-                      <option value="line">仅线扫</option>
-                      <option value="spot">仅点熔</option>
-                    </select>
-                  </div>
-                  <div className="field-row">
-                    <label>区域判定</label>
-                    <select
-                      value={matchMode}
-                      onChange={(e) => setMatchMode(e.target.value as "midpoint" | "any_endpoint" | "intersects_box")}
-                    >
-                      <option value="midpoint">中点在区内</option>
-                      <option value="any_endpoint">任一端点在区内</option>
-                      <option value="intersects_box">线段与区相交</option>
-                    </select>
-                  </div>
+                <div className="field-row">
+                  <label>区域判定</label>
+                  <select
+                    value={matchMode}
+                    onChange={(e) => setMatchMode(e.target.value as "midpoint" | "any_endpoint" | "intersects_box")}
+                  >
+                    <option value="midpoint">中点在区内</option>
+                    <option value="any_endpoint">任一端点在区内</option>
+                    <option value="intersects_box">线段与区相交</option>
+                  </select>
                 </div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6, fontSize: 11 }}>
                   {(Object.keys(ZONE_META) as ZoneKey[]).map((zk) => (

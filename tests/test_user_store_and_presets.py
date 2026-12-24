@@ -199,17 +199,19 @@ def test_step1_preferences_recent_logging_bookmarks_and_routes(tmp_path: Path, m
     assert load_recent_items()["csvs"] == []
 
     # 轮转日志：不重复挂载 handler
-    log_p1 = configure_user_logging("INFO")
-    log_p2 = configure_user_logging("DEBUG")
-    assert log_p1 is not None and log_p1 == log_p2
     pkg_logger = logging.getLogger("solidifyx")
-    user_handlers = [h for h in pkg_logger.handlers if getattr(h, "_solidifyx_user_log", False)]
-    assert len(user_handlers) == 1
-    assert user_handlers[0].level == logging.DEBUG
-    # 清理 handler，避免影响其他临时目录清理
-    for h in user_handlers:
-        pkg_logger.removeHandler(h)
-        h.close()
+    try:
+        log_p1 = configure_user_logging("INFO")
+        log_p2 = configure_user_logging("DEBUG")
+        assert log_p1 is not None and log_p1 == log_p2
+        user_handlers = [h for h in pkg_logger.handlers if getattr(h, "_solidifyx_user_log", False)]
+        assert len(user_handlers) == 1
+        assert user_handlers[0].level == logging.DEBUG
+    finally:
+        # 清理 handler，避免影响其他临时目录清理
+        for h in [h for h in pkg_logger.handlers if getattr(h, "_solidifyx_user_log", False)]:
+            pkg_logger.removeHandler(h)
+            h.close()
 
     # 直接测试 routes_user 处理器逻辑
     router = build_user_router()

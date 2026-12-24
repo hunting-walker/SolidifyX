@@ -21,6 +21,7 @@ import { WizardStepSave } from "./wizard/WizardStepSave";
 
 interface NewProjectWizardModalProps {
   defaultOutputDir: string;
+  defaultPathMode?: "relative" | "absolute";
   samplesDir?: string;
   onClose: () => void;
   onCreatedForEdit: (res: InitFromCliResponse) => void;
@@ -37,6 +38,7 @@ const STEP_TITLES = [
 
 export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
   defaultOutputDir,
+  defaultPathMode = "relative",
   samplesDir,
   onClose,
   onCreatedForEdit,
@@ -76,6 +78,8 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
   const [quickContour, setQuickContour] = useState(true);
   const [quickZoning, setQuickZoning] = useState(true);
   const [quickExport, setQuickExport] = useState("all");
+  const [hatchTouched, setHatchTouched] = useState(false);
+  const quickTouchedRef = useRef(false);
 
   const [projectName, setProjectName] = useState("my_cli_project");
   const [saveDir, setSaveDir] = useState(defaultOutputDir || "output");
@@ -89,9 +93,50 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
       ? selectedDefaults.is_spot
       : presetKey === "honeycomb_spot" || [2, 3].includes(Number(selectedDefaults?.melt_strategy || 1));
 
+  const applyPresetDefaults = (d: PresetOption["defaults"]) => {
+    if (!d) return;
+    if (typeof d.power_hatch_w === "number") setQuickPower(d.power_hatch_w);
+    if (typeof d.scan_speed_hatch_mm_s === "number") setQuickSpeed(d.scan_speed_hatch_mm_s);
+    const isSpot =
+      typeof d.is_spot === "boolean" ? d.is_spot : d.melt_strategy === 2 || d.melt_strategy === 3;
+    const spacing = isSpot ? d.spot_offset_x_mm : d.line_offset_hatch_mm;
+    if (typeof spacing === "number") setQuickHatch(spacing);
+    if (Array.isArray(d.spot_dwell_time_s) && d.spot_dwell_time_s.length > 0) {
+      setQuickDwell(d.spot_dwell_time_s.join(","));
+    }
+    if (typeof d.switch_contour === "number") setQuickContour(d.switch_contour === 1);
+    if (typeof d.switch_adaptive_zoning === "number") setQuickZoning(d.switch_adaptive_zoning === 1);
+  };
+
   useEffect(() => {
-    void fetchPresets().then((r) => setPresets(r.presets)).catch(() => undefined);
+    let cancelled = false;
+    void fetchPresets()
+      .then((r) => {
+        if (cancelled) return;
+        setPresets(r.presets);
+        if (!quickTouchedRef.current) {
+          const initialPreset = r.presets.find((p) => p.key === presetKey);
+          if (initialPreset?.defaults) applyPresetDefaults(initialPreset.defaults);
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          onLog("WARN", `加载工艺预设列表失败: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  useEffect(() => {
+    if (pickerTarget || busy) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pickerTarget, busy, onClose]);
 
   const applyBatchResult = (res: CliBatchInspectResponse) => {
     setBatchRes(res);
@@ -151,7 +196,7 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
       power_hatch_w: quickPower,
       scan_speed_hatch_mm_s: quickSpeed,
       spot_dwell_time_s: quickDwell,
-      line_offset_hatch_mm: quickHatch,
+      ...(!isSpotPreset || hatchTouched ? { line_offset_hatch_mm: quickHatch } : {}),
       switch_contour: quickContour ? 1 : 0,
       switch_adaptive_zoning: quickZoning ? 1 : 0,
       export_editable_vectors: quickExport,
@@ -200,26 +245,18 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
     quickContour,
     quickZoning,
     quickExport,
+    hatchTouched,
     isSpotPreset,
     presetKey,
   ]);
 
   // 切换预设时联动回填步骤 3 的快捷输入框，避免界面显示与实际下发参数不一致
   const handleSelectPreset = (key: string) => {
+    quickTouchedRef.current = true;
+    setHatchTouched(false);
     setPresetKey(key);
     const d = presets.find((p) => p.key === key)?.defaults;
-    if (!d) return;
-    if (typeof d.power_hatch_w === "number") setQuickPower(d.power_hatch_w);
-    if (typeof d.scan_speed_hatch_mm_s === "number") setQuickSpeed(d.scan_speed_hatch_mm_s);
-    const isSpot =
-      typeof d.is_spot === "boolean" ? d.is_spot : d.melt_strategy === 2 || d.melt_strategy === 3;
-    const spacing = isSpot ? d.spot_offset_x_mm : d.line_offset_hatch_mm;
-    if (typeof spacing === "number") setQuickHatch(spacing);
-    if (Array.isArray(d.spot_dwell_time_s) && d.spot_dwell_time_s.length > 0) {
-      setQuickDwell(d.spot_dwell_time_s.join(","));
-    }
-    if (typeof d.switch_contour === "number") setQuickContour(d.switch_contour === 1);
-    if (typeof d.switch_adaptive_zoning === "number") setQuickZoning(d.switch_adaptive_zoning === 1);
+    if (d) applyPresetDefaults(d);
   };
 
   const handleSubmit = async (compileAfter: boolean) => {
@@ -246,7 +283,7 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
         project_name: projectName.trim() || "solidifyx_project",
         save_dir: saveDir.trim() || "output",
         copy_cli_into_project: copyCliIntoProject,
-        path_mode: "relative",
+        path_mode: copyCliIntoProject ? "relative" : defaultPathMode,
         ...buildRequestPayload(),
       });
       onLog("INFO", `[新建向导] 已创建工程 CSV: ${res.csv_path} (${res.parts.length} 个零件)`);
@@ -272,7 +309,7 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
         backdropPressedRef.current = false;
       }}
     >
-      <div className="modal-box wizard-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-box wizard-modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="wizard-header">
           <div>
             <strong>新建工程向导</strong>
@@ -386,13 +423,32 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
               quickZoning={quickZoning}
               quickExport={quickExport}
               onSelectPreset={handleSelectPreset}
-              onQuickPowerChange={setQuickPower}
-              onQuickSpeedChange={setQuickSpeed}
-              onQuickDwellChange={setQuickDwell}
-              onQuickHatchChange={setQuickHatch}
+              onQuickPowerChange={(v) => {
+                quickTouchedRef.current = true;
+                setQuickPower(v);
+              }}
+              onQuickSpeedChange={(v) => {
+                quickTouchedRef.current = true;
+                setQuickSpeed(v);
+              }}
+              onQuickDwellChange={(v) => {
+                quickTouchedRef.current = true;
+                setQuickDwell(v);
+              }}
+              onQuickHatchChange={(v) => {
+                quickTouchedRef.current = true;
+                setHatchTouched(true);
+                setQuickHatch(v);
+              }}
               onQuickThicknessChange={setQuickThickness}
-              onQuickContourChange={setQuickContour}
-              onQuickZoningChange={setQuickZoning}
+              onQuickContourChange={(v) => {
+                quickTouchedRef.current = true;
+                setQuickContour(v);
+              }}
+              onQuickZoningChange={(v) => {
+                quickTouchedRef.current = true;
+                setQuickZoning(v);
+              }}
               onQuickExportChange={setQuickExport}
             />
           )}

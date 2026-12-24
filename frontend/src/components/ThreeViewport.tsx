@@ -155,6 +155,8 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     const topSpotsObjRef = useRef<THREE.Points | null>(null);
     const topJumpsObjRef = useRef<THREE.LineSegments | null>(null);
     const topArrowsObjRef = useRef<THREE.Mesh | null>(null);
+    const lowerLinesMatRef = useRef<THREE.LineBasicMaterial | null>(null);
+    const roiPopoverRef = useRef<HTMLDivElement | null>(null);
     const topFocusMarkerRef = useRef<THREE.Mesh | null>(null);
     const topPickListRef = useRef<TopPickEntry[]>([]);
     const topTimelineRef = useRef<PlaybackStep[]>([]);
@@ -202,6 +204,14 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
 
     const effectiveZScale = (mode = propsRef.current.displayMode, zScale = propsRef.current.zScale) =>
       mode === "layout" ? 1 : zScale;
+
+    const getActiveSliceZWorld = (): number => {
+      if (propsRef.current.displayMode === "layout") return 0;
+      const ld = propsRef.current.layerData;
+      const activeSlice = ld?.slices.find((s) => s.layer_num === propsRef.current.activeLayer);
+      const zMm = activeSlice?.z_mm ?? propsRef.current.activeLayerZmm ?? topPickListRef.current[0]?.gz ?? 0;
+      return zMm * effectiveZScale();
+    };
 
     const scheduleRender = (extraSettleFrames = 2) => {
       settleFramesRef.current = Math.max(settleFramesRef.current, extraSettleFrames);
@@ -274,6 +284,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
               const pv = projVecRef.current;
               const effZ = effectiveZScale();
               const zWorld = (sl.z_mm + 0.008) * effZ;
+              let selScreen: [number, number] | null = null;
               for (let i = 0; i < roi.polygon_xy_mm.length; i++) {
                 const el = roiVertexRefs.current.get(i);
                 if (!el) continue;
@@ -286,7 +297,17 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
                   const sx = (pv.x * 0.5 + 0.5) * cw;
                   const sy = (-pv.y * 0.5 + 0.5) * ch;
                   el.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, -50%)`;
+                  if (i === propsRef.current.selectedRoiVertexIdx) selScreen = [sx, sy];
                 }
+              }
+              const popEl = roiPopoverRef.current;
+              if (popEl && selScreen && !vertexDragRef.current) {
+                const pw = 216;
+                const ph = 122;
+                const left = Math.max(10, Math.min(Math.max(10, cw - pw - 10), selScreen[0] + 16));
+                const top = Math.max(52, Math.min(Math.max(52, ch - ph - 48), selScreen[1] - 18));
+                popEl.style.left = `${left.toFixed(1)}px`;
+                popEl.style.top = `${top.toFixed(1)}px`;
               }
             }
           }
@@ -573,7 +594,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         layerData: props.layerData,
         stackMode: props.stackMode,
         activeLayer: props.activeLayer,
-        lowerOpacity: props.lowerOpacity,
+        lowerOpacity: propsRef.current.lowerOpacity,
         lowerContourOnly: props.lowerContourOnly,
         colorMode: props.colorMode,
         visibleZones: props.visibleZones,
@@ -588,6 +609,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       topSpotsObjRef.current = built.topSpotsObj;
       topJumpsObjRef.current = built.topJumpsObj;
       topArrowsObjRef.current = built.topArrowsObj;
+      lowerLinesMatRef.current = built.lowerLinesMat;
       topPickListRef.current = built.pickList;
       topTimelineRef.current = built.timeline;
       rawBoundsRef.current = built.bounds;
@@ -601,7 +623,6 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       props.displayMode,
       props.stackMode,
       props.activeLayer,
-      props.lowerOpacity,
       props.lowerContourOnly,
       props.colorMode,
       props.visibleZones,
@@ -609,6 +630,13 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       props.showJumps,
       props.showArrows,
     ]);
+
+    useEffect(() => {
+      if (lowerLinesMatRef.current) {
+        lowerLinesMatRef.current.opacity = props.lowerOpacity;
+        scheduleRender(1);
+      }
+    }, [props.lowerOpacity]);
 
     useEffect(() => {
       const effZ = effectiveZScale(props.displayMode, props.zScale);
@@ -814,8 +842,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         hg.add(hiSpots);
       }
 
-      if (props.selectedVecKeys.length === 1 && primary) setPickedVec(primary);
-      else if (props.selectedVecKeys.length === 0) setPickedVec(null);
+      setPickedVec(props.selectedVecKeys.length === 1 ? primary : null);
       scheduleRender(1);
     }, [
       props.selectedVecKeys,
@@ -926,7 +953,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     const matchVectorsInRoi = (roi: RoiBoxLocal): PickedVectorInfo[] => {
       return getVisiblePickList()
         .filter((it) => {
-          if (props.stackMode !== "range" && it.info.layer_num !== props.activeLayer) return false;
+          if (it.info.layer_num !== roi.layer_num) return false;
           if (it.info.part_id !== roi.part_id) return false;
           return vectorMatchesRoiLocal(it.info, roi, "midpoint");
         })
@@ -1006,10 +1033,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       const rect = host.getBoundingClientRect();
       ndcVecRef.current.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
       raycasterRef.current.setFromCamera(ndcVecRef.current, cam);
-      const targetZ =
-        props.displayMode === "layout"
-          ? 0
-          : (topPickListRef.current[0]?.gz ?? props.activeLayerZmm ?? 0) * effectiveZScale();
+      const targetZ = getActiveSliceZWorld();
       planeRef.current.constant = -targetZ;
       return raycasterRef.current.ray.intersectPlane(planeRef.current, hitPtRef.current) ? hitPtRef.current : null;
     };
@@ -1113,7 +1137,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
           const curPts = draftPolyPtsRef.current;
           const cam = activeCamRef.current;
           if (curPts.length >= 3 && cam) {
-            const snapZ = (topPickListRef.current[0]?.gz ?? props.activeLayerZmm ?? 0) * effectiveZScale();
+            const snapZ = getActiveSliceZWorld();
             const p0 = new THREE.Vector3(curPts[0][0], curPts[0][1], snapZ).project(cam);
             const sx0 = (p0.x * 0.5 + 0.5) * rect.width;
             const sy0 = (-p0.y * 0.5 + 0.5) * rect.height;
@@ -1188,7 +1212,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
           const el = roiVertexRefs.current.get(vDrag.idx);
           const cam = activeCamRef.current;
           if (el && cam) {
-            const dragZ = (topPickListRef.current[0]?.gz ?? props.activeLayerZmm ?? 0) * effectiveZScale();
+            const dragZ = getActiveSliceZWorld();
             const pv = projVecRef.current.set(vDrag.curX + vDrag.cx, vDrag.curY + vDrag.cy, dragZ).project(cam);
             if (Number.isFinite(pv.z) && pv.z >= -1 && pv.z <= 1) {
               const sx = (pv.x * 0.5 + 0.5) * rect.width;
@@ -1308,14 +1332,17 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
       });
 
       const { targetPartId, targetSlice } = resolveRoiTargetSlice(gXmin, gXmax, gYmin, gYmax, hitEntries);
+      const targetLayerNum = targetSlice?.layer_num ?? props.activeLayer;
       const cx = targetSlice?.cx_mm || 0, cy = targetSlice?.cy_mm || 0;
       const roi: RoiBoxLocal = {
-        part_id: targetPartId, layer_num: targetSlice?.layer_num ?? props.activeLayer,
+        part_id: targetPartId, layer_num: targetLayerNum,
         shape: "rect",
         xmin_mm: Number((gXmin - cx).toFixed(3)), xmax_mm: Number((gXmax - cx).toFixed(3)),
         ymin_mm: Number((gYmin - cy).toFixed(3)), ymax_mm: Number((gYmax - cy).toFixed(3)),
       };
-      const matched = hitEntries.filter((it) => it.info.part_id === targetPartId).map((it) => it.info);
+      const matched = hitEntries
+        .filter((it) => it.info.part_id === targetPartId && it.info.layer_num === targetLayerNum)
+        .map((it) => it.info);
       setPickedVec(matched.length === 1 ? matched[0] : null);
       props.onRoiSelected(roi, matched);
       props.onRoiToolChange("none");
@@ -1543,6 +1570,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
             activeRoi={props.activeRoi}
             selectedVertexIdx={props.selectedRoiVertexIdx}
             vertexRefs={roiVertexRefs}
+            popoverRef={roiPopoverRef}
             hostWidth={hostSize.w}
             hostHeight={hostSize.h}
             draggingVertexIdx={draggingVertexIdx}

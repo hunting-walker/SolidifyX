@@ -87,7 +87,15 @@ export const WizardStepLayout: React.FC<WizardStepLayoutProps> = ({
       <div className="grid-3">
         <div
           className={`wizard-mode-card ${layoutMode === "keep_magics" ? "active" : ""}`}
+          role="button"
+          tabIndex={0}
           onClick={() => onLayoutModeChange("keep_magics")}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onLayoutModeChange("keep_magics");
+            }
+          }}
         >
           <strong>保持原始切片坐标</strong>
           <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
@@ -96,7 +104,15 @@ export const WizardStepLayout: React.FC<WizardStepLayoutProps> = ({
         </div>
         <div
           className={`wizard-mode-card ${layoutMode === "auto_grid" ? "active" : ""}`}
+          role="button"
+          tabIndex={0}
           onClick={() => onLayoutModeChange("auto_grid")}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onLayoutModeChange("auto_grid");
+            }
+          }}
         >
           <strong>自动居中排布</strong>
           <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
@@ -105,7 +121,16 @@ export const WizardStepLayout: React.FC<WizardStepLayoutProps> = ({
         </div>
         <div
           className={`wizard-mode-card ${layoutMode === "doe_grid" ? "active" : ""} ${!canDoe ? "disabled" : ""}`}
+          role="button"
+          tabIndex={canDoe ? 0 : -1}
+          aria-disabled={!canDoe}
           onClick={() => canDoe && onLayoutModeChange("doe_grid")}
+          onKeyDown={(e) => {
+            if (canDoe && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault();
+              onLayoutModeChange("doe_grid");
+            }
+          }}
         >
           <strong>正交工艺阵列 (DoE)</strong>
           <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>

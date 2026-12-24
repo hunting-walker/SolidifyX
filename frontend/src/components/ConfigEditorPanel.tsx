@@ -1,5 +1,6 @@
 import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import {
+  ApiError,
   applyPresetToPartConfig,
   deleteUserPreset,
   exportUserPreset,
@@ -281,7 +282,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
       if (!globalCfg) return { nextGlobalCfg: globalCfg as unknown as GlobalConfigForm, nextParts: parts };
       const nextThickness = parseFloatListInput(layerThicknessDraft, globalCfg.layer_thickness_um);
       const nextWaitAfter = parseFloatListInput(waitAfterDraft, globalCfg.wait_after_layer_s);
-      const nextWaitBefore = parseFloatListInput(waitBeforeDraft, [0]);
+      const nextWaitBefore = parseFloatListInput(waitBeforeDraft, globalCfg.wait_before_layer_s);
       const nextGlobalCfg: GlobalConfigForm = {
         ...globalCfg,
         layer_thickness_um: nextThickness,
@@ -568,7 +569,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
         onLog("INFO", `已导入自定义预设「${res.preset.label}」(${res.preset.key})`);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        if (!overwrite && msg.startsWith("409")) {
+        if (!overwrite && e instanceof ApiError && e.status === 409) {
           setPendingConfirm({
             title: "预设标识已存在",
             message: "已存在同名自定义预设，是否用导入文件覆盖？",

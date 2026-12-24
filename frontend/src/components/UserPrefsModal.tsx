@@ -104,7 +104,7 @@ export const UserPrefsModal: React.FC<UserPrefsModalProps> = ({
           backdropPressedRef.current = false;
         }}
       >
-        <div className="modal-box" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-box" role="dialog" aria-modal="true" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
           <div
             style={{
               display: "flex",
