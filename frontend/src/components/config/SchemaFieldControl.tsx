@@ -217,8 +217,8 @@ export const SchemaFieldControl: React.FC<SchemaFieldControlProps> = ({
 
   if (f.type === "switch") {
     return (
-      <div key={f.field} className={wrapClass} ref={setRef} title={`${f.csv_key}：${f.description}`}>
-        <label className="check-label" style={{ paddingTop: 10, color: "var(--text-main)" }}>
+      <div key={f.field} className={`${wrapClass} schema-switch-field`} ref={setRef} title={`${f.csv_key}：${f.description}`}>
+        <label className="check-label" style={{ color: "var(--text-main)" }}>
           <input
             type="checkbox"
             checked={Number(rawVal) === 1}
@@ -228,7 +228,7 @@ export const SchemaFieldControl: React.FC<SchemaFieldControlProps> = ({
           />
           <span>{f.label}</span>
         </label>
-        <span className="csv-key-hint" style={{ paddingLeft: 20 }}>
+        <span className="csv-key-hint">
           {f.csv_key}
         </span>
       </div>

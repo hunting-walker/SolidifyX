@@ -29,6 +29,8 @@ export const ModeRail: React.FC<ModeRailProps> = ({
     <nav className="mode-rail" aria-label="工作台模式导航">
       <div className="mode-rail-group">
         <button
+          type="button"
+          aria-pressed={!leftCollapsed && activeSection === "project"}
           className={`rail-btn ${!leftCollapsed && activeSection === "project" ? "active" : ""}`}
           title="工程管理：新建、打开工程与编译设置"
           onClick={() => onSelectSection("project")}
@@ -37,6 +39,8 @@ export const ModeRail: React.FC<ModeRailProps> = ({
           <span>工程</span>
         </button>
         <button
+          type="button"
+          aria-pressed={!leftCollapsed && activeSection === "config"}
           className={`rail-btn ${!leftCollapsed && activeSection === "config" ? "active" : ""}`}
           title="工艺配置与排布：参数编辑与 2D 基板拖拽"
           onClick={() => onSelectSection("config")}
@@ -45,6 +49,8 @@ export const ModeRail: React.FC<ModeRailProps> = ({
           <span>配置</span>
         </button>
         <button
+          type="button"
+          aria-pressed={!leftCollapsed && activeSection === "inspect"}
           className={`rail-btn ${!leftCollapsed && activeSection === "inspect" ? "active" : ""}`}
           title="轨迹预览：分层剖切、分区筛选与着色显示"
           onClick={() => onSelectSection("inspect")}
@@ -53,6 +59,8 @@ export const ModeRail: React.FC<ModeRailProps> = ({
           <span>预览</span>
         </button>
         <button
+          type="button"
+          aria-pressed={rightOpen}
           className={`rail-btn ${rightOpen ? "active" : ""}`}
           title="精调与评估：单层轨迹修改、跨层规则与工艺指标"
           onClick={onToggleRightDrawer}
@@ -65,6 +73,8 @@ export const ModeRail: React.FC<ModeRailProps> = ({
 
       <div className="mode-rail-group">
         <button
+          type="button"
+          aria-pressed={!leftCollapsed}
           className="rail-btn"
           title={leftCollapsed ? "展开左侧工作面板" : "折叠左侧工作面板以最大化视口"}
           onClick={onToggleLeftCollapse}

@@ -459,7 +459,8 @@ export const App: React.FC = () => {
           <div className={`panel-resizer ${resizingSidebar ? "dragging" : ""}`} onPointerDown={startResizingSidebar} title="拖拽调整左侧工作栏宽度" />
         )}
 
-        <ErrorBoundary compact title="3D 视口渲染出现异常" onReset={() => setDisplayMode("toolpath")}>
+        <main className="main-viewport-region" aria-label="2D/3D 轨迹视口">
+          <ErrorBoundary compact title="3D 视口渲染出现异常" onReset={() => setDisplayMode("toolpath")}>
           <ThreeViewport
             ref={viewportRef} fitRequest={fitRequest} viewMode={viewMode} stackMode={stackMode}
             activeLayer={activeLayer} totalLayers={layerState.totalLayers}
@@ -498,6 +499,7 @@ export const App: React.FC = () => {
             onEmptyExportTemplate={() => void handleExportTemplate()}
           />
         </ErrorBoundary>
+        </main>
 
         {rightOpen && (
           <React.Suspense

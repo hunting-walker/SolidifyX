@@ -97,16 +97,16 @@ export const ConfigPartsCard: React.FC<ConfigPartsCardProps> = (p) => {
       <div className="card-title">
         <span>零件列表 ({p.parts.length} 个)</span>
         <div style={{ display: "flex", gap: 4 }}>
-          <button className="btn" disabled={p.busy} style={{ padding: "2px 6px", fontSize: 11 }} onClick={p.onAddCliPart}>
+          <button type="button" className="btn" disabled={p.busy} style={{ padding: "4px 8px", fontSize: 11 }} onClick={p.onAddCliPart}>
             + 切片
           </button>
-          <button className="btn" disabled={p.busy} style={{ padding: "2px 6px", fontSize: 11 }} onClick={p.onAddRectPart}>
+          <button type="button" className="btn" disabled={p.busy} style={{ padding: "4px 8px", fontSize: 11 }} onClick={p.onAddRectPart}>
             + 矩形
           </button>
-          <button className="btn" disabled={p.busy} style={{ padding: "2px 6px", fontSize: 11 }} onClick={p.onDuplicatePart}>
+          <button type="button" className="btn" disabled={p.busy} style={{ padding: "4px 8px", fontSize: 11 }} onClick={p.onDuplicatePart}>
             复制
           </button>
-          <button className="btn" disabled={p.busy} style={{ padding: "2px 6px", fontSize: 11 }} onClick={p.onDeletePart}>
+          <button type="button" className="btn" disabled={p.busy} style={{ padding: "4px 8px", fontSize: 11 }} onClick={p.onDeletePart}>
             删除
           </button>
         </div>
@@ -116,8 +116,9 @@ export const ConfigPartsCard: React.FC<ConfigPartsCardProps> = (p) => {
         {p.parts.map((pt, idx) => (
           <button
             key={pt.part_id}
+            type="button"
             className={`btn ${idx === p.activeIdx ? "primary" : ""}`}
-            style={{ padding: "3px 8px", fontSize: 11 }}
+            style={{ padding: "4px 8px", fontSize: 11 }}
             onClick={() => p.onSelectPartIndex(idx)}
           >
             P{pt.part_id} · {pt.geometry_source === "cli" ? "切片" : "矩形"}
@@ -175,6 +176,7 @@ export const ConfigPartsCard: React.FC<ConfigPartsCardProps> = (p) => {
               return (
                 <button
                   key={g.key}
+                  type="button"
                   className={`schema-tab ${p.activeGroup === g.key ? "active" : ""} ${grpErr ? "err-tab" : ""}`}
                   onClick={() => p.onActiveGroupChange(g.key)}
                   title={g.description}
@@ -185,7 +187,7 @@ export const ConfigPartsCard: React.FC<ConfigPartsCardProps> = (p) => {
             })}
           </div>
 
-          <div className="grid-2" style={{ gap: 7 }}>
+          <div className="grid-2">
             {visibleGroupFields.map((f) => (
               <SchemaFieldControl
                 key={f.field}

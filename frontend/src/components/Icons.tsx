@@ -17,6 +17,8 @@ const base = (size = 15): React.SVGProps<SVGSVGElement> => ({
   strokeWidth: 1.5,
   strokeLinecap: "round",
   strokeLinejoin: "round",
+  "aria-hidden": true,
+  focusable: "false",
   style: { flexShrink: 0, display: "inline-block", verticalAlign: "middle" },
 });
 

@@ -75,25 +75,35 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
           <span>工程管理</span>
           {project && (
             <div className="seg-btn">
-              <button className={displayMode === "toolpath" ? "active" : ""} onClick={() => onDisplayModeChange("toolpath")}>
+              <button
+                type="button"
+                aria-pressed={displayMode === "toolpath"}
+                className={displayMode === "toolpath" ? "active" : ""}
+                onClick={() => onDisplayModeChange("toolpath")}
+              >
                 轨迹
               </button>
-              <button className={displayMode === "layout" ? "active" : ""} onClick={() => onDisplayModeChange("layout")}>
+              <button
+                type="button"
+                aria-pressed={displayMode === "layout"}
+                className={displayMode === "layout" ? "active" : ""}
+                onClick={() => onDisplayModeChange("layout")}
+              >
                 排布
               </button>
             </div>
           )}
         </div>
 
-        <button className="btn primary" style={{ width: "100%", padding: "8px 12px" }} onClick={onOpenWizard}>
+        <button type="button" className="btn primary" style={{ width: "100%", padding: "8px 12px" }} onClick={onOpenWizard}>
           <IconPlus size={14} /> 从 .cli 新建工程
         </button>
 
         <div className="grid-2">
-          <button className="btn" onClick={onPickProject}>
+          <button type="button" className="btn" onClick={onPickProject}>
             <IconBox size={13} /> 打开工程
           </button>
-          <button className="btn" onClick={onOpenConfig}>
+          <button type="button" className="btn" onClick={onOpenConfig}>
             <IconSliders size={13} /> 编辑工艺配置
           </button>
         </div>
@@ -164,14 +174,14 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
         </label>
 
         <div className="grid-2">
-          <button className="btn" onClick={onPreviewLayout}>
+          <button type="button" className="btn" onClick={onPreviewLayout}>
             预览基板排布
           </button>
-          <button className="btn" onClick={onExportTemplate}>
+          <button type="button" className="btn" onClick={onExportTemplate}>
             <IconFile size={13} /> 导出配置模板
           </button>
         </div>
-        <button className="btn" onClick={onOpenEval}>
+        <button type="button" className="btn" onClick={onOpenEval}>
           工艺评估与策略对比
         </button>
       </div>
@@ -184,7 +194,7 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
               <button
                 className="btn"
                 type="button"
-                style={{ padding: "1px 6px", fontSize: 10 }}
+                style={{ padding: "3px 8px", fontSize: 11, minHeight: 24 }}
                 onClick={onClearRecent}
               >
                 清空
@@ -192,37 +202,30 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
             )}
           </div>
           {recent.projects.length > 0 && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <div style={{ fontSize: 10, color: "var(--text-muted)" }}>工程</div>
+            <div className="recent-group">
+              <div className="recent-group-label">工程</div>
               {recent.projects.slice(0, 6).map((item) => (
-                <div key={`p:${item.path}`} style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                <div key={`p:${item.path}`} className="recent-item">
                   <button
-                    className="btn"
+                    className="btn recent-item-btn"
                     type="button"
                     disabled={!item.exists}
-                    style={{
-                      flex: 1,
-                      justifyContent: "flex-start",
-                      padding: "3px 6px",
-                      fontSize: 11,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                      opacity: item.exists ? 1 : 0.5,
-                    }}
+                    style={{ opacity: item.exists ? 1 : 0.5 }}
                     title={item.exists ? item.path : `路径已失效: ${item.path}`}
                     onClick={() => onOpenRecentProject?.(item.path)}
                   >
-                    <IconBox size={11} /> {item.name}
+                    <IconBox size={13} />
+                    <span className="recent-item-btn-label">{item.name}</span>
                   </button>
                   {onRemoveRecent && (
                     <button
-                      className="btn icon-btn"
+                      className="btn icon-btn recent-remove-btn"
                       type="button"
                       title="移除此记录"
+                      aria-label={`移除最近工程 ${item.name}`}
                       onClick={() => onRemoveRecent("project", item.path)}
                     >
-                      <IconClose size={11} />
+                      <IconClose size={12} />
                     </button>
                   )}
                 </div>
@@ -230,37 +233,30 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
             </div>
           )}
           {recent.csvs.length > 0 && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <div style={{ fontSize: 10, color: "var(--text-muted)" }}>配置文件</div>
+            <div className="recent-group">
+              <div className="recent-group-label">配置文件</div>
               {recent.csvs.slice(0, 6).map((item) => (
-                <div key={`c:${item.path}`} style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                <div key={`c:${item.path}`} className="recent-item">
                   <button
-                    className="btn"
+                    className="btn recent-item-btn"
                     type="button"
                     disabled={!item.exists}
-                    style={{
-                      flex: 1,
-                      justifyContent: "flex-start",
-                      padding: "3px 6px",
-                      fontSize: 11,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                      opacity: item.exists ? 1 : 0.5,
-                    }}
+                    style={{ opacity: item.exists ? 1 : 0.5 }}
                     title={item.exists ? item.path : `路径已失效: ${item.path}`}
                     onClick={() => onSelectRecentCsv?.(item.path)}
                   >
-                    <IconFile size={11} /> {item.name}
+                    <IconFile size={13} />
+                    <span className="recent-item-btn-label">{item.name}</span>
                   </button>
                   {onRemoveRecent && (
                     <button
-                      className="btn icon-btn"
+                      className="btn icon-btn recent-remove-btn"
                       type="button"
                       title="移除此记录"
+                      aria-label={`移除最近配置 ${item.name}`}
                       onClick={() => onRemoveRecent("csv", item.path)}
                     >
-                      <IconClose size={11} />
+                      <IconClose size={12} />
                     </button>
                   )}
                 </div>

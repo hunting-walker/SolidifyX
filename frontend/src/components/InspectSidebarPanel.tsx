@@ -119,6 +119,8 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
           ).map(([m, lbl]) => (
             <button
               key={m}
+              type="button"
+              aria-pressed={stackMode === m}
               style={{ flex: 1 }}
               className={stackMode === m ? "active" : ""}
               onClick={() => onStackModeChange(m)}
@@ -246,7 +248,7 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
             const cnt = layerData?.stats.zone_counts[zk] ?? 0;
             const on = visibleZones[zk];
             return (
-              <button key={zk} className={`zone-chip ${on ? "" : "off"}`} onClick={() => onToggleZone(zk)}>
+              <button key={zk} type="button" aria-pressed={on} className={`zone-chip ${on ? "" : "off"}`} onClick={() => onToggleZone(zk)}>
                 <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
                   <span className="zone-dot" style={{ background: ZONE_META[zk].color }} />
                   {ZONE_META[zk].label.split(" ")[0]}

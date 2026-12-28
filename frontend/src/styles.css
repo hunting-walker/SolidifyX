@@ -1,5 +1,6 @@
 :root {
   color-scheme: dark;
+  --target-size: 24px;
   --scrollbar-thumb: rgba(255, 255, 255, 0.34);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.5);
   --scrollbar-track: transparent;
@@ -26,6 +27,12 @@
   --font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", "Courier New", monospace;
 }
 
+@media (pointer: coarse) {
+  :root {
+    --target-size: 44px;
+  }
+}
+
 * {
   box-sizing: border-box;
 }
@@ -40,7 +47,16 @@ html, body, #root {
   color: var(--text-main);
   font-family: var(--font-ui);
   font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: break-word;
   -webkit-font-smoothing: antialiased;
+}
+
+.main-viewport-region {
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 0;
+  display: flex;
 }
 
 .tabular {
@@ -170,15 +186,16 @@ code, .code-pill {
   background: var(--bg-input);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 2px;
-  gap: 2px;
+  padding: 3px;
+  gap: 3px;
 }
 
 .seg-btn button {
   border: none;
   background: transparent;
   color: var(--text-muted);
-  padding: 4px 9px;
+  padding: 5px 10px;
+  min-block-size: 26px;
   border-radius: 4px;
   cursor: pointer;
   font-size: 12px;
@@ -206,7 +223,9 @@ button.btn {
   color: var(--text-main);
   border: 1px solid var(--border-bright);
   border-radius: 6px;
-  padding: 5px 10px;
+  padding: 6px 11px;
+  min-block-size: 30px;
+  line-height: 1.3;
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
@@ -215,6 +234,8 @@ button.btn {
 
 button.btn.icon-btn {
   padding: 4px 6px;
+  min-inline-size: var(--target-size);
+  min-block-size: var(--target-size);
 }
 
 button.btn:hover:not(:disabled) {
@@ -264,10 +285,12 @@ button.btn.danger:hover:not(:disabled) {
   background: var(--bg-panel);
   border-right: 1px solid var(--border);
   overflow-y: auto;
-  padding: 10px;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   container-type: inline-size;
   container-name: workbench-panel;
 }
@@ -275,33 +298,36 @@ button.btn.danger:hover:not(:disabled) {
 .card {
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 7px;
-  padding: 10px;
+  border-radius: 8px;
+  padding: 12px 13px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 11px;
 }
 
 .card-title {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
+  line-height: 1.35;
+  padding-block-end: 2px;
   color: #d1d5db;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.4px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .field-row {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
 }
 
 .field-row label {
-  font-size: 11px;
+  font-size: 11.5px;
+  line-height: 1.35;
   color: var(--text-muted);
 }
 
@@ -317,15 +343,21 @@ input[type="text"], input[type="number"], select {
   color: var(--text-main);
   border: 1px solid var(--border-bright);
   border-radius: 5px;
-  padding: 5px 8px;
+  padding: 6px 9px;
+  min-block-size: 30px;
+  line-height: 1.35;
   font-size: 12px;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
 input[type="text"]:focus, input[type="number"]:focus, select:focus {
-  outline: none;
   border-color: var(--accent);
+}
+
+input[type="text"]:focus-visible, input[type="number"]:focus-visible, select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* Custom dark range slider */
@@ -374,9 +406,10 @@ input[type="checkbox"] {
 
 .check-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 8px 14px;
   font-size: 12px;
   color: var(--text-main);
 }
@@ -384,27 +417,73 @@ input[type="checkbox"] {
 .check-label {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  min-block-size: var(--target-size);
+  line-height: 1.35;
   cursor: pointer;
+}
+
+.recent-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.recent-group-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.recent-item {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-inline-size: 0;
+}
+
+.recent-item-btn {
+  flex: 1;
+  min-inline-size: 0;
+  justify-content: flex-start !important;
+  padding: 5px 9px !important;
+  min-block-size: 30px;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recent-item-btn-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-inline-size: 0;
+}
+
+.recent-remove-btn {
+  min-inline-size: max(26px, var(--target-size));
+  min-block-size: max(26px, var(--target-size));
+  flex-shrink: 0;
 }
 
 .zone-list {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 5px;
+  gap: 6px;
 }
 
 .zone-chip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
-  padding: 4px 7px;
+  gap: 6px;
+  padding: 6px 9px;
+  min-block-size: 30px;
   border-radius: 5px;
   border: 1px solid var(--border);
   background: var(--bg-input);
   color: var(--text-main);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
@@ -534,8 +613,8 @@ input[type="checkbox"] {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 28px;
-  padding: 0 12px;
+  min-block-size: 32px;
+  padding: 3px 12px;
   background: #141518;
   gap: 10px;
 }
@@ -666,45 +745,48 @@ dialog.modal-dialog::backdrop {
 .config-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 10px;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .config-footer {
-  padding: 8px 10px;
+  padding: 10px 12px;
   border-top: 1px solid var(--border);
   background: #141518;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   align-items: stretch;
 }
 
 .grid-2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  gap: 10px;
 }
 
 .grid-3 {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
+  gap: 10px;
 }
 
 .part-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  flex-wrap: balance;
+  gap: 6px;
 }
 
 .details-group {
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg-input);
-  padding: 6px 8px;
+  padding: 8px 10px;
 }
 
 .details-group summary {
@@ -716,10 +798,10 @@ dialog.modal-dialog::backdrop {
 }
 
 .details-body {
-  margin-top: 8px;
+  margin-top: 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .right-drawer {
@@ -738,10 +820,12 @@ dialog.modal-dialog::backdrop {
 .right-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 10px;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .viewport-top-pill {
@@ -871,8 +955,9 @@ dialog.modal-dialog::backdrop {
   border: 1px solid var(--border-bright);
   color: var(--text-main);
   border-radius: 999px;
-  padding: 2px 8px;
-  font-size: 11px;
+  padding: 4px 10px;
+  min-block-size: 26px;
+  font-size: 11.5px;
   font-family: var(--font-mono);
   cursor: pointer;
 }
@@ -891,26 +976,27 @@ dialog.modal-dialog::backdrop {
 .rule-history-row {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
-  gap: 6px;
-  font-size: 11px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.4;
   font-family: var(--font-mono);
   color: var(--text-muted);
-  padding: 3px 0;
+  padding: 7px 0;
   border-bottom: 1px dashed rgba(255, 255, 255, 0.06);
 }
 
 .metrics-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  gap: 8px;
 }
 
 .metric-box {
   background: var(--bg-input);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 7px 8px;
+  padding: 9px 10px;
 }
 
 .metric-val {
@@ -933,7 +1019,7 @@ dialog.modal-dialog::backdrop {
 .bench-table th,
 .bench-table td {
   border: 1px solid var(--border);
-  padding: 4px 5px;
+  padding: 6px 7px;
   text-align: left;
 }
 
@@ -1050,7 +1136,8 @@ dialog.modal-dialog.wizard-modal {
 .schema-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  flex-wrap: balance;
+  gap: 6px;
 }
 
 .schema-tab {
@@ -1058,8 +1145,9 @@ dialog.modal-dialog.wizard-modal {
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--text-muted);
-  padding: 4px 9px;
-  font-size: 11px;
+  padding: 5px 10px;
+  min-block-size: 28px;
+  font-size: 11.5px;
   cursor: pointer;
   text-align: center;
   white-space: nowrap;
@@ -1080,6 +1168,18 @@ dialog.modal-dialog.wizard-modal {
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 118px;
+  min-inline-size: 0;
+  flex-shrink: 1;
+}
+
+.schema-switch-field {
+  justify-content: center;
+  gap: 3px;
+  padding-block: 4px;
+}
+
+.schema-switch-field .csv-key-hint {
+  padding-inline-start: 22px;
 }
 
 .schema-tab.active {
@@ -1273,7 +1373,7 @@ dialog.modal-dialog.matrix-modal {
 
 /* Mode Rail, Panel Resizer & Viewport Overlays */
 .mode-rail {
-  width: 48px;
+  width: 54px;
   flex-shrink: 0;
   background: #141518;
   border-right: 1px solid var(--border);
@@ -1281,7 +1381,7 @@ dialog.modal-dialog.matrix-modal {
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 0;
+  padding: 10px 0;
   z-index: 4;
 }
 
@@ -1289,14 +1389,15 @@ dialog.modal-dialog.matrix-modal {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
 }
 
 .rail-btn {
   position: relative;
-  width: 40px;
-  height: 42px;
+  min-inline-size: 44px;
+  min-block-size: 46px;
+  padding: 5px 4px;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
@@ -1305,8 +1406,8 @@ dialog.modal-dialog.matrix-modal {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
-  font-size: 9px;
+  gap: 3px;
+  font-size: 10.5px;
   cursor: pointer;
   transition: background 0.12s, color 0.12s, border-color 0.12s;
 }
@@ -1563,23 +1664,21 @@ dialog.modal-dialog.matrix-modal {
   justify-content: center;
 }
 
-@container workbench-panel (max-width: 325px) {
+@container workbench-panel (max-width: 390px) {
+  .csv-key-hint {
+    display: none;
+  }
+}
+
+@container workbench-panel (max-width: 345px) {
   .grid-2,
   .grid-3,
   .metrics-grid {
     grid-template-columns: 1fr;
   }
-
-  .csv-key-hint {
-    display: none;
-  }
-
-  .check-row {
-    flex-wrap: wrap;
-  }
 }
 
-@container workbench-panel (max-width: 295px) {
+@container workbench-panel (max-width: 300px) {
   .zone-list {
     grid-template-columns: 1fr;
   }

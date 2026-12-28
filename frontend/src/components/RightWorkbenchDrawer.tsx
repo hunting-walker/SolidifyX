@@ -89,7 +89,7 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
     <aside className="right-drawer">
       <div
         style={{
-          padding: "8px 10px",
+          padding: "10px 12px",
           borderBottom: "1px solid var(--border)",
           display: "flex",
           justifyContent: "space-between",
@@ -98,17 +98,17 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
         }}
       >
         <div className="seg-btn" style={{ flex: 1 }}>
-          <button style={{ flex: 1 }} className={activeTab === "edit" ? "active" : ""} onClick={() => onTabChange("edit")}>
+          <button type="button" style={{ flex: 1 }} className={activeTab === "edit" ? "active" : ""} onClick={() => onTabChange("edit")}>
             单层精调 ({selectedVectors.length})
           </button>
-          <button style={{ flex: 1 }} className={activeTab === "rules" ? "active" : ""} onClick={() => onTabChange("rules")}>
+          <button type="button" style={{ flex: 1 }} className={activeTab === "rules" ? "active" : ""} onClick={() => onTabChange("rules")}>
             跨层规则
           </button>
-          <button style={{ flex: 1 }} className={activeTab === "eval" ? "active" : ""} onClick={() => onTabChange("eval")}>
+          <button type="button" style={{ flex: 1 }} className={activeTab === "eval" ? "active" : ""} onClick={() => onTabChange("eval")}>
             工艺评估
           </button>
         </div>
-        <button className="btn icon-btn" onClick={onClose} aria-label="关闭抽屉">
+        <button type="button" className="btn icon-btn" onClick={onClose} aria-label="关闭抽屉">
           <IconClose size={14} />
         </button>
       </div>
