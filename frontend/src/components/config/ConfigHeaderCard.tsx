@@ -4,7 +4,7 @@
  * 呈现标题、未保存脏徽章、恢复已保存版本/返回按钮、可点击定位的校验错误与排布错误条、
  * 以及 CSV 路径栏与常用文件操作按钮。
  */
-import React from "react";
+import React, { useId } from "react";
 import type { ConfigValidationError } from "../../types";
 import { IconChevronLeft } from "../Icons";
 import type { ConfirmRequest } from "./useConfigPresetsAndDoe";
@@ -43,7 +43,9 @@ export const ConfigHeaderCard: React.FC<ConfigHeaderCardProps> = ({
   onReloadCsv,
   onRestoreDefaultTemplate,
   onOpenMatrixView,
-}) => (
+}) => {
+  const csvInputId = useId();
+  return (
   <div className="card">
     <div className="card-title">
       <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -53,8 +55,8 @@ export const ConfigHeaderCard: React.FC<ConfigHeaderCardProps> = ({
       <div style={{ display: "flex", gap: 4 }}>
         {hasDiskSnapshot && isDirty && (
           <button
-            className="btn"
-            style={{ padding: "2px 7px", fontSize: 11 }}
+            type="button"
+            className="btn btn-compact"
             onClick={() =>
               onGuardDirtyAction({
                 title: "恢复已保存版本",
@@ -69,8 +71,9 @@ export const ConfigHeaderCard: React.FC<ConfigHeaderCardProps> = ({
           </button>
         )}
         <button
-          className="btn"
-          style={{ padding: "2px 8px", fontSize: 11, display: "inline-flex", alignItems: "center", gap: 3 }}
+          type="button"
+          className="btn btn-compact"
+          style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
           onClick={() =>
             onGuardDirtyAction({
               title: "离开配置工作台",
@@ -104,10 +107,11 @@ export const ConfigHeaderCard: React.FC<ConfigHeaderCardProps> = ({
     )}
 
     <div className="field-row">
-      <label>配置文件路径 (.csv)</label>
+      <label htmlFor={csvInputId}>配置文件路径 (.csv)</label>
       <div className="input-group">
-        <input type="text" value={csvPath} onChange={(e) => onCsvPathChange(e.target.value)} />
+        <input id={csvInputId} type="text" value={csvPath} onChange={(e) => onCsvPathChange(e.target.value)} />
         <button
+          type="button"
           className="btn"
           onClick={() =>
             onGuardDirtyAction({
@@ -121,14 +125,15 @@ export const ConfigHeaderCard: React.FC<ConfigHeaderCardProps> = ({
         >
           打开
         </button>
-        <button className="btn" onClick={onSaveAsCsvPicker}>
+        <button type="button" className="btn" onClick={onSaveAsCsvPicker}>
           另存为
         </button>
       </div>
     </div>
 
-    <div style={{ display: "flex", gap: 6 }}>
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
       <button
+        type="button"
         className="btn"
         style={{ flex: 1 }}
         onClick={() =>
@@ -144,6 +149,7 @@ export const ConfigHeaderCard: React.FC<ConfigHeaderCardProps> = ({
         重新加载
       </button>
       <button
+        type="button"
         className="btn"
         style={{ flex: 1 }}
         onClick={() =>
@@ -158,9 +164,10 @@ export const ConfigHeaderCard: React.FC<ConfigHeaderCardProps> = ({
       >
         恢复默认模板
       </button>
-      <button className="btn primary" style={{ flex: 1.2 }} onClick={onOpenMatrixView}>
+      <button type="button" className="btn primary" style={{ flex: 1.2 }} onClick={onOpenMatrixView}>
         多零件表格视图
       </button>
     </div>
   </div>
-);
+  );
+};

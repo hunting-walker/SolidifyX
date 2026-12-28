@@ -115,37 +115,6 @@ export const IconPlus: React.FC<IconProps> = ({ size, className }) => (
   </svg>
 );
 
-export const IconCopy: React.FC<IconProps> = ({ size, className }) => (
-  <svg {...base(size)} className={className}>
-    <rect x="9" y="9" width="13" height="13" rx="2" />
-    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-  </svg>
-);
-
-export const IconTrash: React.FC<IconProps> = ({ size, className }) => (
-  <svg {...base(size)} className={className}>
-    <polyline points="3 6 5 6 21 6" />
-    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-    <path d="M10 11v6M14 11v6" />
-  </svg>
-);
-
-export const IconTable: React.FC<IconProps> = ({ size, className }) => (
-  <svg {...base(size)} className={className}>
-    <rect x="3" y="3" width="18" height="18" rx="2" />
-    <line x1="3" y1="9" x2="21" y2="9" />
-    <line x1="3" y1="15" x2="21" y2="15" />
-    <line x1="9" y1="3" x2="9" y2="21" />
-  </svg>
-);
-
-export const IconRefresh: React.FC<IconProps> = ({ size, className }) => (
-  <svg {...base(size)} className={className}>
-    <polyline points="23 4 23 10 17 10" />
-    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-  </svg>
-);
-
 export const IconPower: React.FC<IconProps> = ({ size, className }) => (
   <svg {...base(size)} className={className}>
     <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
@@ -187,21 +156,6 @@ export const IconProject: React.FC<IconProps> = ({ size, className }) => (
     <rect x="14" y="3" width="7" height="7" rx="1" />
     <rect x="14" y="14" width="7" height="7" rx="1" />
     <rect x="3" y="14" width="7" height="7" rx="1" />
-  </svg>
-);
-
-export const IconCompass: React.FC<IconProps> = ({ size, className }) => (
-  <svg {...base(size)} className={className}>
-    <circle cx="12" cy="12" r="9" />
-    <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
-  </svg>
-);
-
-export const IconWind: React.FC<IconProps> = ({ size, className }) => (
-  <svg {...base(size)} className={className}>
-    <path d="M9.59 4.59A2 2 0 1 1 11 8H2" />
-    <path d="M12.59 19.41A2 2 0 1 0 14 16H2" />
-    <path d="M17.73 7.73A2.5 2.5 0 1 1 19.5 12H2" />
   </svg>
 );
 

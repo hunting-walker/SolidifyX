@@ -149,13 +149,13 @@ export const ViewportOverlayBars: React.FC<ViewportOverlayBarsProps> = ({
           onPointerDown={(ev) => ev.stopPropagation()}
         >
           <div className="seg-btn">
-            <button className={roiTool === "none" ? "active" : ""} onClick={() => onRoiToolChange("none")}>
+            <button type="button" aria-pressed={roiTool === "none"} className={roiTool === "none" ? "active" : ""} onClick={() => onRoiToolChange("none")}>
               点选查看
             </button>
-            <button className={roiTool === "rect" ? "active" : ""} onClick={() => onRoiToolChange("rect")}>
+            <button type="button" aria-pressed={roiTool === "rect"} className={roiTool === "rect" ? "active" : ""} onClick={() => onRoiToolChange("rect")}>
               矩形框选
             </button>
-            <button className={roiTool === "polygon" ? "active" : ""} onClick={() => onRoiToolChange("polygon")}>
+            <button type="button" aria-pressed={roiTool === "polygon"} className={roiTool === "polygon" ? "active" : ""} onClick={() => onRoiToolChange("polygon")}>
               多点折线
             </button>
           </div>
@@ -165,20 +165,20 @@ export const ViewportOverlayBars: React.FC<ViewportOverlayBarsProps> = ({
                 已落 {draftPolyCount} 点{draftPolyCount >= 3 ? " · 点首点/双击/Enter 闭合" : " · 至少 3 点"}
               </span>
               {draftPolyCount > 0 && (
-                <button className="btn" style={{ padding: "2px 6px", fontSize: 11 }} onClick={onUndoDraftPoint}>
+                <button type="button" className="btn btn-compact" onClick={onUndoDraftPoint}>
                   撤销
                 </button>
               )}
               {draftPolyCount >= 3 && (
                 <button
-                  className="btn primary"
-                  style={{ padding: "2px 8px", fontSize: 11 }}
+                  type="button"
+                  className="btn btn-compact primary"
                   onClick={onFinalizeDraftPolygon}
                 >
                   闭合完成
                 </button>
               )}
-              <button className="btn" style={{ padding: "2px 6px", fontSize: 11 }} onClick={onCancelDraftPolygon}>
+              <button type="button" className="btn btn-compact" onClick={onCancelDraftPolygon}>
                 取消
               </button>
             </>

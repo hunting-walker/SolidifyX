@@ -533,16 +533,17 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
             <div className="grid-2" style={{ alignItems: "end" }}>
               {ruleDirMode === "align_angle" ? (
                 <div className="field-row">
-                  <label>
-                    方位角 (°){" "}
+                  <div className="field-label-row">
+                    <label>方位角 (°)</label>
                     <button
+                      type="button"
                       className="chip-btn"
-                      style={{ padding: "0 4px", marginLeft: 4 }}
+                      style={{ padding: "0 4px" }}
                       onClick={() => setRuleDirAngleDeg((Math.round(gasFlowAngleDeg) + 180) % 360)}
                     >
                       逆风
                     </button>
-                  </label>
+                  </div>
                   <DraftNumberInput value={ruleDirAngleDeg} fallback={0} onCommit={setRuleDirAngleDeg} />
                 </div>
               ) : (

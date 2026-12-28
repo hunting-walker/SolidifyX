@@ -80,17 +80,17 @@ export const LogStatusDrawer: React.FC<LogStatusDrawerProps> = ({
             <button
               key={lvl}
               type="button"
-              className={`btn ${logFilter === lvl ? "primary" : ""}`}
-              style={{ padding: "1px 7px", fontSize: 11 }}
+              aria-pressed={logFilter === lvl}
+              className={`btn btn-compact ${logFilter === lvl ? "primary" : ""}`}
               onClick={() => onLogFilterChange(lvl)}
             >
               {label}
             </button>
           ))}
-          <button type="button" className="btn" style={{ padding: "1px 7px", fontSize: 11 }} onClick={onClearLogs}>
+          <button type="button" className="btn btn-compact" onClick={onClearLogs}>
             清空
           </button>
-          <button type="button" className="btn" style={{ padding: "1px 7px", fontSize: 11 }} onClick={onToggleOpen}>
+          <button type="button" className="btn btn-compact" onClick={onToggleOpen}>
             {drawerOpen ? "收起" : "展开"}
           </button>
         </div>

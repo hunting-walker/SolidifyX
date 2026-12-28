@@ -541,7 +541,8 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
             <span style={{ color: "var(--text-muted)" }}>路径保存格式</span>
             <select
               aria-label="路径保存格式"
-              style={{ width: 150, padding: "2px 6px", fontSize: 11 }} value={pathMode}
+              className="input-compact"
+              style={{ width: 150 }} value={pathMode}
               onChange={(e) => {
                 const nextMode = e.target.value as "relative" | "absolute";
                 setPathMode(nextMode); onDefaultPathModeChange?.(nextMode);

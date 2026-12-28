@@ -489,16 +489,17 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
         <div className="grid-2" style={{ alignItems: "end" }}>
           {directionMode === "align_angle" ? (
             <div className="field-row">
-              <label>
-                目标方位角 (°){" "}
+              <div className="field-label-row">
+                <label>目标方位角 (°)</label>
                 <button
+                  type="button"
                   className="chip-btn"
-                  style={{ padding: "0 4px", marginLeft: 4 }}
+                  style={{ padding: "0 4px" }}
                   onClick={() => setDirectionAngleDeg((Math.round(gasFlowAngleDeg) + 180) % 360)}
                 >
                   逆风
                 </button>
-              </label>
+              </div>
               <DraftNumberInput value={directionAngleDeg} fallback={0} onCommit={setDirectionAngleDeg} />
             </div>
           ) : (
@@ -511,6 +512,7 @@ export const LayerEditTab: React.FC<LayerEditTabProps> = ({
         </div>
 
         <button
+          type="button"
           className="btn primary"
           disabled={busy || !project || selectedVectors.length === 0}
           onClick={() => void handleSaveLayerEdit()}

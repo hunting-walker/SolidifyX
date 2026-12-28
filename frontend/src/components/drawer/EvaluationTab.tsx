@@ -3,7 +3,7 @@
  *
  * 使用 `evalSeqRef` 请求序号防止切换工程或重复点击时过期响应覆盖当前指标与 `busy` 状态。
  */
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { evaluateProjectMetrics, startBenchmarkJob } from "../../api";
 import type { ProjectOpenResponse, SchemeMetrics } from "../../types";
 
@@ -42,6 +42,7 @@ export const EvaluationTab: React.FC<EvaluationTabProps> = ({
   onBenchmarkStarted,
   onLog,
 }) => {
+  const benchSourceId = useId();
   const [metrics, setMetrics] = useState<SchemeMetrics | null>(null);
   // 评测数据源："builtin_samples" 使用内置三类标准件；"current_csv" 使用当前配置文件
   const [benchSource, setBenchSource] = useState<"builtin_samples" | "current_csv">("builtin_samples");
@@ -143,13 +144,13 @@ export const EvaluationTab: React.FC<EvaluationTabProps> = ({
           <span>多策略对比评测</span>
         </div>
         <div className="field-row">
-          <label>评测数据源</label>
-          <select value={benchSource} onChange={(e) => setBenchSource(e.target.value as "builtin_samples" | "current_csv")}>
+          <label htmlFor={benchSourceId}>评测数据源</label>
+          <select id={benchSourceId} value={benchSource} onChange={(e) => setBenchSource(e.target.value as "builtin_samples" | "current_csv")}>
             <option value="builtin_samples">内置标准测试件（3 类构型）</option>
             <option value="current_csv">当前配置文件 ({csvPath.replace(/^.*[\\/]/, "")})</option>
           </select>
         </div>
-        <button className="btn" disabled={busy || benchmarkRunning} onClick={() => void handleRunBenchmark()}>
+        <button type="button" className="btn" disabled={busy || benchmarkRunning} onClick={() => void handleRunBenchmark()}>
           {benchmarkRunning ? "正在对比评测..." : "运行多策略对比评测"}
         </button>
         {benchmarkRecords.length > 0 && (

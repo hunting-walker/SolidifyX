@@ -97,14 +97,14 @@ export const RightWorkbenchDrawer: React.FC<RightWorkbenchDrawerProps> = ({
           gap: 6,
         }}
       >
-        <div className="seg-btn" style={{ flex: 1 }}>
-          <button type="button" style={{ flex: 1 }} className={activeTab === "edit" ? "active" : ""} onClick={() => onTabChange("edit")}>
+        <div className="seg-btn" role="tablist" aria-label="右侧工具抽屉" style={{ flex: 1 }}>
+          <button type="button" role="tab" aria-selected={activeTab === "edit"} style={{ flex: 1 }} className={activeTab === "edit" ? "active" : ""} onClick={() => onTabChange("edit")}>
             单层精调 ({selectedVectors.length})
           </button>
-          <button type="button" style={{ flex: 1 }} className={activeTab === "rules" ? "active" : ""} onClick={() => onTabChange("rules")}>
+          <button type="button" role="tab" aria-selected={activeTab === "rules"} style={{ flex: 1 }} className={activeTab === "rules" ? "active" : ""} onClick={() => onTabChange("rules")}>
             跨层规则
           </button>
-          <button type="button" style={{ flex: 1 }} className={activeTab === "eval" ? "active" : ""} onClick={() => onTabChange("eval")}>
+          <button type="button" role="tab" aria-selected={activeTab === "eval"} style={{ flex: 1 }} className={activeTab === "eval" ? "active" : ""} onClick={() => onTabChange("eval")}>
             工艺评估
           </button>
         </div>

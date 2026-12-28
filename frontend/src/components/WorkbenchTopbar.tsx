@@ -59,10 +59,10 @@ export const WorkbenchTopbar: React.FC<WorkbenchTopbarProps> = ({
 
       <div className="toolbar-group">
         <div className="seg-btn">
-          <button type="button" className={viewMode === "2d" ? "active" : ""} onClick={() => onViewModeChange("2d")}>
+          <button type="button" aria-pressed={viewMode === "2d"} className={viewMode === "2d" ? "active" : ""} onClick={() => onViewModeChange("2d")}>
             2D 视图
           </button>
-          <button type="button" className={viewMode === "3d" ? "active" : ""} onClick={() => onViewModeChange("3d")}>
+          <button type="button" aria-pressed={viewMode === "3d"} className={viewMode === "3d" ? "active" : ""} onClick={() => onViewModeChange("3d")}>
             3D 视图
           </button>
         </div>

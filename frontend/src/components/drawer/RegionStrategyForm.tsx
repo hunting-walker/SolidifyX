@@ -236,16 +236,17 @@ export const RegionStrategyForm: React.FC<RegionStrategyFormProps> = ({
         </div>
         {directionMode === "align_angle" && (
           <div className="field-row">
-            <label>
-              方位角 (°){" "}
+            <div className="field-label-row">
+              <label>方位角 (°)</label>
               <button
+                type="button"
                 className="chip-btn"
-                style={{ padding: "0 4px", marginLeft: 4 }}
+                style={{ padding: "0 4px" }}
                 onClick={() => setDirectionAngleDeg((Math.round(gasFlowAngleDeg) + 180) % 360)}
               >
                 逆风
               </button>
-            </label>
+            </div>
             <DraftNumberInput value={directionAngleDeg} fallback={0} onCommit={setDirectionAngleDeg} />
           </div>
         )}

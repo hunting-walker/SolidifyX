@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Group } from "three";
+import { type BufferAttribute, Group } from "three";
 
 import {
   buildToolpathOrLayoutScene,
@@ -121,9 +121,9 @@ test("recolorToolpathScene updates color arrays in-place for colorMode and arrow
     spotTex: null,
     pickedInfoMap: new Map(),
   });
-  const colAttr = built.topLinesObj!.geometry.getAttribute("color");
-  const spotColAttr = built.topSpotsObj!.geometry.getAttribute("color");
-  const lowColAttr = built.lowerLinesObj!.geometry.getAttribute("color");
+  const colAttr = built.topLinesObj!.geometry.getAttribute("color") as BufferAttribute;
+  const spotColAttr = built.topSpotsObj!.geometry.getAttribute("color") as BufferAttribute;
+  const lowColAttr = built.lowerLinesObj!.geometry.getAttribute("color") as BufferAttribute;
   const prevR0 = colAttr.array[0];
   const prevSpotR0 = spotColAttr.array[0];
   const prevLowR0 = lowColAttr.array[0];

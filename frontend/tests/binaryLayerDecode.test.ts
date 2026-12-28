@@ -112,6 +112,8 @@ test("decodeCompactLayersBinary unpacks multiple odd-count aligned slices", () =
   assert.equal(decoded.slices[1].params[4], 150);
   assert.equal(decoded.slices[1].meta[15], 1);
   // Multi-slice responses detach each slice into its own ArrayBuffer so LRU eviction frees memory
+  assert.ok(decoded.slices[0].coords instanceof Float32Array);
+  assert.ok(decoded.slices[1].coords instanceof Float32Array);
   assert.notEqual(decoded.slices[0].coords.buffer, buf);
   assert.notEqual(decoded.slices[0].coords.buffer, decoded.slices[1].coords.buffer);
 });

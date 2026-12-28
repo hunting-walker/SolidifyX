@@ -99,12 +99,17 @@ test("colorForVector handles all modes and zero-span ranges safely", () => {
 
 test("resolveRoiTargetSlice votes by hit count and falls back to nearest center", () => {
   const layerData = {
+    project_dir: "demo",
     slices: [
       { part_id: 1, layer_num: 1, z_mm: 0.03, cx_mm: 0, cy_mm: 0, count: 0, source: "txt", coords: [], params: [], meta: [] },
       { part_id: 2, layer_num: 1, z_mm: 0.03, cx_mm: 20, cy_mm: 0, count: 0, source: "txt", coords: [], params: [], meta: [] },
     ],
     zone_labels: ["core"],
-    stats: { total_vectors: 0, line_vectors: 0, spot_vectors: 0, total_jump_mm: 0, power_range: [0, 0], speed_range: [0, 0], dwell_range: [0, 0] },
+    stats: {
+      total_vectors: 0, line_vectors: 0, spot_vectors: 0, total_jump_mm: 0,
+      zone_counts: { contour: 0, core: 0, downskin: 0, upskin: 0, thinwall: 0, support: 0 },
+      power_range: [0, 0], speed_range: [0, 0], dwell_range: [0, 0],
+    },
   } as LayerQueryResponse;
 
   const hits = [makePick(2, 1, 1, 19, 0, 21, 0, 20, 0), makePick(2, 1, 2, 19, 1, 21, 1, 20, 0), makePick(1, 1, 1, -1, 0, 1, 0, 0, 0)];

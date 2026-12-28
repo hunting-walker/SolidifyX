@@ -238,6 +238,18 @@ button.btn.icon-btn {
   min-block-size: var(--target-size);
 }
 
+button.btn.btn-compact {
+  min-block-size: 22px;
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+.input-compact {
+  min-block-size: 24px;
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
 button.btn:hover:not(:disabled) {
   background: var(--bg-hover);
   border-color: rgba(255, 255, 255, 0.24);
@@ -955,9 +967,11 @@ dialog.modal-dialog::backdrop {
   background: rgba(249, 115, 22, 0.16);
 }
 
-.roi-vertex-table input {
+.roi-vertex-table input,
+.roi-vertex-popover input {
   width: 100%;
-  padding: 2px 4px;
+  min-block-size: 24px;
+  padding: 2px 6px;
   font-size: 11px;
 }
 
@@ -1474,8 +1488,10 @@ dialog.modal-dialog.matrix-modal {
 }
 
 .panel-resizer:hover,
-.panel-resizer.dragging {
+.panel-resizer.dragging,
+.panel-resizer:focus-visible {
   background: var(--accent);
+  outline: none;
 }
 
 .viewport-viewcube {

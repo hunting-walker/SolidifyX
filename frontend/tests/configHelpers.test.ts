@@ -57,12 +57,12 @@ test("buildLayoutGeomKey ignores process power edits and reacts to geometry edit
     switch_support: 0,
     gas_flow_angle_deg: 0,
     switch_upwind_sort: 1,
-    scan_power_hatch_w: 150,
-  } as PartConfigForm;
+    power_hatch_w: 150,
+  } as unknown as PartConfigForm;
 
   assert.equal(buildLayoutGeomKey("a.csv", null, [basePart]), "");
   const k1 = buildLayoutGeomKey("a.csv", gcfg, [basePart]);
-  const kPowerChanged = buildLayoutGeomKey("a.csv", gcfg, [{ ...basePart, scan_power_hatch_w: 220 }]);
+  const kPowerChanged = buildLayoutGeomKey("a.csv", gcfg, [{ ...basePart, power_hatch_w: 220 }]);
   const kMoved = buildLayoutGeomKey("a.csv", gcfg, [{ ...basePart, cx_mm: 10 }]);
   assert.equal(k1, kPowerChanged);
   assert.notEqual(k1, kMoved);

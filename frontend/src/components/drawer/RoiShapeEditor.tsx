@@ -139,9 +139,11 @@ export const RoiShapeEditor: React.FC<RoiShapeEditorProps> = ({
                   <td>
                     <div style={{ display: "flex", gap: 2, justifyContent: "center" }}>
                       <button
-                        className="btn"
-                        style={{ padding: "0 4px", fontSize: 11 }}
+                        type="button"
+                        className="btn btn-compact"
+                        style={{ padding: "0 5px" }}
                         title="在当前顶点后插入中点"
+                        aria-label={`在顶点 ${idx + 1} 后插入中点`}
                         onClick={(e) => {
                           e.stopPropagation();
                           const b = pts[(idx + 1) % pts.length];
@@ -153,10 +155,12 @@ export const RoiShapeEditor: React.FC<RoiShapeEditorProps> = ({
                         +
                       </button>
                       <button
-                        className="btn"
+                        type="button"
+                        className="btn btn-compact"
                         disabled={pts.length <= 3}
-                        style={{ padding: "0 4px", fontSize: 11 }}
+                        style={{ padding: "0 5px" }}
                         title="删除该顶点"
+                        aria-label={`删除顶点 ${idx + 1}`}
                         onClick={(e) => {
                           e.stopPropagation();
                           if (pts.length <= 3) return;

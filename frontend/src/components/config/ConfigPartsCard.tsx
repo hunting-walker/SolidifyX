@@ -96,7 +96,7 @@ export const ConfigPartsCard: React.FC<ConfigPartsCardProps> = (p) => {
     <div className="card">
       <div className="card-title">
         <span>零件列表 ({p.parts.length} 个)</span>
-        <div style={{ display: "flex", gap: 4 }}>
+        <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
           <button type="button" className="btn" disabled={p.busy} style={{ padding: "4px 8px", fontSize: 11 }} onClick={p.onAddCliPart}>
             + 切片
           </button>
@@ -117,6 +117,7 @@ export const ConfigPartsCard: React.FC<ConfigPartsCardProps> = (p) => {
           <button
             key={pt.part_id}
             type="button"
+            aria-pressed={idx === p.activeIdx}
             className={`btn ${idx === p.activeIdx ? "primary" : ""}`}
             style={{ padding: "4px 8px", fontSize: 11 }}
             onClick={() => p.onSelectPartIndex(idx)}
@@ -177,6 +178,7 @@ export const ConfigPartsCard: React.FC<ConfigPartsCardProps> = (p) => {
                 <button
                   key={g.key}
                   type="button"
+                  aria-pressed={p.activeGroup === g.key}
                   className={`schema-tab ${p.activeGroup === g.key ? "active" : ""} ${grpErr ? "err-tab" : ""}`}
                   onClick={() => p.onActiveGroupChange(g.key)}
                   title={g.description}

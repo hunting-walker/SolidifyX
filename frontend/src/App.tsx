@@ -457,7 +457,33 @@ export const App: React.FC = () => {
         )}
 
         {!leftCollapsed && (
-          <div className={`panel-resizer ${resizingSidebar ? "dragging" : ""}`} onPointerDown={startResizingSidebar} title="拖拽调整左侧工作栏宽度" />
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整左侧边栏宽度"
+            aria-valuenow={sidebarWidth}
+            aria-valuemin={280}
+            aria-valuemax={520}
+            tabIndex={0}
+            className={`panel-resizer ${resizingSidebar ? "dragging" : ""}`}
+            onPointerDown={startResizingSidebar}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                setSidebarWidth((w) => Math.max(280, w - 16));
+              } else if (e.key === "ArrowRight") {
+                e.preventDefault();
+                setSidebarWidth((w) => Math.min(520, w + 16));
+              } else if (e.key === "Home") {
+                e.preventDefault();
+                setSidebarWidth(280);
+              } else if (e.key === "End") {
+                e.preventDefault();
+                setSidebarWidth(520);
+              }
+            }}
+            title="拖拽或按左右方向键调整左侧工作栏宽度"
+          />
         )}
 
         <main className="main-viewport-region" aria-label="2D/3D 轨迹视口">

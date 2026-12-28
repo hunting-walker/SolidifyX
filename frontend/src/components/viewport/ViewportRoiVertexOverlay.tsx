@@ -125,8 +125,9 @@ export const ViewportRoiVertexOverlay: React.FC<ViewportRoiVertexOverlayProps> =
           <div className="roi-vertex-popover-head">
             <span>顶点 #{selectedVertexIdx + 1} (局部 mm)</span>
             <button
-              className="btn"
-              style={{ padding: "1px 5px", fontSize: 11 }}
+              type="button"
+              className="btn btn-compact"
+              style={{ padding: "1px 5px" }}
               onClick={() => onSelectVertex(null)}
               aria-label="关闭顶点坐标浮窗"
             >
@@ -172,21 +173,21 @@ export const ViewportRoiVertexOverlay: React.FC<ViewportRoiVertexOverlayProps> =
             </label>
           </div>
           <div style={{ display: "flex", gap: 4, marginTop: 6 }}>
-            <button className="btn primary" style={{ flex: 1, padding: "2px 6px", fontSize: 11 }} onClick={commitDraft}>
+            <button type="button" className="btn btn-compact primary" style={{ flex: 1 }} onClick={commitDraft}>
               应用
             </button>
             <button
-              className="btn"
-              style={{ padding: "2px 6px", fontSize: 11 }}
+              type="button"
+              className="btn btn-compact"
               title="在该顶点与下一点之间插入中点"
               onClick={() => onInsertVertexAfter(selectedVertexIdx)}
             >
               +插点
             </button>
             <button
-              className="btn"
+              type="button"
+              className="btn btn-compact"
               disabled={pts.length <= 3}
-              style={{ padding: "2px 6px", fontSize: 11 }}
               onClick={() => onDeleteVertex(selectedVertexIdx)}
             >
               删点
