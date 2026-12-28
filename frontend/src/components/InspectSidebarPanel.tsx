@@ -1,7 +1,7 @@
 /**
  * 左侧轨迹检查侧边栏：零件与叠层模式切换、层区间控制、Z 拉伸/透明度、着色方式与分区显隐开关。
  */
-import React from "react";
+import React, { useId } from "react";
 import type { ColorMode, LayerQueryResponse, ProjectOpenResponse, StackMode, ViewMode, ZoneKey } from "../types";
 import { ZONE_META } from "../types";
 import { DraftNumberInput } from "./DraftNumberInput";
@@ -77,6 +77,7 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
   onShowArrowsChange,
   onShowChamberEnvelopeChange,
 }) => {
+  const idPrefix = useId();
   const totalLayers = Math.max(1, project?.manifest.total_layers || 1);
   const partIds = project ? Object.keys(project.manifest.parts).map(Number).sort((a, b) => a - b) : [];
 
@@ -93,8 +94,9 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
         </div>
 
         <div className="field-row">
-          <label>零件范围</label>
+          <label htmlFor={`${idPrefix}-part-filter`}>零件范围</label>
           <select
+            id={`${idPrefix}-part-filter`}
             value={String(partFilter)}
             onChange={(e) => onPartFilterChange(e.target.value === "all" ? "all" : Number(e.target.value))}
           >
@@ -130,8 +132,9 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             <div className="grid-2">
               <div className="field-row">
-                <label>起始层</label>
+                <label htmlFor={`${idPrefix}-range-start`}>起始层</label>
                 <DraftNumberInput
+                  id={`${idPrefix}-range-start`}
                   value={rangeStart}
                   fallback={1}
                   min={1}
@@ -141,8 +144,9 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
                 />
               </div>
               <div className="field-row">
-                <label>终止层</label>
+                <label htmlFor={`${idPrefix}-range-end`}>终止层</label>
                 <DraftNumberInput
+                  id={`${idPrefix}-range-end`}
                   value={rangeEnd}
                   fallback={totalLayers}
                   min={1}
@@ -188,6 +192,7 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
             </div>
             <input
               type="range"
+              aria-label="下层透明度"
               min={0.05}
               max={0.6}
               step={0.05}
@@ -200,8 +205,9 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
         {viewMode === "3d" && (
           <>
             <div className="field-row">
-              <label className="tabular">Z 轴显示拉伸：{zScale}×</label>
+              <label htmlFor={`${idPrefix}-z-scale`} className="tabular">Z 轴显示拉伸：{zScale}×</label>
               <input
+                id={`${idPrefix}-z-scale`}
                 type="range"
                 min={1}
                 max={30}
@@ -227,7 +233,7 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
           <span>显示过滤与着色</span>
         </div>
         <div className="field-row">
-          <select value={colorMode} onChange={(e) => onColorModeChange(e.target.value as ColorMode)}>
+          <select aria-label="着色方式" value={colorMode} onChange={(e) => onColorModeChange(e.target.value as ColorMode)}>
             <option value="zone">按特征分区着色</option>
             <option value="power">按激光功率着色 (W)</option>
             <option value="speed">按速度 / 驻留时间着色</option>

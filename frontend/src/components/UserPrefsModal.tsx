@@ -35,6 +35,7 @@ export const UserPrefsModal: React.FC<UserPrefsModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const titleId = useId();
+  const idPrefix = useId();
 
   useEffect(() => {
     if (!open) return;
@@ -121,9 +122,10 @@ export const UserPrefsModal: React.FC<UserPrefsModalProps> = ({
             </div>
 
             <div className="field-row">
-              <label>默认输出目录（留空使用工作目录 ./output）</label>
+              <label htmlFor={`${idPrefix}-default-out`}>默认输出目录（留空使用工作目录 ./output）</label>
               <div className="input-group">
                 <input
+                  id={`${idPrefix}-default-out`}
                   type="text"
                   placeholder="例如 D:\SolidifyX_Projects"
                   value={defaultOut}
@@ -137,15 +139,20 @@ export const UserPrefsModal: React.FC<UserPrefsModalProps> = ({
 
             <div className="grid-2" style={{ gap: 10 }}>
               <div className="field-row">
-                <label>CSV 默认路径保存格式</label>
-                <select value={pathMode} onChange={(e) => setPathMode(e.target.value as "relative" | "absolute")}>
+                <label htmlFor={`${idPrefix}-path-mode`}>CSV 默认路径保存格式</label>
+                <select
+                  id={`${idPrefix}-path-mode`}
+                  value={pathMode}
+                  onChange={(e) => setPathMode(e.target.value as "relative" | "absolute")}
+                >
                   <option value="relative">相对路径（推荐）</option>
                   <option value="absolute">绝对路径</option>
                 </select>
               </div>
               <div className="field-row">
-                <label>默认监听端口（重启生效，0=自动）</label>
+                <label htmlFor={`${idPrefix}-default-port`}>默认监听端口（重启生效，0=自动）</label>
                 <input
+                  id={`${idPrefix}-default-port`}
                   type="number"
                   min={0}
                   max={65535}
@@ -157,8 +164,9 @@ export const UserPrefsModal: React.FC<UserPrefsModalProps> = ({
 
             <div className="grid-2" style={{ gap: 10, alignItems: "end" }}>
               <div className="field-row">
-                <label>运行日志级别（重启生效）</label>
+                <label htmlFor={`${idPrefix}-log-level`}>运行日志级别（重启生效）</label>
                 <select
+                  id={`${idPrefix}-log-level`}
                   value={logLevel}
                   onChange={(e) => setLogLevel(e.target.value as UserPreferences["server"]["log_level"])}
                 >

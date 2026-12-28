@@ -1,7 +1,7 @@
 /**
  * 全局设备参数配置卡片（基板尺寸、层厚序列、层间等待与高级全局选项）。
  */
-import React from "react";
+import React, { useId } from "react";
 import type { GlobalConfigForm } from "../../types";
 import { DraftNumberInput } from "../DraftNumberInput";
 import { parseFloatListInput } from "./configHelpers";
@@ -46,6 +46,7 @@ export const GlobalConfigCard: React.FC<GlobalConfigCardProps> = ({
   onWaitBeforeDraftChange,
   onUpdateGlobalCfg,
 }) => {
+  const idPrefix = useId();
   const wrapCls = (field: string) => {
     const errKey = `global:0:${field}`;
     const hasErr = fieldErrorMap.has(errKey);
@@ -66,11 +67,12 @@ export const GlobalConfigCard: React.FC<GlobalConfigCardProps> = ({
           }}
           title="Base_plate_size_x：基板 X 尺寸 (mm)"
         >
-          <label className="field-label-row">
+          <label className="field-label-row" htmlFor={`${idPrefix}-base_plate_x_mm`}>
             <span>基板 X (mm)</span>
             <KeyHint csvKey="Base_plate_size_x" />
           </label>
           <DraftNumberInput
+            id={`${idPrefix}-base_plate_x_mm`}
             value={globalCfg.base_plate_x_mm}
             fallback={100}
             min={1}
@@ -85,11 +87,12 @@ export const GlobalConfigCard: React.FC<GlobalConfigCardProps> = ({
           }}
           title="Base_plate_size_y：基板 Y 尺寸 (mm)"
         >
-          <label className="field-label-row">
+          <label className="field-label-row" htmlFor={`${idPrefix}-base_plate_y_mm`}>
             <span>基板 Y (mm)</span>
             <KeyHint csvKey="Base_plate_size_y" />
           </label>
           <DraftNumberInput
+            id={`${idPrefix}-base_plate_y_mm`}
             value={globalCfg.base_plate_y_mm}
             fallback={100}
             min={1}
@@ -104,11 +107,12 @@ export const GlobalConfigCard: React.FC<GlobalConfigCardProps> = ({
           }}
           title="Layer_thickness：名义层厚 (um，支持逗号分隔序列)"
         >
-          <label className="field-label-row">
+          <label className="field-label-row" htmlFor={`${idPrefix}-layer_thickness_um`}>
             <span>名义层厚 (um)</span>
             <KeyHint csvKey="Layer_thickness" />
           </label>
           <input
+            id={`${idPrefix}-layer_thickness_um`}
             type="text"
             className={fieldErrorMap.has("global:0:layer_thickness_um") ? "input-error" : undefined}
             value={layerThicknessDraft}
@@ -127,11 +131,12 @@ export const GlobalConfigCard: React.FC<GlobalConfigCardProps> = ({
           }}
           title="Wait_time_after_layer：每层后等待时间 (s)"
         >
-          <label className="field-label-row">
+          <label className="field-label-row" htmlFor={`${idPrefix}-wait_after_layer_s`}>
             <span>层后等待 (s)</span>
             <KeyHint csvKey="Wait_time_after_layer" />
           </label>
           <input
+            id={`${idPrefix}-wait_after_layer_s`}
             type="text"
             className={fieldErrorMap.has("global:0:wait_after_layer_s") ? "input-error" : undefined}
             value={waitAfterDraft}
@@ -155,11 +160,12 @@ export const GlobalConfigCard: React.FC<GlobalConfigCardProps> = ({
             }}
             title="Wait_time_before_layer：每层前等待时间 (s)"
           >
-            <label className="field-label-row">
+            <label className="field-label-row" htmlFor={`${idPrefix}-wait_before_layer_s`}>
               <span>层前等待 (s)</span>
               <KeyHint csvKey="Wait_time_before_layer" />
             </label>
             <input
+              id={`${idPrefix}-wait_before_layer_s`}
               type="text"
               className={fieldErrorMap.has("global:0:wait_before_layer_s") ? "input-error" : undefined}
               value={waitBeforeDraft}
@@ -178,11 +184,12 @@ export const GlobalConfigCard: React.FC<GlobalConfigCardProps> = ({
             }}
             title="Time_decimal_places：第 6~8 列时间精度小数位 (3~6)"
           >
-            <label className="field-label-row">
+            <label className="field-label-row" htmlFor={`${idPrefix}-time_decimal_places`}>
               <span>时间小数位 (3~6)</span>
               <KeyHint csvKey="Time_decimal_places" />
             </label>
             <DraftNumberInput
+              id={`${idPrefix}-time_decimal_places`}
               value={globalCfg.time_decimal_places}
               fallback={6}
               min={3}
@@ -199,11 +206,12 @@ export const GlobalConfigCard: React.FC<GlobalConfigCardProps> = ({
             }}
             title="Empty_layer_policy：空层保护策略"
           >
-            <label className="field-label-row">
+            <label className="field-label-row" htmlFor={`${idPrefix}-empty_layer_policy`}>
               <span>空层策略</span>
               <KeyHint csvKey="Empty_layer_policy" />
             </label>
             <select
+              id={`${idPrefix}-empty_layer_policy`}
               className={fieldErrorMap.has("global:0:empty_layer_policy") ? "input-error" : undefined}
               value={globalCfg.empty_layer_policy}
               onChange={(e) =>
@@ -223,11 +231,12 @@ export const GlobalConfigCard: React.FC<GlobalConfigCardProps> = ({
             }}
             title="Visualize_max_dpi：离线出图最大 DPI"
           >
-            <label className="field-label-row">
+            <label className="field-label-row" htmlFor={`${idPrefix}-visualize_max_dpi`}>
               <span>离线出图 DPI</span>
               <KeyHint csvKey="Visualize_max_dpi" />
             </label>
             <DraftNumberInput
+              id={`${idPrefix}-visualize_max_dpi`}
               value={globalCfg.visualize_max_dpi}
               fallback={300}
               min={72}

@@ -333,15 +333,20 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
                 const isCol = !!collapsed[g.key];
                 return (
                   <React.Fragment key={g.key}>
-                    <tr
-                      className="matrix-group-row"
-                      onClick={() => setCollapsed((prev) => ({ ...prev, [g.key]: !prev[g.key] }))}
-                    >
+                    <tr className="matrix-group-row">
                       <td colSpan={parts.length + 2}>
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <button
+                          type="button"
+                          className="matrix-group-toggle"
+                          aria-expanded={!isCol}
+                          onClick={() => setCollapsed((prev) => ({ ...prev, [g.key]: !prev[g.key] }))}
+                        >
                           {isCol ? <IconChevronRight size={13} /> : <IconChevronDown size={13} />}
-                          {g.label} ({rows.length} 项) — <span style={{ fontWeight: 400, color: "var(--text-muted)" }}>{g.description}</span>
-                        </span>
+                          <span>
+                            {g.label} ({rows.length} 项) —{" "}
+                            <span style={{ fontWeight: 400, color: "var(--text-muted)" }}>{g.description}</span>
+                          </span>
+                        </button>
                       </td>
                     </tr>
                     {!isCol &&
@@ -368,6 +373,7 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
                             <td className="matrix-sticky-ops">
                               <div style={{ display: "flex", gap: 4 }}>
                                 <button
+                                  type="button"
                                   className="btn"
                                   style={{ padding: "2px 6px", fontSize: 11 }}
                                   disabled={parts.length <= 1}
@@ -377,6 +383,7 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
                                   同步 P1
                                 </button>
                                 <button
+                                  type="button"
                                   className="btn"
                                   style={{ padding: "2px 6px", fontSize: 11 }}
                                   disabled={!canRamp || parts.length <= 1}

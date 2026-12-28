@@ -4,6 +4,7 @@
 import React, { useEffect, useRef, useState } from "react";
 
 export interface DraftNumberInputProps {
+  id?: string;
   value: number;
   fallback: number;
   onCommit: (val: number) => void;
@@ -20,6 +21,7 @@ export interface DraftNumberInputProps {
 }
 
 export const DraftNumberInput: React.FC<DraftNumberInputProps> = ({
+  id,
   value,
   fallback,
   onCommit,
@@ -53,6 +55,7 @@ export const DraftNumberInput: React.FC<DraftNumberInputProps> = ({
 
   return (
     <input
+      id={id}
       type="text"
       inputMode={integer ? "numeric" : "decimal"}
       disabled={disabled}

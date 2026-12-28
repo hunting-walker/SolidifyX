@@ -47,8 +47,13 @@ export const LogStatusDrawer: React.FC<LogStatusDrawerProps> = ({
           }}
         />
       )}
-      <div className="drawer-header" onClick={onToggleOpen}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1 }}>
+      <div className="drawer-header">
+        <button
+          type="button"
+          className="drawer-toggle-btn"
+          aria-expanded={drawerOpen}
+          onClick={onToggleOpen}
+        >
           <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600, fontSize: 12, whiteSpace: "nowrap" }}>
             {drawerOpen ? <IconChevronDown size={13} /> : <IconChevronUp size={13} />}
             运行日志
@@ -63,8 +68,8 @@ export const LogStatusDrawer: React.FC<LogStatusDrawerProps> = ({
               ? `[${lastLog.ts}] [${lastLog.level}] ${lastLog.message}`
               : "就绪 · 使用方向键切换层 · 点击轨迹查看详情"}
           </span>
-        </div>
-        <div className="toolbar-group" onClick={(e) => e.stopPropagation()}>
+        </button>
+        <div className="toolbar-group">
           {(
             [
               ["ALL", "全部"],
@@ -74,6 +79,7 @@ export const LogStatusDrawer: React.FC<LogStatusDrawerProps> = ({
           ).map(([lvl, label]) => (
             <button
               key={lvl}
+              type="button"
               className={`btn ${logFilter === lvl ? "primary" : ""}`}
               style={{ padding: "1px 7px", fontSize: 11 }}
               onClick={() => onLogFilterChange(lvl)}
@@ -81,10 +87,10 @@ export const LogStatusDrawer: React.FC<LogStatusDrawerProps> = ({
               {label}
             </button>
           ))}
-          <button className="btn" style={{ padding: "1px 7px", fontSize: 11 }} onClick={onClearLogs}>
+          <button type="button" className="btn" style={{ padding: "1px 7px", fontSize: 11 }} onClick={onClearLogs}>
             清空
           </button>
-          <button className="btn" style={{ padding: "1px 7px", fontSize: 11 }} onClick={onToggleOpen}>
+          <button type="button" className="btn" style={{ padding: "1px 7px", fontSize: 11 }} onClick={onToggleOpen}>
             {drawerOpen ? "收起" : "展开"}
           </button>
         </div>

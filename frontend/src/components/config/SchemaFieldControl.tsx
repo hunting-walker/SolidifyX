@@ -1,7 +1,7 @@
 /**
  * 配置编辑器单字段动态控件渲染器（依据后端 Schema 渲染开关/枚举/数值/序列列表/文件路径拾取与校验高亮）。
  */
-import React from "react";
+import React, { useId } from "react";
 import type { CliInspectResponse, ConfigFieldSchema, PartConfigForm } from "../../types";
 import { DraftNumberInput } from "../DraftNumberInput";
 import type { FsPickerMode } from "../FsPickerModal";
@@ -45,6 +45,7 @@ export const SchemaFieldControl: React.FC<SchemaFieldControlProps> = ({
   onUpdatePart,
   onOpenPicker,
 }) => {
+  const controlId = useId();
   const rec = part as unknown as Record<string, unknown>;
   const rawVal = rec[f.field];
   const wrapClass = `field-row schema-field ${errMsg ? "has-err" : ""} ${isFlash ? "flash-field" : ""}`;
@@ -56,10 +57,10 @@ export const SchemaFieldControl: React.FC<SchemaFieldControlProps> = ({
     const isX = f.field === "spot_offset_x_mm";
     return (
       <div key={f.field} className={wrapClass} ref={setRef} title={`${f.csv_key}：${f.description}`}>
-        <label className="field-label-row">
-          <span>
+        <div className="field-label-row">
+          <label htmlFor={controlId}>
             {f.label} ({f.unit || "mm"}) <span className="csv-key-hint">{f.csv_key}</span>
-          </span>
+          </label>
           {isX && (
             <label className="check-label" style={{ fontSize: 10 }}>
               <input
@@ -70,8 +71,9 @@ export const SchemaFieldControl: React.FC<SchemaFieldControlProps> = ({
               锁定 X=Y
             </label>
           )}
-        </label>
+        </div>
         <DraftNumberInput
+          id={controlId}
           syncKey={activeIdx}
           value={Number(rawVal) || 0.05}
           fallback={0.05}
@@ -94,13 +96,14 @@ export const SchemaFieldControl: React.FC<SchemaFieldControlProps> = ({
   if (f.field === "spot_dwell_time_s") {
     return (
       <div key={f.field} className={wrapClass} ref={setRef} title={`${f.csv_key}：${f.description}`}>
-        <label className="field-label-row">
+        <label className="field-label-row" htmlFor={controlId}>
           <span>
             {f.label} {f.unit ? `(${f.unit})` : ""}
           </span>
           <span className="csv-key-hint">{f.csv_key}</span>
         </label>
         <input
+          id={controlId}
           type="text"
           className={errMsg ? "input-error" : undefined}
           value={spotDwellDraft}
@@ -125,11 +128,12 @@ export const SchemaFieldControl: React.FC<SchemaFieldControlProps> = ({
         ref={setRef}
         title={`${f.csv_key}：${f.description}`}
       >
-        <label className="field-label-row">
+        <label className="field-label-row" htmlFor={controlId}>
           <span>{f.label}</span>
           <span className="csv-key-hint">{f.csv_key}</span>
         </label>
         <input
+          id={controlId}
           type="text"
           placeholder="如 2,3"
           className={errMsg ? "input-error" : undefined}
@@ -185,12 +189,13 @@ export const SchemaFieldControl: React.FC<SchemaFieldControlProps> = ({
         ref={setRef}
         title={`${f.csv_key}：${f.description}`}
       >
-        <label className="field-label-row">
+        <label className="field-label-row" htmlFor={controlId}>
           <span>{f.label}</span>
           <span className="csv-key-hint">{f.csv_key}</span>
         </label>
         <div className="input-group">
           <input
+            id={controlId}
             type="text"
             className={errMsg ? "input-error" : undefined}
             value={String(rawVal ?? "")}
@@ -234,11 +239,12 @@ export const SchemaFieldControl: React.FC<SchemaFieldControlProps> = ({
     const isNum = typeof f.options[0]?.value === "number";
     return (
       <div key={f.field} className={wrapClass} ref={setRef} title={`${f.csv_key}：${f.description}`}>
-        <label className="field-label-row">
+        <label className="field-label-row" htmlFor={controlId}>
           <span>{f.label}</span>
           <span className="csv-key-hint">{f.csv_key}</span>
         </label>
         <select
+          id={controlId}
           className={errMsg ? "input-error" : undefined}
           value={String(rawVal ?? "")}
           onChange={(e) =>
@@ -265,7 +271,7 @@ export const SchemaFieldControl: React.FC<SchemaFieldControlProps> = ({
       part.coordinate_mode === "keep_magics";
     return (
       <div key={f.field} className={wrapClass} ref={setRef} title={`${f.csv_key}：${f.description}`}>
-        <label className="field-label-row">
+        <label className="field-label-row" htmlFor={controlId}>
           <span>
             {f.label}
             {f.unit ? ` (${f.unit})` : ""}
@@ -273,6 +279,7 @@ export const SchemaFieldControl: React.FC<SchemaFieldControlProps> = ({
           <span className="csv-key-hint">{f.csv_key}</span>
         </label>
         <DraftNumberInput
+          id={controlId}
           syncKey={`${activeIdx}-${part.cx_mm}-${part.cy_mm}`}
           value={Number.isFinite(numVal) ? numVal : 0}
           fallback={f.min ?? 0}
@@ -289,7 +296,7 @@ export const SchemaFieldControl: React.FC<SchemaFieldControlProps> = ({
 
   return (
     <div key={f.field} className={wrapClass} ref={setRef} title={`${f.csv_key}：${f.description}`}>
-      <label className="field-label-row">
+      <label className="field-label-row" htmlFor={controlId}>
         <span>
           {f.label}
           {f.unit ? ` (${f.unit})` : ""}
@@ -297,6 +304,7 @@ export const SchemaFieldControl: React.FC<SchemaFieldControlProps> = ({
         <span className="csv-key-hint">{f.csv_key}</span>
       </label>
       <input
+        id={controlId}
         type="text"
         className={errMsg ? "input-error" : undefined}
         value={String(rawVal ?? "")}

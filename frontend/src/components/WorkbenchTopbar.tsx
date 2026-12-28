@@ -59,15 +59,15 @@ export const WorkbenchTopbar: React.FC<WorkbenchTopbarProps> = ({
 
       <div className="toolbar-group">
         <div className="seg-btn">
-          <button className={viewMode === "2d" ? "active" : ""} onClick={() => onViewModeChange("2d")}>
+          <button type="button" className={viewMode === "2d" ? "active" : ""} onClick={() => onViewModeChange("2d")}>
             2D 视图
           </button>
-          <button className={viewMode === "3d" ? "active" : ""} onClick={() => onViewModeChange("3d")}>
+          <button type="button" className={viewMode === "3d" ? "active" : ""} onClick={() => onViewModeChange("3d")}>
             3D 视图
           </button>
         </div>
 
-        <button className="btn primary" disabled={building} onClick={onStartBuild}>
+        <button type="button" className="btn primary" disabled={building} onClick={onStartBuild}>
           <IconPlay size={13} />
           {building
             ? buildProgress
@@ -76,12 +76,13 @@ export const WorkbenchTopbar: React.FC<WorkbenchTopbarProps> = ({
             : "开始编译"}
         </button>
 
-        <button className="btn" onClick={onOpenPrefs} title="打开工作台偏好设置 (~/.solidifyx)">
+        <button type="button" className="btn" onClick={onOpenPrefs} title="打开工作台偏好设置 (~/.solidifyx)">
           <IconSliders size={13} />
           偏好
         </button>
 
         <button
+          type="button"
           className="btn"
           disabled={shuttingDown}
           onClick={onRequestShutdown}

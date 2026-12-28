@@ -1,7 +1,7 @@
 /**
  * 左侧工程管理侧边栏：向导创建、CSV/工程打开、编译参数开关、排布预览与最近打开列表。
  */
-import React from "react";
+import React, { useId } from "react";
 import type { ProjectOpenResponse, RecentState } from "../types";
 import { IconBox, IconClose, IconFile, IconFolder, IconPlus, IconSliders } from "./Icons";
 
@@ -62,6 +62,7 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
   onRemoveRecent,
   onClearRecent,
 }) => {
+  const idPrefix = useId();
   const hasRecent = Boolean(recent && (recent.projects.length > 0 || recent.csvs.length > 0));
   return (
     <aside className="sidebar" style={{ width }}>
@@ -100,10 +101,10 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
         </div>
 
         <div className="field-row">
-          <label>配置文件 (.csv)</label>
+          <label htmlFor={`${idPrefix}-csv-path`}>配置文件 (.csv)</label>
           <div className="input-group">
-            <input type="text" value={csvPath} onChange={(e) => onCsvPathChange(e.target.value)} />
-            <button className="btn" onClick={onPickCsv}>
+            <input id={`${idPrefix}-csv-path`} type="text" value={csvPath} onChange={(e) => onCsvPathChange(e.target.value)} />
+            <button type="button" className="btn" onClick={onPickCsv}>
               <IconFolder size={13} /> 浏览
             </button>
           </div>
@@ -111,12 +112,13 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
 
         <div className="grid-2">
           <div className="field-row">
-            <label>输出目录</label>
-            <input type="text" value={outputRoot} onChange={(e) => onOutputRootChange(e.target.value)} />
+            <label htmlFor={`${idPrefix}-output-root`}>输出目录</label>
+            <input id={`${idPrefix}-output-root`} type="text" value={outputRoot} onChange={(e) => onOutputRootChange(e.target.value)} />
           </div>
           <div className="field-row">
-            <label>工程名称（可选）</label>
+            <label htmlFor={`${idPrefix}-project-name`}>工程名称（可选）</label>
             <input
+              id={`${idPrefix}-project-name`}
               type="text"
               placeholder="默认取 CSV 名"
               value={projectName}
