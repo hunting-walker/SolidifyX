@@ -153,7 +153,12 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
               type="text"
               value={pathInput}
               onChange={(e) => setPathInput(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && void browse(pathInput, true)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter") return;
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                e.preventDefault();
+                void browse(pathInput, true);
+              }}
             />
             <button className="btn" onClick={() => void browse(pathInput, true)}>
               跳转
@@ -264,7 +269,12 @@ export const FsPickerModal: React.FC<FsPickerModalProps> = ({
               type="text"
               value={saveFileName}
               onChange={(e) => setSaveFileName(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && handleSaveHere()}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter") return;
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                e.preventDefault();
+                handleSaveHere();
+              }}
             />
             <button className="btn primary" style={{ whiteSpace: "nowrap" }} onClick={handleSaveHere}>
               保存至此目录

@@ -142,8 +142,13 @@ export const ViewportRoiVertexOverlay: React.FC<ViewportRoiVertexOverlayProps> =
                 value={editX}
                 onChange={(e) => setEditX(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") commitDraft();
-                  if (e.key === "Escape") onSelectVertex(null);
+                  if (e.key === "Enter") {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    e.preventDefault();
+                    commitDraft();
+                  } else if (e.key === "Escape") {
+                    onSelectVertex(null);
+                  }
                 }}
               />
             </label>
@@ -155,8 +160,13 @@ export const ViewportRoiVertexOverlay: React.FC<ViewportRoiVertexOverlayProps> =
                 value={editY}
                 onChange={(e) => setEditY(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") commitDraft();
-                  if (e.key === "Escape") onSelectVertex(null);
+                  if (e.key === "Enter") {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    e.preventDefault();
+                    commitDraft();
+                  } else if (e.key === "Escape") {
+                    onSelectVertex(null);
+                  }
                 }}
               />
             </label>

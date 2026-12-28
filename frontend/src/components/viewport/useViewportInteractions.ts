@@ -214,7 +214,7 @@ export function useViewportInteractions(p: UseViewportInteractionsParams) {
           const pend = pendingDragsRef.current.get(partId);
           return pend ? { dx: pend.curCx - pend.origCx, dy: pend.curCy - pend.origCy } : { dx: 0, dy: 0 };
         };
-        const hitPart = [...p.layoutPreview.parts].reverse().find((pt) => {
+        const hitPart = p.layoutPreview.parts.findLast((pt) => {
           const { dx, dy } = getOffset(pt.part_id);
           return pointInLayoutPart(hitPt.x - dx, hitPt.y - dy, pt);
         });

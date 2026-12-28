@@ -143,7 +143,12 @@ export const UserPresetBar: React.FC<UserPresetBarProps> = ({
             value={labelDraft}
             maxLength={80}
             onChange={(e) => setLabelDraft(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && void submitSave()}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter") return;
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              e.preventDefault();
+              void submitSave();
+            }}
           />
           <input
             type="text"

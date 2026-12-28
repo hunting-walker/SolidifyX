@@ -1,4 +1,9 @@
 :root {
+  color-scheme: dark;
+  --scrollbar-thumb: rgba(255, 255, 255, 0.34);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.5);
+  --scrollbar-track: transparent;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   --bg-app: #111214;
   --bg-canvas: #0e1012;
   --bg-panel: #18191c;
@@ -52,23 +57,33 @@ code, .code-pill {
   color: #e2e8f0;
 }
 
-/* Custom dark industrial scrollbars */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+/* Standard dark industrial scrollbars with WebKit fallback */
+* {
+  scrollbar-width: thin;
 }
 
-::-webkit-scrollbar-track {
-  background: transparent;
-}
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
 
-::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
-  border-radius: 3px;
-}
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
 
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.28);
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 3px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+  }
 }
 
 :focus-visible {
@@ -324,6 +339,22 @@ input[type="range"] {
 input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid #18191c;
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.45);
+  cursor: pointer;
+}
+
+input[type="range"]::-moz-range-track {
+  height: 4px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 2px;
+}
+
+input[type="range"]::-moz-range-thumb {
   width: 13px;
   height: 13px;
   border-radius: 50%;
@@ -798,11 +829,11 @@ input[type="checkbox"] {
 }
 
 .chip-btn {
-  background: var(--bg-input);
+  background: var(--bg-card);
   border: 1px solid var(--border-bright);
   color: var(--text-main);
-  border-radius: 4px;
-  padding: 2px 7px;
+  border-radius: 999px;
+  padding: 2px 8px;
   font-size: 11px;
   font-family: var(--font-mono);
   cursor: pointer;
@@ -811,6 +842,12 @@ input[type="checkbox"] {
 .chip-btn:hover {
   border-color: #38bdf8;
   color: #e0f2fe;
+}
+
+.chip-btn.active {
+  border-color: var(--accent);
+  background: rgba(245, 158, 11, 0.2);
+  color: #fde68a;
 }
 
 .rule-history-row {
@@ -969,22 +1006,6 @@ input[type="checkbox"] {
   background: rgba(239, 68, 68, 0.12);
   border: 1px solid rgba(239, 68, 68, 0.45);
   color: #fca5a5;
-}
-
-.chip-btn {
-  border: 1px solid var(--border-bright);
-  background: var(--bg-card);
-  color: var(--text-main);
-  border-radius: 999px;
-  padding: 2px 8px;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.chip-btn.active {
-  border-color: var(--accent);
-  background: rgba(245, 158, 11, 0.2);
-  color: #fde68a;
 }
 
 /* Schema Tabs, Validation Bar, Matrix Modal & 2D Layout Overlay */

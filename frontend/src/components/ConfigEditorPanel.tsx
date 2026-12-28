@@ -184,8 +184,8 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
     const applyDiskBaseline = (nextPath: string, gcfg: GlobalConfigForm, partsList: PartConfigForm[]) => {
       setDiskSnapshot({
         csvPath: nextPath,
-        globalCfg: JSON.parse(JSON.stringify(gcfg)) as GlobalConfigForm,
-        parts: JSON.parse(JSON.stringify(partsList)) as PartConfigForm[],
+        globalCfg: structuredClone(gcfg),
+        parts: structuredClone(partsList),
       });
     };
 
@@ -320,8 +320,8 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
 
     const handleRevertToDisk = () => {
       if (!diskSnapshot) return;
-      const restoredGlobal = JSON.parse(JSON.stringify(diskSnapshot.globalCfg)) as GlobalConfigForm;
-      const restoredParts = JSON.parse(JSON.stringify(diskSnapshot.parts)) as PartConfigForm[];
+      const restoredGlobal = structuredClone(diskSnapshot.globalCfg);
+      const restoredParts = structuredClone(diskSnapshot.parts);
       skipNextDebounceRef.current = true;
       setCsvPath(diskSnapshot.csvPath);
       setGlobalCfg(restoredGlobal);
