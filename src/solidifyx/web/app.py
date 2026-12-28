@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -29,6 +29,7 @@ from ..user.user_store import (
 )
 from ..version_info import get_app_title, get_display_version, get_resource_root
 from .jobs import BuildJobManager, TooManyJobsError, iter_sse_events_async
+from .layer_cache import encode_compact_layers_binary
 from .routes_stage2 import build_stage2_router
 from .routes_user import build_user_router
 from .security import (
@@ -251,8 +252,12 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
         include_disabled: bool = Query(default=False),
         lower_contour_only: bool = Query(default=False),
         active_layer: Optional[int] = Query(default=None, ge=1),
-    ) -> Dict[str, Any]:
+        format: str = Query(default="json"),
+    ) -> Any:
         try:
+            fmt = (format or "json").strip().lower()
+            if fmt not in ("json", "bin"):
+                raise ValueError(f"不支持的 format 参数 '{format}'，仅允许 'json' 或 'bin'。")
             if (layer_start is None) != (layer_end is None):
                 raise ValueError("layer_start 与 layer_end 必须同时提供或同时省略。")
             safe_dir = validate_local_path_safe(project_dir)
@@ -281,7 +286,7 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
                     raise ValueError(
                         f"单次请求切片总数 {len(target_parts)}x{len(target_layers)} 超过上限 {MAX_LAYER_SLICE_BUDGET}。"
                     )
-                return load_compact_layers(
+                payload = load_compact_layers(
                     summary["project_dir"],
                     target_parts,
                     target_layers,
@@ -290,6 +295,12 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
                     lower_contour_only=lower_contour_only,
                     active_layer=eff_active,
                 )
+                if fmt == "bin":
+                    return Response(
+                        content=encode_compact_layers_binary(payload),
+                        media_type="application/octet-stream",
+                    )
+                return payload
         except Exception as exc:
             raise _to_http_exception(exc) from exc
 

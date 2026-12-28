@@ -136,10 +136,10 @@ export interface LayerSliceCompact {
   cy_mm: number;
   source: string;
   count: number;
-  coords: number[];
-  params: number[];
-  meta: number[];
-  flags?: number[];
+  coords: number[] | Float32Array;
+  params: number[] | Float32Array;
+  meta: number[] | Int32Array;
+  flags?: number[] | Uint8Array;
 }
 
 export interface LayerQueryResponse {

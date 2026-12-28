@@ -19,20 +19,11 @@ from ..models import GlobalConfig, PartConfig, ScanVector
 from ..planner.optimizer import compute_total_jump_distance_mm
 from ..engine.project_replan import check_project_replan_capability
 from ..user.user_store import load_user_preferences
-from ..engine.vector_io import import_machine_txt_to_vectors, load_edited_vectors_csv
 from ..version_info import get_resource_root
+from .layer_cache import CODE_TO_ZONE, ZONE_CODES, read_layer_packed_cached
 
 # 轨迹分区名称与前端 Compact TypedArray 整型编码的双向映射（须与前端 types.ts 一致）
 _TXT_LAYER_RE = re.compile(r"^laser_1_part_(\d+)_layer_(\d+)\.txt$")
-ZONE_CODES: Dict[str, int] = {
-    "contour": 0,
-    "core": 1,
-    "downskin": 2,
-    "upskin": 3,
-    "thinwall": 4,
-    "support": 5,
-}
-CODE_TO_ZONE: List[str] = ["contour", "core", "downskin", "upskin", "thinwall", "support"]
 
 
 def _is_compiled_project_dir(path: str) -> bool:
@@ -302,7 +293,7 @@ def load_compact_layers(
     lower_contour_only: bool = False,
     active_layer: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """读取并序列化零抽稀紧凑分层轨迹包（TypedArray 友好，保留完整几何与工艺参数）。"""
+    """读取并序列化零抽稀紧凑分层轨迹包（基于 mtime-LRU 缓存与高速下标解析）。"""
     proj_meta = summary if summary is not None else load_project_manifest_light(project_dir)
     manifest = proj_meta["manifest"]
     parts_meta = manifest.get("parts", {})
@@ -310,7 +301,7 @@ def load_compact_layers(
     eff_active = active_layer if active_layer is not None else (max(layers) if (lower_contour_only and layers) else None)
 
     slices: List[Dict[str, Any]] = []
-    zone_counts: Dict[str, int] = {z: 0 for z in CODE_TO_ZONE}
+    zone_totals = [0] * len(CODE_TO_ZONE)
     total_lines = 0
     total_spots = 0
     total_disabled = 0
@@ -324,68 +315,47 @@ def load_compact_layers(
         cx = float(pmeta.get("cx_mm", 0.0))
         cy = float(pmeta.get("cy_mm", 0.0))
         for lyr in layers:
-            vecs, source = _read_single_layer_vectors(
-                proj_meta["project_dir"], pid, lyr, include_disabled=include_disabled
+            want_contour = bool(lower_contour_only and eff_active is not None and lyr != eff_active)
+            packed = read_layer_packed_cached(
+                proj_meta["project_dir"],
+                pid,
+                lyr,
+                include_disabled=include_disabled,
+                contour_only=want_contour,
             )
-            if lower_contour_only and eff_active is not None and lyr != eff_active and source == "csv":
-                vecs = [v for v in vecs if v.zone in ("contour", "support")]
-            if not vecs:
+            if packed["count"] == 0:
                 continue
             z_mm = float(layer_z_map.get(str(lyr), round(lyr * 0.030, 4)))
-            coords: List[float] = []
-            params: List[float] = []
-            meta: List[int] = []
-            flags: List[int] = []
-
-            for v in vecs:
-                x1, y1, x2, y2 = v.effective_endpoints()
-                coords.extend([round(x1, 4), round(y1, 4), round(x2, 4), round(y2, 4)])
-                params.extend([
-                    round(float(v.power_w), 3),
-                    round(float(v.speed_or_dwell), 6),
-                    round(float(v.before_wait_s), 6),
-                    round(float(v.after_wait_s), 6),
-                ])
-                z_code = ZONE_CODES.get(v.zone, 1)
-                meta.extend([
-                    int(v.vec_id),
-                    int(v.exec_order),
-                    z_code,
-                    1 if v.is_spot else 0,
-                    int(v.island_id),
-                    int(v.round_id),
-                ])
-                flags.append((1 if v.enabled else 0) | (2 if v.reverse_dir else 0))
-
-                if not v.enabled:
-                    total_disabled += 1
-                    continue
-
-                zone_counts[CODE_TO_ZONE[z_code]] += 1
-                p_min = min(p_min, v.power_w)
-                p_max = max(p_max, v.power_w)
-                if v.is_spot:
-                    total_spots += 1
-                    dw_min = min(dw_min, v.speed_or_dwell)
-                    dw_max = max(dw_max, v.speed_or_dwell)
-                else:
-                    total_lines += 1
-                    spd_min = min(spd_min, v.speed_or_dwell)
-                    spd_max = max(spd_max, v.speed_or_dwell)
-
-            total_jump_mm += compute_total_jump_distance_mm([v for v in vecs if v.enabled])
+            for zi, zc in enumerate(packed["zone_counts"]):
+                zone_totals[zi] += zc
+            total_lines += packed["line_vectors"]
+            total_spots += packed["spot_vectors"]
+            total_disabled += packed["disabled_vectors"]
+            total_jump_mm += packed["jump_mm"]
+            if packed["p_min"] < p_min:
+                p_min = packed["p_min"]
+            if packed["p_max"] > p_max:
+                p_max = packed["p_max"]
+            if packed["spd_min"] < spd_min:
+                spd_min = packed["spd_min"]
+            if packed["spd_max"] > spd_max:
+                spd_max = packed["spd_max"]
+            if packed["dw_min"] < dw_min:
+                dw_min = packed["dw_min"]
+            if packed["dw_max"] > dw_max:
+                dw_max = packed["dw_max"]
             slices.append({
                 "part_id": pid,
                 "layer_num": lyr,
                 "z_mm": z_mm,
                 "cx_mm": cx,
                 "cy_mm": cy,
-                "source": source,
-                "count": len(vecs),
-                "coords": coords,
-                "params": params,
-                "meta": meta,
-                "flags": flags,
+                "source": packed["source"],
+                "count": packed["count"],
+                "coords": packed["coords"],
+                "params": packed["params"],
+                "meta": packed["meta"],
+                "flags": packed["flags"],
             })
 
     return {
@@ -398,7 +368,7 @@ def load_compact_layers(
             "spot_vectors": total_spots,
             "disabled_vectors": total_disabled,
             "total_jump_mm": round(total_jump_mm, 3),
-            "zone_counts": zone_counts,
+            "zone_counts": {CODE_TO_ZONE[i]: zone_totals[i] for i in range(len(CODE_TO_ZONE))},
             "power_range": [0.0 if not math.isfinite(p_min) else round(p_min, 3), 0.0 if not math.isfinite(p_max) else round(p_max, 3)],
             "speed_range": [0.0 if not math.isfinite(spd_min) else round(spd_min, 3), 0.0 if not math.isfinite(spd_max) else round(spd_max, 3)],
             "dwell_range": [0.0 if not math.isfinite(dw_min) else round(dw_min, 6), 0.0 if not math.isfinite(dw_max) else round(dw_max, 6)],

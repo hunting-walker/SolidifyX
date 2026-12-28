@@ -189,6 +189,52 @@ def test_web_api_end_to_end_sse_build_open_and_layer_fallback(tmp_path: Path) ->
     txt2_cnt = len(import_machine_txt_to_vectors(os.path.join(proj_dir, "laser1", "laser_1_part_1_layer_2.txt")))
     assert l2_data["slices"][1]["count"] == txt2_cnt
 
+    # 6) SFX1 二进制传输帧与 JSON 一致，且修改 CSV 后 mtime-LRU 自动失效返回新值
+    import struct
+    import numpy as np
+    bin_res = client.get(
+        "/api/project/layer",
+        params={"project_dir": proj_dir, "part_id": 1, "layer_num": 2, "include_prev": True, "format": "bin"},
+    )
+    assert bin_res.status_code == 200
+    assert bin_res.headers.get("content-type", "").startswith("application/octet-stream")
+    raw_bin = bin_res.content
+    assert raw_bin[:4] == b"SFX1"
+    hdr_len = struct.unpack_from("<I", raw_bin, 4)[0]
+    hdr = json.loads(raw_bin[8 : 8 + hdr_len].decode("utf-8"))
+    assert hdr["stats"] == l2_data["stats"]
+    assert len(hdr["slices"]) == len(l2_data["slices"])
+    off = 8 + hdr_len + (-(8 + hdr_len) % 4)
+    for meta_sl, json_sl in zip(hdr["slices"], l2_data["slices"]):
+        cnt = meta_sl["count"]
+        coords = np.frombuffer(raw_bin, dtype="<f4", count=cnt * 4, offset=off).tolist()
+        off += cnt * 16
+        params_arr = np.frombuffer(raw_bin, dtype="<f4", count=cnt * 4, offset=off).tolist()
+        off += cnt * 16
+        meta_arr = np.frombuffer(raw_bin, dtype="<i4", count=cnt * 6, offset=off).tolist()
+        off += cnt * 24
+        flags_arr = np.frombuffer(raw_bin, dtype=np.uint8, count=cnt, offset=off).tolist()
+        off += cnt + ((-cnt) % 4)
+        assert np.allclose(coords, json_sl["coords"], atol=1e-4)
+        assert np.allclose(params_arr, json_sl["params"], atol=1e-4)
+        assert meta_arr == json_sl["meta"]
+        assert flags_arr == json_sl["flags"]
+    assert off == len(raw_bin)
+    assert client.get("/api/project/layer", params={"project_dir": proj_dir, "part_id": 1, "layer_num": 1, "format": "xml"}).status_code == 400
+
+    # 修改 Layer 1 CSV 功率并更新 mtime/size，验证 LRU 自动失效
+    csv1 = Path(proj_dir) / "EditableVectors" / "part_1_layer_1_vectors.csv"
+    txt_csv1 = csv1.read_text(encoding="utf-8-sig")
+    rows_csv1 = txt_csv1.splitlines()
+    hdr_cols = rows_csv1[0].split(",")
+    pw_idx = hdr_cols.index("power_w")
+    row1_cols = rows_csv1[1].split(",")
+    row1_cols[pw_idx] = "234.500"
+    rows_csv1[1] = ",".join(row1_cols)
+    csv1.write_text("\n".join(rows_csv1) + "\n", encoding="utf-8-sig")
+    l1_after = client.get("/api/project/layer", params={"project_dir": proj_dir, "part_id": 1, "layer_num": 1}).json()
+    assert abs(l1_after["slices"][0]["params"][0] - 234.5) < 1e-3
+
 
 def test_version_info_release_hash_and_dirty_matrix(tmp_path: Path) -> None:
     """验证版本号解析：未提交 dirty、非 release 附带短 hash+dirty、精确 tag 为纯版本号。"""

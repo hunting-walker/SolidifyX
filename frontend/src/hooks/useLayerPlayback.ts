@@ -6,10 +6,79 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { fetchLayerData } from "../api";
-import type { LayerQueryResponse, ProjectOpenResponse, RoiDrawTool, StackMode } from "../types";
+import type { LayerQueryResponse, LayerSliceCompact, ProjectOpenResponse, RoiDrawTool, StackMode, ZoneKey } from "../types";
 
 /** 单次分层查询允许的最大层跨度上限（与后端 MAX_LAYER_QUERY_SPAN 保持一致）。 */
 export const MAX_LAYER_QUERY_SPAN = 50;
+const MAX_CLIENT_SLICE_CACHE = 200;
+
+function assembleLayerResponse(
+  projectDir: string,
+  zoneLabels: ZoneKey[],
+  slices: LayerSliceCompact[]
+): LayerQueryResponse {
+  const zoneCounts: Record<ZoneKey, number> = {
+    contour: 0, core: 0, downskin: 0, upskin: 0, thinwall: 0, support: 0,
+  };
+  let lineCnt = 0;
+  let spotCnt = 0;
+  let disabledCnt = 0;
+  let jumpMm = 0;
+  let pMin = Infinity, pMax = -Infinity;
+  let spdMin = Infinity, spdMax = -Infinity;
+  let dwMin = Infinity, dwMax = -Infinity;
+
+  for (const sl of slices) {
+    let hasPrev = false;
+    let prevEx = 0, prevEy = 0;
+    for (let i = 0; i < sl.count; i++) {
+      const cBase = i * 4;
+      const mBase = i * 6;
+      const flag = sl.flags ? sl.flags[i] : 1;
+      if ((flag & 1) === 0) {
+        disabledCnt++;
+        continue;
+      }
+      const x1 = sl.coords[cBase], y1 = sl.coords[cBase + 1];
+      const x2 = sl.coords[cBase + 2], y2 = sl.coords[cBase + 3];
+      if (hasPrev) jumpMm += Math.hypot(x1 - prevEx, y1 - prevEy);
+      prevEx = x2; prevEy = y2; hasPrev = true;
+
+      const zKey = zoneLabels[sl.meta[mBase + 2]] || "core";
+      zoneCounts[zKey] = (zoneCounts[zKey] || 0) + 1;
+      const pw = sl.params[cBase];
+      const sd = sl.params[cBase + 1];
+      if (pw < pMin) pMin = pw;
+      if (pw > pMax) pMax = pw;
+      if (sl.meta[mBase + 3] === 1) {
+        spotCnt++;
+        if (sd < dwMin) dwMin = sd;
+        if (sd > dwMax) dwMax = sd;
+      } else {
+        lineCnt++;
+        if (sd < spdMin) spdMin = sd;
+        if (sd > spdMax) spdMax = sd;
+      }
+    }
+  }
+
+  return {
+    project_dir: projectDir,
+    zone_labels: zoneLabels,
+    slices,
+    stats: {
+      total_vectors: lineCnt + spotCnt,
+      line_vectors: lineCnt,
+      spot_vectors: spotCnt,
+      disabled_vectors: disabledCnt,
+      total_jump_mm: Math.round(jumpMm * 1000) / 1000,
+      zone_counts: zoneCounts,
+      power_range: [Number.isFinite(pMin) ? Math.round(pMin * 1000) / 1000 : 0, Number.isFinite(pMax) ? Math.round(pMax * 1000) / 1000 : 0],
+      speed_range: [Number.isFinite(spdMin) ? Math.round(spdMin * 1000) / 1000 : 0, Number.isFinite(spdMax) ? Math.round(spdMax * 1000) / 1000 : 0],
+      dwell_range: [Number.isFinite(dwMin) ? Math.round(dwMin * 1e6) / 1e6 : 0, Number.isFinite(dwMax) ? Math.round(dwMax * 1e6) / 1e6 : 0],
+    },
+  };
+}
 
 interface UseLayerPlaybackParams {
   project: ProjectOpenResponse | null;
@@ -44,6 +113,11 @@ export function useLayerPlayback(p: UseLayerPlaybackParams) {
   liveRatioRef.current = playbackRatio;
   const onLiveRatioRef = useRef(p.onLivePlaybackRatio);
   onLiveRatioRef.current = p.onLivePlaybackRatio;
+  const sliceCacheRef = useRef<{
+    scope: string;
+    zoneLabels: ZoneKey[];
+    map: Map<string, LayerSliceCompact[]>;
+  }>({ scope: "", zoneLabels: ["contour", "core", "downskin", "upskin", "thinwall", "support"], map: new Map() });
 
   const fetchLowerContourOnly = p.stackMode === "cutaway3d" && p.lowerContourOnly;
   const totalLayers = Math.max(1, p.project?.manifest.total_layers || 1);
@@ -72,6 +146,8 @@ export function useLayerPlayback(p: UseLayerPlaybackParams) {
     setPlaying(false);
     setPlayAllLayers(false);
     setLoadedLayerKey("");
+    sliceCacheRef.current.scope = "";
+    sliceCacheRef.current.map.clear();
   };
 
   const handleUserActiveLayerChange = (nextLayer: number) => {
@@ -150,7 +226,79 @@ export function useLayerPlayback(p: UseLayerPlaybackParams) {
             };
 
     const delayMs = playAllLayersRef.current ? 0 : p.stackMode === "cutaway3d" ? 80 : 35;
+    const cacheScope = `${p.project.project_dir}|${p.partFilter}|${p.includeDisabled}|${p.layerReloadSeq}`;
+    if (sliceCacheRef.current.scope !== cacheScope) {
+      sliceCacheRef.current.scope = cacheScope;
+      sliceCacheRef.current.map.clear();
+    }
+    const cacheMap = sliceCacheRef.current.map;
+    const putCache = (key: string, val: LayerSliceCompact[]) => {
+      if (cacheMap.has(key)) cacheMap.delete(key);
+      cacheMap.set(key, val);
+      while (cacheMap.size > MAX_CLIENT_SLICE_CACHE) {
+        const oldest = cacheMap.keys().next().value;
+        if (oldest === undefined) break;
+        cacheMap.delete(oldest);
+      }
+    };
+
     const timer = window.setTimeout(() => {
+      if (p.stackMode === "cutaway3d" && p.project) {
+        const winLo = Math.max(1, lyr - effectiveMaxSpan + 1);
+        const needKey = (targetLyr: number) =>
+          `${targetLyr}:${fetchLowerContourOnly && targetLyr !== lyr ? "contour" : "full"}`;
+        const missing: number[] = [];
+        for (let k = winLo; k <= lyr; k++) {
+          if (!cacheMap.has(needKey(k))) missing.push(k);
+        }
+        const assembleWindow = () => {
+          const merged: LayerSliceCompact[] = [];
+          for (let k = winLo; k <= lyr; k++) {
+            const arr = cacheMap.get(needKey(k));
+            if (arr) merged.push(...arr);
+          }
+          setLayerData(assembleLayerResponse(p.project!.project_dir, sliceCacheRef.current.zoneLabels, merged));
+          setLoadedLayerKey(reqKey);
+        };
+        if (missing.length === 0) {
+          assembleWindow();
+          return;
+        }
+        const missLo = missing[0];
+        const missHi = missing[missing.length - 1];
+        void fetchLayerData({
+          projectDir: p.project.project_dir,
+          partId: p.partFilter,
+          layerNum: lyr,
+          layerStart: missLo,
+          layerEnd: missHi,
+          includeDisabled: p.includeDisabled,
+          lowerContourOnly: fetchLowerContourOnly,
+          activeLayer: lyr,
+          signal: ac.signal,
+        })
+          .then((res) => {
+            if (ac.signal.aborted) return;
+            sliceCacheRef.current.zoneLabels = res.zone_labels;
+            const grouped = new Map<number, LayerSliceCompact[]>();
+            for (const sl of res.slices) {
+              const list = grouped.get(sl.layer_num) || [];
+              list.push(sl);
+              grouped.set(sl.layer_num, list);
+            }
+            for (let k = missLo; k <= missHi; k++) {
+              putCache(needKey(k), grouped.get(k) || []);
+            }
+            assembleWindow();
+          })
+          .catch((e) => {
+            if (ac.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
+            stopPlayback();
+            p.onLog("ERROR", `读取层轨迹失败: ${e instanceof Error ? e.message : String(e)}`);
+          });
+        return;
+      }
+
       void fetchLayerData(queryParams)
         .then((res) => {
           if (!ac.signal.aborted) {

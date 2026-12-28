@@ -126,7 +126,71 @@ export function openProjectDir(projectDir: string): Promise<ProjectOpenResponse>
   return postJson<ProjectOpenResponse>("/api/project/open", { project_dir: projectDir });
 }
 
-export function fetchLayerData(params: {
+/** 将后端 `SFX1` 4 字节对齐小端二进制帧零拷贝解包为 `LayerQueryResponse`。 */
+export function decodeCompactLayersBinary(buffer: ArrayBuffer): LayerQueryResponse {
+  if (buffer.byteLength < 8) {
+    throw new Error("无效的二进制轨迹帧：长度不足 8 字节。");
+  }
+  const view = new DataView(buffer);
+  const magic =
+    String.fromCharCode(view.getUint8(0)) +
+    String.fromCharCode(view.getUint8(1)) +
+    String.fromCharCode(view.getUint8(2)) +
+    String.fromCharCode(view.getUint8(3));
+  if (magic !== "SFX1") {
+    throw new Error(`无效的二进制轨迹帧魔数: '${magic}'`);
+  }
+  const headerLen = view.getUint32(4, true);
+  if (8 + headerLen > buffer.byteLength) {
+    throw new Error("无效的二进制轨迹帧：头部越界。");
+  }
+  const headerJson = new TextDecoder("utf-8").decode(new Uint8Array(buffer, 8, headerLen));
+  const header = JSON.parse(headerJson) as {
+    project_dir: string;
+    zone_labels: LayerQueryResponse["zone_labels"];
+    stats: LayerQueryResponse["stats"];
+    slices: Array<{
+      part_id: number;
+      layer_num: number;
+      z_mm: number;
+      cx_mm: number;
+      cy_mm: number;
+      source: string;
+      count: number;
+    }>;
+  };
+  let offset = 8 + headerLen;
+  offset += (4 - (offset % 4)) % 4;
+
+  const slices = header.slices.map((meta) => {
+    const cnt = meta.count;
+    const coords = new Float32Array(buffer, offset, cnt * 4);
+    offset += cnt * 16;
+    const params = new Float32Array(buffer, offset, cnt * 4);
+    offset += cnt * 16;
+    const metaArr = new Int32Array(buffer, offset, cnt * 6);
+    offset += cnt * 24;
+    const flags = new Uint8Array(buffer, offset, cnt);
+    offset += cnt;
+    offset += (4 - (cnt % 4)) % 4;
+    return {
+      ...meta,
+      coords,
+      params,
+      meta: metaArr,
+      flags,
+    };
+  });
+
+  return {
+    project_dir: header.project_dir,
+    zone_labels: header.zone_labels,
+    stats: header.stats,
+    slices,
+  };
+}
+
+export async function fetchLayerData(params: {
   projectDir: string;
   partId: number | "all";
   layerNum: number;
@@ -138,7 +202,7 @@ export function fetchLayerData(params: {
   activeLayer?: number;
   signal?: AbortSignal;
 }): Promise<LayerQueryResponse> {
-  const qs = new URLSearchParams({ project_dir: params.projectDir });
+  const qs = new URLSearchParams({ project_dir: params.projectDir, format: "bin" });
   if (params.partId === "all") {
     qs.set("all_parts", "true");
   } else {
@@ -160,7 +224,26 @@ export function fetchLayerData(params: {
   if (params.activeLayer !== undefined) {
     qs.set("active_layer", String(params.activeLayer));
   }
-  return reqJson<LayerQueryResponse>(`/api/project/layer?${qs.toString()}`, { signal: params.signal });
+  const resp = await fetch(`/api/project/layer?${qs.toString()}`, { signal: params.signal });
+  if (!resp.ok) {
+    const rawText = await resp.text().catch(() => "");
+    let msg = `${resp.status} ${resp.statusText}`;
+    if (rawText) {
+      try {
+        const err = JSON.parse(rawText);
+        if (err && err.detail) msg = String(err.detail);
+      } catch {
+        msg = `${msg}: ${rawText.trim().slice(0, 240)}`;
+      }
+    }
+    throw new ApiError(resp.status, msg);
+  }
+  const ctype = (resp.headers.get("content-type") || "").toLowerCase();
+  if (ctype.includes("application/octet-stream")) {
+    const buf = await resp.arrayBuffer();
+    return decodeCompactLayersBinary(buf);
+  }
+  return (await resp.json()) as LayerQueryResponse;
 }
 
 // === 配置编辑、向导初始化与 DoE 接口 ===
