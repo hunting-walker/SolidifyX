@@ -19,7 +19,7 @@ from solidifyx.engine.override_rules import (
     load_override_ruleset,
     save_override_ruleset,
 )
-from solidifyx.engine.parallel_build import resolve_effective_workers
+from solidifyx.engine.parallel_build import estimate_pass2_work_units, resolve_effective_workers
 from solidifyx.engine.pipeline import compile_project_from_csv
 from solidifyx.models import GlobalConfig, PartConfig, ScanVector
 from solidifyx.planner.optimizer import optimize_scan_path
@@ -53,6 +53,38 @@ def test_resolve_effective_workers_thresholds() -> None:
     assert resolve_effective_workers(1, total_layer_tasks=30, generate_visuals=False) == 1
     assert resolve_effective_workers(2, total_layer_tasks=10, generate_visuals=False) == 2
     assert resolve_effective_workers(8, total_layer_tasks=4, generate_visuals=False) == 4
+
+    # Windows auto mode avoids spawn overhead on light builds and scales smoothly on dense builds
+    assert resolve_effective_workers(None, total_layer_tasks=60, generate_visuals=False, estimated_work_units=30_000.0, is_windows=True) == 1
+    assert resolve_effective_workers(None, total_layer_tasks=60, generate_visuals=False, is_windows=True) == 1
+    assert resolve_effective_workers(None, total_layer_tasks=120, generate_visuals=False, estimated_work_units=130_000.0, is_windows=True) == min(os.cpu_count() or 1, 4)
+    assert resolve_effective_workers(None, total_layer_tasks=240, generate_visuals=False, estimated_work_units=240_000.0, is_windows=True) == min(os.cpu_count() or 1, 6)
+    assert resolve_effective_workers(None, total_layer_tasks=240, generate_visuals=False, estimated_work_units=400_000.0, is_windows=True) == min(os.cpu_count() or 1, 8)
+    assert resolve_effective_workers(None, total_layer_tasks=20, generate_visuals=False, estimated_work_units=400_000.0, is_windows=True) <= 5
+
+    # POSIX auto mode uses lower threshold
+    assert resolve_effective_workers(None, total_layer_tasks=30, generate_visuals=False, estimated_work_units=30_000.0, is_windows=False) >= min(os.cpu_count() or 1, 2)
+    assert resolve_effective_workers(None, total_layer_tasks=30, generate_visuals=False, is_windows=False) >= min(os.cpu_count() or 1, 2)
+
+    # Workload estimator scales monotonically with layers & inversely with hatch spacing, and handles spot/empty footprints
+    from types import SimpleNamespace
+    from shapely.geometry import box
+
+    pl_small = SimpleNamespace(layer_start=1, layer_end=10, global_footprint=box(0, 0, 10, 10))
+    pl_big = SimpleNamespace(layer_start=1, layer_end=40, global_footprint=box(0, 0, 10, 10))
+    pl_empty = SimpleNamespace(layer_start=1, layer_end=5, global_footprint=box(0, 0, 0, 0))
+    p_coarse = PartConfig(part_id=1, line_offset_hatch_mm=0.22)
+    p_fine = PartConfig(part_id=1, line_offset_hatch_mm=0.10)
+    p_spot = PartConfig(part_id=1, pure_scan_mode="full_spot", spot_offset_x_mm=0.1, spot_offset_y_mm=0.1)
+
+    w_small = estimate_pass2_work_units([p_coarse], [pl_small])
+    w_big = estimate_pass2_work_units([p_coarse], [pl_big])
+    w_fine = estimate_pass2_work_units([p_fine], [pl_big])
+    w_spot = estimate_pass2_work_units([p_spot], [pl_small])
+    w_empty = estimate_pass2_work_units([p_coarse], [pl_empty])
+    assert 0 < w_small < w_big < w_fine
+    assert w_spot > w_small
+    assert w_empty == 250.0
 
 
 def test_parallel_pass2_matches_serial_byte_for_byte(tmp_path: Path) -> None:

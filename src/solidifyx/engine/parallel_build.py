@@ -140,21 +140,86 @@ def _slim_cli_index(idx: Optional[CliFileIndex]) -> Optional[CliFileIndex]:
     return CliFileIndex(file_path=idx.file_path, is_binary=idx.is_binary, units_mm=idx.units_mm)
 
 
+def estimate_pass2_work_units(
+    part_configs: Sequence[PartConfig],
+    placements: Sequence[Any],
+) -> float:
+    """基于 Pass 1 投影面积、扫描密度、层数与算法开关估算 Pass 2 计算量。"""
+    total = 0.0
+    for part, pl in zip(part_configs, placements):
+        n_layers = max(0, int(pl.layer_end) - int(pl.layer_start) + 1)
+        if n_layers <= 0:
+            continue
+        fp = getattr(pl, "global_footprint", None)
+        area = float(fp.area) if (fp is not None and not fp.is_empty) else 0.0
+        if area <= 0.0:
+            total += n_layers * 50.0
+            continue
+        if part.pure_scan_mode == "full_spot" or part.melt_strategy in (2, 3):
+            sx = max(float(part.spot_offset_x_mm), 0.01)
+            sy = max(float(part.spot_offset_y_mm), 0.01)
+            per_layer = area / (sx * sy)
+        else:
+            hatch = max(float(part.line_offset_hatch_mm), 0.01)
+            span = min(max(math.sqrt(area), 1.0), max(float(part.island_size_mm), 5.0))
+            per_layer = area / (hatch * span)
+        complexity = (
+            1.0
+            + (0.35 if part.switch_adaptive_zoning == 1 else 0.0)
+            + (0.25 if part.switch_monotone_decomp == 1 else 0.0)
+            + (0.20 if part.switch_tsp_sort == 1 else 0.0)
+        )
+        total += n_layers * max(per_layer, 30.0) * complexity
+    return total
+
+
 def resolve_effective_workers(
     requested: Optional[int],
     total_layer_tasks: int,
     generate_visuals: bool,
+    *,
+    estimated_work_units: Optional[float] = None,
+    is_windows: Optional[bool] = None,
 ) -> int:
     """决定本次 Pass 2 编译使用的进程数（1 表示单进程串行）。"""
     if generate_visuals or total_layer_tasks < 2:
         return 1
     cpu_cnt = os.cpu_count() or 1
-    if requested is None:
-        return min(cpu_cnt, 8) if (total_layer_tasks >= 24 and cpu_cnt >= 2) else 1
-    req_int = max(1, int(requested))
-    if os.name == "nt":
-        req_int = min(req_int, 61)
-    return min(req_int, total_layer_tasks) if req_int >= 2 else 1
+    if requested is not None:
+        req_int = max(1, int(requested))
+        if os.name == "nt":
+            req_int = min(req_int, 61)
+        return min(req_int, total_layer_tasks) if req_int >= 2 else 1
+
+    win = (os.name == "nt") if is_windows is None else bool(is_windows)
+    if cpu_cnt < 2 or total_layer_tasks < 16:
+        return 1
+    max_by_layers = max(1, total_layer_tasks // 4)
+    if win:
+        if estimated_work_units is not None:
+            if estimated_work_units < 80_000.0:
+                return 1
+            if estimated_work_units < 180_000.0:
+                target = 4
+            elif estimated_work_units < 320_000.0:
+                target = 6
+            else:
+                target = 8
+        else:
+            if total_layer_tasks < 80:
+                return 1
+            target = 4 if total_layer_tasks < 160 else 8
+    else:
+        if estimated_work_units is not None:
+            if estimated_work_units < 25_000.0:
+                return 1
+            target = 4 if estimated_work_units < 120_000.0 else 8
+        else:
+            if total_layer_tasks < 24:
+                return 1
+            target = 8
+    eff = min(cpu_cnt, target, max_by_layers)
+    return eff if eff >= 2 else 1
 
 
 def build_and_run_parallel_pass2(
@@ -176,7 +241,7 @@ def build_and_run_parallel_pass2(
     on_layer_done: Optional[Callable[[int, int, int, int, int], None]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[str]]:
     """按连续层块分发至进程池执行 Pass 2 并按 `(part_id, layer_num)` 确定性归并。"""
-    chunk_size = max(4, min(32, math.ceil(total_layer_tasks / (max_workers * 2))))
+    chunk_size = max(2, min(32, math.ceil(total_layer_tasks / (max_workers * 2))))
     eff_thick_tuple = tuple(eff_thick)
     tasks: List[LayerChunkTask] = []
     has_exports = False

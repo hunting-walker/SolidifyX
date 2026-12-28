@@ -32,7 +32,11 @@ from ..utils.tx_utils import FileRollbackGuard
 from ..geometry.layout import prepare_project_layout
 from ..models import GlobalConfig, ScanVector
 from .override_rules import OverrideRuleSet, apply_ruleset_to_layer, load_override_ruleset, save_override_ruleset
-from .parallel_build import build_and_run_parallel_pass2, resolve_effective_workers
+from .parallel_build import (
+    build_and_run_parallel_pass2,
+    estimate_pass2_work_units,
+    resolve_effective_workers,
+)
 from ..planner.adaptive_layer import plan_single_cli_layer, plan_single_rect_layer
 from ..planner.region_replan import check_pure_scan_promotion
 from .project_replan import save_project_source_snapshot
@@ -203,7 +207,13 @@ def build_project_from_csv(
     layer_summaries: List[Dict[str, Any]] = []
     total_layer_tasks = sum(pl.layer_end - pl.layer_start + 1 for pl in placements)
     done_layer_tasks = 0
-    eff_workers = resolve_effective_workers(max_workers, total_layer_tasks, generate_visuals)
+    est_work = estimate_pass2_work_units(eff_part_configs, placements)
+    eff_workers = resolve_effective_workers(
+        max_workers,
+        total_layer_tasks,
+        generate_visuals,
+        estimated_work_units=est_work,
+    )
     if eff_workers >= 2:
         cb = None if on_progress is None else (
             lambda pid, lyr, done, total, vecs: on_progress({
