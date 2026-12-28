@@ -47,8 +47,8 @@ export const ViewportPlaybackBar: React.FC<ViewportPlaybackBarProps> = ({
       <button
         type="button"
         className={`btn icon-btn ${singlePlaying ? "primary" : ""}`}
-        style={{ borderRadius: "999px", width: 26, height: 26, padding: 0 }}
         title={singlePlaying ? "暂停单层回放" : "播放当前层扫描时序"}
+        aria-label={singlePlaying ? "暂停单层回放" : "播放当前层扫描时序"}
         onClick={onTogglePlay}
       >
         {singlePlaying ? <IconPause size={12} /> : <IconPlay size={12} />}
@@ -74,8 +74,8 @@ export const ViewportPlaybackBar: React.FC<ViewportPlaybackBarProps> = ({
       <button
         type="button"
         className="btn icon-btn"
-        style={{ borderRadius: "999px", width: 24, height: 24, padding: 0 }}
         title="显示全层 (100%)"
+        aria-label="显示全层 (100%)"
         onClick={onReset}
       >
         <IconRotateCcw size={12} />

@@ -284,6 +284,17 @@ button.btn.danger:hover:not(:disabled) {
   flex-shrink: 0;
   background: var(--bg-panel);
   border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  container-type: inline-size;
+  container-name: workbench-panel;
+}
+
+.sidebar-scroll {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
@@ -291,8 +302,6 @@ button.btn.danger:hover:not(:disabled) {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  container-type: inline-size;
-  container-name: workbench-panel;
 }
 
 .card {
@@ -308,6 +317,8 @@ button.btn.danger:hover:not(:disabled) {
 .card-title {
   font-size: 12px;
   font-weight: 700;
+  flex-wrap: wrap;
+  row-gap: 6px;
   line-height: 1.35;
   padding-block-end: 2px;
   color: #d1d5db;
@@ -1163,7 +1174,7 @@ dialog.modal-dialog.wizard-modal {
 .csv-key-hint {
   font-size: 10px;
   font-family: var(--font-mono);
-  color: #6b7280;
+  color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1180,6 +1191,7 @@ dialog.modal-dialog.wizard-modal {
 
 .schema-switch-field .csv-key-hint {
   padding-inline-start: 22px;
+  max-width: none;
 }
 
 .schema-tab.active {
@@ -1528,6 +1540,39 @@ dialog.modal-dialog.matrix-modal {
   border: 1px solid var(--border-bright);
   border-radius: 8px;
   pointer-events: auto;
+}
+
+.viewport-layer-scrubber .icon-btn {
+  padding: 2px 4px;
+  min-inline-size: 22px;
+  min-block-size: 22px;
+}
+
+.viewport-playback-bar .icon-btn {
+  border-radius: 999px;
+  width: 26px;
+  height: 26px;
+  min-inline-size: 26px;
+  min-block-size: 26px;
+  padding: 0;
+}
+
+@media (pointer: coarse) {
+  .viewport-layer-scrubber {
+    width: 54px;
+  }
+
+  .viewport-layer-scrubber .icon-btn {
+    min-inline-size: var(--target-size);
+    min-block-size: var(--target-size);
+  }
+
+  .viewport-playback-bar .icon-btn {
+    width: 36px;
+    height: 36px;
+    min-inline-size: 36px;
+    min-block-size: 36px;
+  }
 }
 
 .scrubber-track {

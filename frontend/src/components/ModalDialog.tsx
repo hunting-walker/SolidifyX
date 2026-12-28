@@ -5,6 +5,7 @@
  * 支持声明式 `closedby` 与老浏览器（Safari）指针坐标双校验轻点关闭回退。
  */
 import React, { useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 
 export interface ModalDialogProps {
   open: boolean;
@@ -126,7 +127,7 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
       ? "any"
       : "closerequest";
 
-  return (
+  const dialogEl = (
     <dialog
       ref={dialogRef}
       className={className ? `modal-dialog ${className}` : "modal-dialog"}
@@ -138,4 +139,6 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
       {children}
     </dialog>
   );
+
+  return typeof document !== "undefined" ? createPortal(dialogEl, document.body) : dialogEl;
 };

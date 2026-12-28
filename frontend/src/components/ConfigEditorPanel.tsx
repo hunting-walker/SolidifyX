@@ -536,10 +536,11 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
           />
         </div>
 
-        <div className="config-footer" style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "stretch" }}>
+        <div className="config-footer">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11 }}>
             <span style={{ color: "var(--text-muted)" }}>路径保存格式</span>
             <select
+              aria-label="路径保存格式"
               style={{ width: 150, padding: "2px 6px", fontSize: 11 }} value={pathMode}
               onChange={(e) => {
                 const nextMode = e.target.value as "relative" | "absolute";

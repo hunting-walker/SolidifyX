@@ -70,6 +70,7 @@ export interface RawBounds {
 export interface LayoutPartStyleHandle {
   fillMats: MeshBasicMaterial[];
   edgeMats: LineBasicMaterial[];
+  edgeGroup: Group | null;
   baseColor: number;
 }
 
@@ -101,7 +102,7 @@ export function vectorKeyOf(v: PickedVectorInfo): string {
   return `${v.part_id}:${v.layer_num}:${v.vec_id}`;
 }
 
-/** 零重建快路径：仅原地更新布局零件选中/非选中填充透明度与轮廓高亮色。 */
+/** 零重建快路径：仅原地更新布局零件选中/非选中填充透明度、轮廓高亮色与边线 Z 抬高。 */
 export function updateLayoutSelectionMaterials(
   layoutPartStyles: Map<number, LayoutPartStyleHandle>,
   selectedLayoutPartId: number | null | undefined
@@ -115,6 +116,9 @@ export function updateLayoutSelectionMaterials(
     }
     for (const em of handle.edgeMats) {
       em.color.setHex(edgeHex);
+    }
+    if (handle.edgeGroup) {
+      handle.edgeGroup.position.z = isSelected ? 0.03 : 0;
     }
   });
 }
@@ -170,6 +174,7 @@ export function recolorToolpathScene(
         const sIdx = topLines[k * 2];
         const i = topLines[k * 2 + 1];
         const sl = slices[sIdx];
+        if (!sl) continue;
         const cBase = i * 4;
         const mBase = i * 6;
         const flag = sl.flags ? sl.flags[i] : 1;
@@ -200,6 +205,7 @@ export function recolorToolpathScene(
         const sIdx = topSpots[k * 2];
         const i = topSpots[k * 2 + 1];
         const sl = slices[sIdx];
+        if (!sl) continue;
         const cBase = i * 4;
         const mBase = i * 6;
         const flag = sl.flags ? sl.flags[i] : 1;
@@ -233,6 +239,7 @@ export function recolorToolpathScene(
         const sIdx = lowerLines[k * 2];
         const i = lowerLines[k * 2 + 1];
         const sl = slices[sIdx];
+        if (!sl) continue;
         const cBase = i * 4;
         const mBase = i * 6;
         const flag = sl.flags ? sl.flags[i] : 1;
@@ -330,8 +337,8 @@ export function buildToolpathOrLayoutScene(params: {
     if (z > maxZ) maxZ = z;
   };
 
+  layoutPartGroups.clear();
   if (displayMode === "layout" && layoutPreview) {
-    layoutPartGroups.clear();
     for (const pt of layoutPreview.parts) {
       const isSelected = selectedLayoutPartId === pt.part_id;
       const baseColor =
@@ -347,8 +354,10 @@ export function buildToolpathOrLayoutScene(params: {
         side: DoubleSide,
       });
       const edgeMat = new LineBasicMaterial({ color: isSelected ? 0xf59e0b : baseColor });
-      const edgeZ = isSelected ? 0.11 : 0.08;
+      const edgeZ = 0.08;
       const partGrp = new Group();
+      const edgeGroup = new Group();
+      edgeGroup.position.z = isSelected ? 0.03 : 0;
       let usedFill = false;
       let usedEdge = false;
 
@@ -372,19 +381,21 @@ export function buildToolpathOrLayoutScene(params: {
 
         const edgePts = poly.exterior.map(([x, y]) => new Vector3(x, y, edgeZ));
         poly.exterior.forEach(([x, y]) => expandBox(x, y, 0));
-        partGrp.add(new Line(new BufferGeometry().setFromPoints(edgePts), edgeMat));
+        edgeGroup.add(new Line(new BufferGeometry().setFromPoints(edgePts), edgeMat));
         usedEdge = true;
         for (const hole of poly.holes) {
           if (hole.length < 3) continue;
           const holePts = hole.map(([x, y]) => new Vector3(x, y, edgeZ));
-          partGrp.add(new LineLoop(new BufferGeometry().setFromPoints(holePts), edgeMat));
+          edgeGroup.add(new LineLoop(new BufferGeometry().setFromPoints(holePts), edgeMat));
         }
       }
+      if (usedEdge) partGrp.add(edgeGroup);
       if (!usedFill) fillMat.dispose();
       if (!usedEdge) edgeMat.dispose();
       layoutPartStyles.set(pt.part_id, {
         fillMats: usedFill ? [fillMat] : [],
         edgeMats: usedEdge ? [edgeMat] : [],
+        edgeGroup: usedEdge ? edgeGroup : null,
         baseColor,
       });
 

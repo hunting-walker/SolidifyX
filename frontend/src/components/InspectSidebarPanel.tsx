@@ -83,6 +83,7 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
 
   return (
     <aside className="sidebar" style={{ width }}>
+      <div className="sidebar-scroll">
       <div className="card">
         <div className="card-title">
           <span>分层与视图控制</span>
@@ -273,6 +274,7 @@ export const InspectSidebarPanel: React.FC<InspectSidebarPanelProps> = ({
             方向箭头
           </label>
         </div>
+      </div>
       </div>
     </aside>
   );

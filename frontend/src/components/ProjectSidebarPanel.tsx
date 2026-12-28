@@ -70,6 +70,7 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
   const hasRecent = Boolean(recent && (recent.projects.length > 0 || recent.csvs.length > 0));
   return (
     <aside className="sidebar" style={{ width }}>
+      <div className="sidebar-scroll">
       <div className="card">
         <div className="card-title">
           <span>工程管理</span>
@@ -265,6 +266,7 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
           )}
         </div>
       )}
+      </div>
     </aside>
   );
 };

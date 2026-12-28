@@ -45,7 +45,7 @@ export interface PendingDragOffset { origCx: number; origCy: number; curCx: numb
 interface UseViewportInteractionsParams {
   displayMode: "toolpath" | "layout"; viewMode: ViewMode; stackMode: StackMode; activeLayer: number;
   allowLayoutDrag?: boolean; layerData: LayerQueryResponse | null; layoutPreview: LayoutPreviewResponse | null;
-  selectedVecKeys: string[]; roiTool: RoiDrawTool; activeRoi: RoiBoxLocal | null;
+  selectedVecKeys: string[]; showSpots: boolean; roiTool: RoiDrawTool; activeRoi: RoiBoxLocal | null;
   wrapRef: React.RefObject<HTMLDivElement | null>; hostRef: React.RefObject<HTMLDivElement | null>;
   rendererRef: React.MutableRefObject<WebGLRenderer | null>;
   activeCamRef: React.MutableRefObject<Camera | null>;
@@ -517,7 +517,7 @@ export function useViewportInteractions(p: UseViewportInteractionsParams) {
         const existing = p.selectedVecKeys
           .map((k) => p.pickedInfoMapRef.current.get(k))
           .filter((v): v is PickedVectorInfo =>
-            Boolean(v && v.part_id === best!.info.part_id && v.layer_num === best!.info.layer_num)
+            Boolean(v && v.part_id === best!.info.part_id && v.layer_num === best!.info.layer_num && (p.showSpots || !v.is_spot))
           );
         const bKey = vectorKeyOf(best.info);
         const next = existing.some((v) => vectorKeyOf(v) === bKey)

@@ -330,20 +330,27 @@ export function buildBuildPlateGroup(
 }
 
 export function disposeThreeGroup(group: Group): void {
+  const geoms = new Set<BufferGeometry>();
+  const mats = new Set<MeshBasicMaterial | PointsMaterial | LineBasicMaterial>();
+  const texs = new Set<CanvasTexture>();
   group.traverse((obj) => {
     const m = obj as Mesh | Line | Points;
-    if (m.geometry) m.geometry.dispose();
+    if (m.geometry) geoms.add(m.geometry);
     if (m.material) {
-      const mats = Array.isArray(m.material) ? m.material : [m.material];
-      for (const mat of mats) {
-        const basic = mat as MeshBasicMaterial | PointsMaterial;
-        if (basic.map && basic.map.userData?.disposeWithGroup === true) {
-          basic.map.dispose();
+      const matList = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of matList) {
+        const typedMat = mat as MeshBasicMaterial | PointsMaterial | LineBasicMaterial;
+        mats.add(typedMat);
+        const map = (typedMat as MeshBasicMaterial | PointsMaterial).map;
+        if (map && map.userData?.disposeWithGroup === true) {
+          texs.add(map as CanvasTexture);
         }
-        mat.dispose();
       }
     }
   });
+  for (const g of geoms) g.dispose();
+  for (const t of texs) t.dispose();
+  for (const mat of mats) mat.dispose();
   group.clear();
 }
 

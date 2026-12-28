@@ -41,41 +41,45 @@ export class ApiError extends Error {
   }
 }
 
+async function parseApiError(resp: Response): Promise<ApiError> {
+  let msg = `${resp.status} ${resp.statusText}`;
+  const rawText = await resp.text().catch(() => "");
+  let extracted = false;
+  if (rawText) {
+    try {
+      const err = JSON.parse(rawText);
+      if (err && err.detail) {
+        msg = Array.isArray(err.detail)
+          ? err.detail
+              .map((item: unknown) => {
+                if (item && typeof item === "object") {
+                  const rec = item as { loc?: unknown[]; msg?: unknown };
+                  const loc = Array.isArray(rec.loc) ? rec.loc.join(".") : "";
+                  return loc ? `${loc}: ${String(rec.msg ?? "")}` : String(rec.msg ?? JSON.stringify(item));
+                }
+                return String(item);
+              })
+              .join("; ")
+          : typeof err.detail === "object"
+            ? JSON.stringify(err.detail)
+            : String(err.detail);
+        extracted = true;
+      }
+    } catch {
+      /* ignore JSON parse failure */
+    }
+    if (!extracted) {
+      const snippet = rawText.trim().slice(0, 240);
+      if (snippet) msg = `${msg}: ${snippet}`;
+    }
+  }
+  return new ApiError(resp.status, msg);
+}
+
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, init);
   if (!resp.ok) {
-    let msg = `${resp.status} ${resp.statusText}`;
-    const rawText = await resp.text().catch(() => "");
-    let extracted = false;
-    if (rawText) {
-      try {
-        const err = JSON.parse(rawText);
-        if (err && err.detail) {
-          msg = Array.isArray(err.detail)
-            ? err.detail
-                .map((item: unknown) => {
-                  if (item && typeof item === "object") {
-                    const rec = item as { loc?: unknown[]; msg?: unknown };
-                    const loc = Array.isArray(rec.loc) ? rec.loc.join(".") : "";
-                    return loc ? `${loc}: ${String(rec.msg ?? "")}` : String(rec.msg ?? JSON.stringify(item));
-                  }
-                  return String(item);
-                })
-                .join("; ")
-            : typeof err.detail === "object"
-              ? JSON.stringify(err.detail)
-              : String(err.detail);
-          extracted = true;
-        }
-      } catch {
-        /* ignore JSON parse failure */
-      }
-      if (!extracted) {
-        const snippet = rawText.trim().slice(0, 240);
-        if (snippet) msg = `${msg}: ${snippet}`;
-      }
-    }
-    throw new ApiError(resp.status, msg);
+    throw await parseApiError(resp);
   }
   return (await resp.json()) as T;
 }
@@ -144,7 +148,7 @@ export function decodeCompactLayersBinary(buffer: ArrayBuffer): LayerQueryRespon
   if (8 + headerLen > buffer.byteLength) {
     throw new Error("无效的二进制轨迹帧：头部越界。");
   }
-  const headerJson = new TextDecoder("utf-8").decode(new Uint8Array(buffer, 8, headerLen));
+  const headerJson = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(buffer, 8, headerLen));
   const header = JSON.parse(headerJson) as {
     project_dir: string;
     zone_labels: LayerQueryResponse["zone_labels"];
@@ -159,20 +163,33 @@ export function decodeCompactLayersBinary(buffer: ArrayBuffer): LayerQueryRespon
       count: number;
     }>;
   };
+  if (!header || typeof header !== "object" || !Array.isArray(header.slices)) {
+    throw new Error("无效的二进制轨迹帧：头部结构非法。");
+  }
   let offset = 8 + headerLen;
   offset += (4 - (offset % 4)) % 4;
+  if (offset > buffer.byteLength) {
+    throw new Error("无效的二进制轨迹帧：头部填充越界。");
+  }
 
+  const detachSlices = header.slices.length > 1;
   const slices = header.slices.map((meta) => {
     const cnt = meta.count;
-    const coords = new Float32Array(buffer, offset, cnt * 4);
-    offset += cnt * 16;
-    const params = new Float32Array(buffer, offset, cnt * 4);
-    offset += cnt * 16;
-    const metaArr = new Int32Array(buffer, offset, cnt * 6);
-    offset += cnt * 24;
-    const flags = new Uint8Array(buffer, offset, cnt);
-    offset += cnt;
-    offset += (4 - (cnt % 4)) % 4;
+    if (!Number.isSafeInteger(cnt) || cnt < 0) {
+      throw new Error(`无效的二进制轨迹帧：切片计数非法 (${String(cnt)})。`);
+    }
+    const sliceBytes = cnt * 57;
+    const pad = (4 - (cnt % 4)) % 4;
+    if (offset + sliceBytes + pad > buffer.byteLength) {
+      throw new Error("无效的二进制轨迹帧：切片载荷越界。");
+    }
+    const srcBuf = detachSlices && sliceBytes > 0 ? buffer.slice(offset, offset + sliceBytes) : buffer;
+    const baseOff = detachSlices && sliceBytes > 0 ? 0 : offset;
+    const coords = new Float32Array(srcBuf, baseOff, cnt * 4);
+    const params = new Float32Array(srcBuf, baseOff + cnt * 16, cnt * 4);
+    const metaArr = new Int32Array(srcBuf, baseOff + cnt * 32, cnt * 6);
+    const flags = new Uint8Array(srcBuf, baseOff + cnt * 56, cnt);
+    offset += sliceBytes + pad;
     return {
       ...meta,
       coords,
@@ -226,17 +243,7 @@ export async function fetchLayerData(params: {
   }
   const resp = await fetch(`/api/project/layer?${qs.toString()}`, { signal: params.signal });
   if (!resp.ok) {
-    const rawText = await resp.text().catch(() => "");
-    let msg = `${resp.status} ${resp.statusText}`;
-    if (rawText) {
-      try {
-        const err = JSON.parse(rawText);
-        if (err && err.detail) msg = String(err.detail);
-      } catch {
-        msg = `${msg}: ${rawText.trim().slice(0, 240)}`;
-      }
-    }
-    throw new ApiError(resp.status, msg);
+    throw await parseApiError(resp);
   }
   const ctype = (resp.headers.get("content-type") || "").toLowerCase();
   if (ctype.includes("application/octet-stream")) {

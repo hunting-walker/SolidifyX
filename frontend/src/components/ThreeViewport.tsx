@@ -100,7 +100,6 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
   const viewCubeRef = useRef<ViewCubeHandle | null>(null);
   const cursorTextRef = useRef<HTMLSpanElement | null>(null);
   const playbackRatioRef = useRef(props.playbackRatio);
-  playbackRatioRef.current = props.playbackRatio;
   const pickedInfoMapRef = useRef<Map<string, PickedVectorInfo>>(new Map());
 
   const sceneRef = useRef<Scene | null>(null);
@@ -136,6 +135,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     lowerLines: new Int32Array(0),
   });
   const lastShowArrowsRef = useRef<boolean>(props.showArrows);
+  const lastColorModeRef = useRef<ColorMode>(props.colorMode);
   const topFocusMarkerRef = useRef<Mesh | null>(null);
   const topPickListRef = useRef<TopPickEntry[]>([]);
   const topTimelineRef = useRef<PlaybackStep[]>([]);
@@ -253,7 +253,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
   const interactions = useViewportInteractions({
     displayMode: props.displayMode, viewMode: props.viewMode, stackMode: props.stackMode,
     activeLayer: props.activeLayer, allowLayoutDrag: props.allowLayoutDrag, layerData: props.layerData,
-    layoutPreview: props.layoutPreview, selectedVecKeys: props.selectedVecKeys, roiTool: props.roiTool,
+    layoutPreview: props.layoutPreview, selectedVecKeys: props.selectedVecKeys, showSpots: props.showSpots, roiTool: props.roiTool,
     activeRoi: props.activeRoi, wrapRef, hostRef, rendererRef, activeCamRef, controlsRef,
     layoutPartGroupsRef, roiVertexRefs, pickedInfoMapRef, cursorTextRef, projVecRef,
     getEffectiveZScale: () => effectiveZScale(), getActiveSliceZWorld, getVisiblePickList,
@@ -431,6 +431,7 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     layoutPartStylesRef.current = built.layoutPartStyles;
     colorTargetsRef.current = built.colorTargets;
     lastShowArrowsRef.current = p.showArrows;
+    lastColorModeRef.current = p.colorMode;
     topPickListRef.current = built.pickList;
     topTimelineRef.current = built.timeline;
     rawBoundsRef.current = built.bounds;
@@ -450,8 +451,8 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
         recolorToolpathScene(
           {
             topLinesObj: topLinesObjRef.current,
-            topSpotsObj: topSpotsObjRef.current,
-            lowerLinesObj: lowerLinesObjRef.current,
+            topSpotsObj: null,
+            lowerLinesObj: null,
             colorTargets: colorTargetsRef.current,
           },
           props.layerData,
@@ -466,6 +467,8 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
   // === 轻量快路径：着色模式切换仅原地覆写 color TypedArray ===
   useEffect(() => {
     if (props.displayMode !== "toolpath") return;
+    if (lastColorModeRef.current === props.colorMode) return;
+    lastColorModeRef.current = props.colorMode;
     recolorToolpathScene(
       {
         topLinesObj: topLinesObjRef.current,
@@ -529,10 +532,18 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
   }, [props.fitRequest, props.displayMode, props.layoutPreview, props.layerData, props.viewMode]);
 
   useEffect(() => { scheduleRender(2); }, [props.displayMode]);
-  useEffect(() => { applyPlaybackDrawRange(); }, [props.playbackRatio, props.layerData, props.activeLayer]);
+  useEffect(() => {
+    if (!props.playing) {
+      playbackRatioRef.current = props.playbackRatio;
+    }
+    applyPlaybackDrawRange();
+  }, [props.playbackRatio, props.playing, props.layerData, props.activeLayer]);
 
   useEffect(() => {
-    const primary = populateHighlightGroup(highlightGroupRef.current, topPickListRef.current, props.selectedVecKeys, spotTexRef.current);
+    const visiblePicks = props.showSpots
+      ? topPickListRef.current
+      : topPickListRef.current.filter((e) => !e.info.is_spot);
+    const primary = populateHighlightGroup(highlightGroupRef.current, visiblePicks, props.selectedVecKeys, spotTexRef.current);
     interactions.setPickedVec(primary);
     scheduleRender(1);
   }, [props.selectedVecKeys, props.layerData, props.activeLayer, props.displayMode, props.visibleZones, props.showSpots, props.stackMode, props.lowerContourOnly]);

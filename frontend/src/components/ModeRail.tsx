@@ -74,7 +74,6 @@ export const ModeRail: React.FC<ModeRailProps> = ({
       <div className="mode-rail-group">
         <button
           type="button"
-          aria-pressed={!leftCollapsed}
           className="rail-btn"
           title={leftCollapsed ? "展开左侧工作面板" : "折叠左侧工作面板以最大化视口"}
           onClick={onToggleLeftCollapse}

@@ -44,8 +44,8 @@ export const ViewportLayerScrubber: React.FC<ViewportLayerScrubberProps> = ({
       <button
         type="button"
         className="btn icon-btn"
-        style={{ padding: "2px 4px" }}
         title="上一层 (↑)"
+        aria-label="上一层"
         disabled={clamped >= safeTotal}
         onClick={() => onChangeLayer(Math.min(safeTotal, clamped + 1))}
       >
@@ -96,8 +96,8 @@ export const ViewportLayerScrubber: React.FC<ViewportLayerScrubberProps> = ({
       <button
         type="button"
         className="btn icon-btn"
-        style={{ padding: "2px 4px" }}
         title="下一层 (↓)"
+        aria-label="下一层"
         disabled={clamped <= 1}
         onClick={() => onChangeLayer(Math.max(1, clamped - 1))}
       >
