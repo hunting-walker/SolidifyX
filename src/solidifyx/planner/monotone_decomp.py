@@ -14,7 +14,9 @@ import math
 from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
+from shapely import covers as shapely_covers
 from shapely import intersection as shapely_intersection
+from shapely import linestrings as shapely_linestrings
 from shapely import prepare as shapely_prepare
 from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon, box
 from shapely.ops import unary_union
@@ -60,41 +62,47 @@ def slice_rotated_polygon_rows(
     if y_start > ymax + EPSILON or step_mm <= 0.0:
         return []
     n_steps = int(math.floor((ymax + EPSILON - y_start) / step_mm)) + 1
-    y_vals = [y_start + i * step_mm for i in range(max(n_steps, 0))]
-    if not y_vals:
+    if n_steps <= 0:
         return []
-    lines = np.asarray([LineString([(x_lo, y), (x_hi, y)]) for y in y_vals], dtype=object)
+    y_arr = y_start + np.arange(n_steps, dtype=np.float64) * step_mm
+    seg_coords = np.empty((n_steps, 2, 2), dtype=np.float64)
+    seg_coords[:, 0, 0] = x_lo
+    seg_coords[:, 0, 1] = y_arr
+    seg_coords[:, 1, 0] = x_hi
+    seg_coords[:, 1, 1] = y_arr
+    lines = shapely_linestrings(seg_coords)
     shapely_prepare(rot_poly)
     clipped_arr = shapely_intersection(rot_poly, lines)
     return [
-        (row_idx, y_curr, extract_line_pieces(clipped))
-        for row_idx, (y_curr, clipped) in enumerate(zip(y_vals, clipped_arr))
+        (row_idx, float(y_curr), extract_line_pieces(clipped))
+        for row_idx, (y_curr, clipped) in enumerate(zip(y_arr, clipped_arr))
     ]
 
 
-def _segments_2d_connected(
-    poly_conn: MultiPolygon,
+def _bridge_probe_segments(
     y_prev: float,
     px0: float,
     px1: float,
     y_curr: float,
     cx0: float,
     cx1: float,
-) -> bool:
-    """校验相邻两行区间之间在多边形内部是否真实二维连通（拦截横向窄缝跨腔合并）。"""
+) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
+    """生成相邻两行区间之间的 1~3 条二维内部桥接探测线段。"""
     ov_lo = max(px0, cx0)
     ov_hi = min(px1, cx1)
     if ov_hi >= ov_lo:
         w = ov_hi - ov_lo
-        xs = (
-            [ov_lo + 0.5 * w]
-            if w <= 1e-4
-            else [ov_lo + 0.5 * w, ov_lo + 0.15 * w, ov_lo + 0.85 * w]
-        )
-        return any(poly_conn.covers(LineString([(x, y_prev), (x, y_curr)])) for x in xs)
+        if w <= 1e-4:
+            x0 = ov_lo + 0.5 * w
+            return [((x0, y_prev), (x0, y_curr))]
+        return [
+            ((ov_lo + 0.5 * w, y_prev), (ov_lo + 0.5 * w, y_curr)),
+            ((ov_lo + 0.15 * w, y_prev), (ov_lo + 0.15 * w, y_curr)),
+            ((ov_lo + 0.85 * w, y_prev), (ov_lo + 0.85 * w, y_curr)),
+        ]
     p_near = min(max(0.5 * (cx0 + cx1), px0), px1)
     c_near = min(max(0.5 * (px0 + px1), cx0), cx1)
-    return bool(poly_conn.covers(LineString([(p_near, y_prev), (c_near, y_curr)])))
+    return [((p_near, y_prev), (c_near, y_curr))]
 
 
 def decompose_connected_monotone_patches(
@@ -125,15 +133,28 @@ def decompose_connected_monotone_patches(
 
         adj_prev: Dict[int, List[int]] = {i: [] for i in range(len(active))}
         adj_curr: Dict[int, List[int]] = {j: [] for j in range(len(intervals))}
-        for i, (px0, px1, y_prev, _) in enumerate(active):
-            for j, (cx0, cx1) in enumerate(intervals):
-                if min(px1, cx1) - max(px0, cx0) > -tol:
-                    if poly_conn is not None and not _segments_2d_connected(
-                        poly_conn, y_prev, px0, px1, y_curr, cx0, cx1
-                    ):
-                        continue
-                    adj_prev[i].append(j)
-                    adj_curr[j].append(i)
+        if poly_conn is None:
+            for i, (px0, px1, _, _) in enumerate(active):
+                for j, (cx0, cx1) in enumerate(intervals):
+                    if min(px1, cx1) - max(px0, cx0) > -tol:
+                        adj_prev[i].append(j)
+                        adj_curr[j].append(i)
+        else:
+            cand_spans: List[Tuple[int, int, int, int]] = []
+            probe_coords: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+            for i, (px0, px1, y_prev, _) in enumerate(active):
+                for j, (cx0, cx1) in enumerate(intervals):
+                    if min(px1, cx1) - max(px0, cx0) > -tol:
+                        s_lo = len(probe_coords)
+                        probe_coords.extend(_bridge_probe_segments(y_prev, px0, px1, y_curr, cx0, cx1))
+                        cand_spans.append((i, j, s_lo, len(probe_coords)))
+            if probe_coords:
+                bridge_lines = shapely_linestrings(np.asarray(probe_coords, dtype=np.float64))
+                covered = shapely_covers(poly_conn, bridge_lines)
+                for i, j, s_lo, s_hi in cand_spans:
+                    if covered[s_lo:s_hi].any():
+                        adj_prev[i].append(j)
+                        adj_curr[j].append(i)
 
         next_active: List[Tuple[float, float, float, List[Tuple[int, float, float, float]]]] = []
         matched_curr: Set[int] = set()

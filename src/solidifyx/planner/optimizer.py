@@ -93,13 +93,13 @@ class _ScanBlock:
         cx = sum(xs) / len(xs)
         cy = sum(ys) / len(ys)
 
-        # 构造 4 种块内遍历状态（回形线/多轮点熔锁死顺序；多轮隔行锁死行推进方向以免丧失冷却间隔）
+        # 构造 4 种块内遍历状态（锁序/锁行方向时复用共享引用，避免无意义拷贝与重复计算）
         s0 = [copy.copy(v) for v in vecs]
         if lock_sequence:
-            states = [s0, [copy.copy(v) for v in s0], [copy.copy(v) for v in s0], [copy.copy(v) for v in s0]]
+            states = [s0, s0, s0, s0]
         elif lock_row_order:
             s2 = [_flip_vec_endpoints(v) for v in vecs]
-            states = [s0, s2, [copy.copy(v) for v in s0], [_flip_vec_endpoints(v) for v in vecs]]
+            states = [s0, s2, s0, s2]
         else:
             s1 = [_flip_vec_endpoints(v) for v in reversed(vecs)]
             s2 = [_flip_vec_endpoints(v) for v in vecs]
@@ -109,12 +109,18 @@ class _ScanBlock:
         starts: List[Tuple[float, float]] = []
         ends: List[Tuple[float, float]] = []
         internals: List[float] = []
+        internal_cache: Dict[int, float] = {}
         for st in states:
             sx, sy, _, _ = st[0].effective_endpoints()
             _, _, ex, ey = st[-1].effective_endpoints()
             starts.append((sx, sy))
             ends.append((ex, ey))
-            internals.append(_block_internal_jump(st))
+            st_id = id(st)
+            ij = internal_cache.get(st_id)
+            if ij is None:
+                ij = _block_internal_jump(st)
+                internal_cache[st_id] = ij
+            internals.append(ij)
 
         return cls(
             zone=first.zone,
@@ -400,11 +406,16 @@ def optimize_scan_path(
                     and new_z[-1].states[0]
                     and new_z[-1].states[0][-1].after_wait_s < part_cfg.wait_after_melt_s + w - 1e-9
                 ):
+                    seen_orig: Set[int] = set()
                     for st in orig_z[-1].states:
-                        if st and st[-1].after_wait_s >= w - 1e-9:
-                            st[-1].after_wait_s = max(0.0, st[-1].after_wait_s - w)
+                        if st and id(st) not in seen_orig:
+                            seen_orig.add(id(st))
+                            if st[-1].after_wait_s >= w - 1e-9:
+                                st[-1].after_wait_s = max(0.0, st[-1].after_wait_s - w)
+                    seen_new: Set[int] = set()
                     for st in new_z[-1].states:
-                        if st:
+                        if st and id(st) not in seen_new:
+                            seen_new.add(id(st))
                             st[-1].after_wait_s += w
 
         if part_cfg.switch_upwind_sort == 1:

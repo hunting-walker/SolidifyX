@@ -204,6 +204,8 @@ def export_layer_vectors_csv(
     csv_path: str,
     vectors: Sequence[ScanVector],
     time_decimals: int = DEFAULT_TIME_DECIMALS,
+    *,
+    atomic: bool = True,
 ) -> str:
     """将单层 `ScanVector` 序列原子导出为可编辑轨迹 CSV（Stage 1）。"""
     abs_path = os.path.abspath(csv_path)
@@ -226,7 +228,14 @@ def export_layer_vectors_csv(
             _clean_float(vec.after_wait_s, time_decimals, "after_wait_s"),
             vec.island_id, vec.round_id,
         ])
-    return atomic_write_csv_rows(abs_path, rows)
+    if atomic:
+        return atomic_write_csv_rows(abs_path, rows)
+    parent = os.path.dirname(abs_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(abs_path, "w", encoding="utf-8-sig", newline="") as f:
+        csv.writer(f).writerows(rows)
+    return abs_path
 
 
 def load_edited_vectors_csv(

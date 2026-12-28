@@ -302,6 +302,7 @@ def build_project_from_csv(
                 global_cfg=global_cfg,
                 min_spot_dwell_s=part.min_spot_dwell_s,
                 pure_scan_mode=part.pure_scan_mode,
+                atomic=False,
             )
             summary_item = summarize_layer_vectors(pid, layer_num, layer_vectors, active_txt_vectors)
             layer_summaries.append(summary_item)
@@ -323,6 +324,7 @@ def build_project_from_csv(
                     vec_csv,
                     layer_vectors,
                     time_decimals=global_cfg.time_decimal_places,
+                    atomic=False,
                 )
                 exported_vector_csvs.append(vec_csv)
 

@@ -133,6 +133,8 @@ def write_layer_txt(
     global_cfg: GlobalConfig,
     min_spot_dwell_s: float = 0.000050,
     pure_scan_mode: str = "adaptive",
+    *,
+    atomic: bool = True,
 ) -> int:
     """将单层 `ScanVector` 序列按分列协议精度写出至 `.txt` 文件。"""
     active_vecs = [v for v in vectors if v.enabled]
@@ -186,7 +188,15 @@ def write_layer_txt(
         )
         for vec in active_vecs
     ]
-    atomic_write_text(fpath, "\n".join(lines) + "\n")
+    content = "\n".join(lines) + "\n"
+    if atomic:
+        atomic_write_text(fpath, content)
+    else:
+        parent = os.path.dirname(os.path.abspath(fpath))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(fpath, "w", encoding="utf-8") as f:
+            f.write(content)
     return len(lines)
 
 

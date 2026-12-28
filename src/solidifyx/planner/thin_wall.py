@@ -20,7 +20,7 @@ from typing import Dict, List, Sequence, Set, Tuple
 
 import numpy as np
 from scipy.spatial import QhullError, Voronoi
-from shapely import contains_xy
+from shapely import contains_xy, get_coordinates, line_interpolate_point
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.ops import unary_union
 
@@ -31,13 +31,14 @@ from .hatch_spot import plan_polygon_spot_hatch
 
 
 def _sample_ring_equidistant(ring, step_mm: float, min_pts: int = 16) -> List[Tuple[float, float]]:
-    """沿闭合线环按等距步长 `step_mm` 加密采样边界顶点，提升 Voronoi 脊线稳定性。"""
+    """沿闭合线环按等距步长 `step_mm` 向量化加密采样边界顶点，提升 Voronoi 脊线稳定性。"""
     length = float(ring.length)
     if length <= EPSILON:
         return []
     n_pts = min(max(min_pts, int(math.ceil(length / max(step_mm, 0.005)))), 4000)
     dists = np.linspace(0.0, length, num=n_pts, endpoint=False)
-    return [(float(p.x), float(p.y)) for d in dists for p in (ring.interpolate(float(d)),)]
+    coords = get_coordinates(line_interpolate_point(ring, dists))
+    return [(float(x), float(y)) for x, y in coords]
 
 
 def _extract_voronoi_graph(
