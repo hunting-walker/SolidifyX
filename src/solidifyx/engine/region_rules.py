@@ -259,8 +259,14 @@ class OverrideRuleSet:
         roi_rules: List[RoiOverrideRule] = []
         for item in data.get("roi_rules", []):
             d = dict(item)
+            legacy_rev = d.pop("reverse_dir", None)
+            if bool(legacy_rev) and d.get("direction_mode", "keep") == "keep":
+                d["direction_mode"] = "reverse"
             d["polygon_xy_mm"] = _parse_optional_polygon(d.get("polygon_xy_mm"))
-            r = RoiOverrideRule(**d)
+            try:
+                r = RoiOverrideRule(**d)
+            except TypeError as exc:
+                raise ValueError(f"ROI 规则字段非法: {exc}") from exc
             if r.layer_start > r.layer_end or r.layer_start < 1:
                 raise ValueError(f"ROI 规则层区间非法: [{r.layer_start}, {r.layer_end}]")
             if r.direction_mode not in valid_dir or r.layer_parity not in valid_parity or r.match_mode not in valid_match or r.vector_kind not in valid_kind:
@@ -273,10 +279,16 @@ class OverrideRuleSet:
         template_rules: List[LayerTemplateRule] = []
         for item in data.get("template_rules", []):
             d = dict(item)
+            legacy_rev = d.pop("reverse_dir", None)
+            if bool(legacy_rev) and d.get("direction_mode", "keep") == "keep":
+                d["direction_mode"] = "reverse"
             if d.get("bbox_mm") is not None:
                 b = d["bbox_mm"]
                 d["bbox_mm"] = (float(b[0]), float(b[1]), float(b[2]), float(b[3]))
-            r = LayerTemplateRule(**d)
+            try:
+                r = LayerTemplateRule(**d)
+            except TypeError as exc:
+                raise ValueError(f"模板规则字段非法: {exc}") from exc
             if r.target_layer_start > r.target_layer_end or r.target_layer_start < 1:
                 raise ValueError(f"模板规则层区间非法: [{r.target_layer_start}, {r.target_layer_end}]")
             if r.direction_mode not in valid_dir or r.layer_parity not in valid_parity or r.vector_kind not in valid_kind or r.match_by not in valid_tpl_match:
@@ -291,7 +303,10 @@ class OverrideRuleSet:
         for item in data.get("region_strategy_rules", []):
             d = dict(item)
             d["polygon_xy_mm"] = _parse_optional_polygon(d.get("polygon_xy_mm"))
-            r = RegionStrategyRule(**d)
+            try:
+                r = RegionStrategyRule(**d)
+            except TypeError as exc:
+                raise ValueError(f"区域策略规则字段非法: {exc}") from exc
             if r.layer_start > r.layer_end or r.layer_start < 1:
                 raise ValueError(f"区域策略规则层区间非法: [{r.layer_start}, {r.layer_end}]")
             if r.target_strategy not in valid_strat or r.angle_mode not in valid_ang or r.direction_mode not in valid_dir or r.layer_parity not in valid_parity:

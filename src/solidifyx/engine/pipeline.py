@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from .compiler import (
     audit_project_directory,
     audit_single_layer_file,
+    cleanup_stale_project_outputs,
     write_global_and_position_files,
     write_layer_txt,
     write_project_manifest,
@@ -186,20 +187,14 @@ def build_project_from_csv(
         )
     elif os.path.exists(proj_rules_path):
         os.remove(proj_rules_path)
-    # 清理同名输出目录下可能残留的旧层轨迹、旧导出 CSV 与旧离线可视化文件（保留刚生成的排布总览图）
-    if os.path.isdir(laser1_dir):
-        for name in os.listdir(laser1_dir):
-            if _LAYER_TXT_RE.match(name):
-                os.remove(os.path.join(laser1_dir, name))
-    if os.path.isdir(edit_dir):
-        for name in os.listdir(edit_dir):
-            if _VECTOR_CSV_RE.match(name):
-                os.remove(os.path.join(edit_dir, name))
-    if os.path.isdir(vis_dir):
-        keep = os.path.basename(overview_path) if overview_path else ""
-        for name in os.listdir(vis_dir):
-            if name != keep and name.lower().endswith((".png", ".gif", ".html")):
-                os.remove(os.path.join(vis_dir, name))
+    # 清理同名输出目录下可能残留的旧层轨迹、旧导出 CSV、历史 laser1/ 子目录与过期审计元数据（保留刚生成的排布总览图）
+    cleanup_stale_project_outputs(
+        project_dir,
+        laser1_dir,
+        edit_dir,
+        vis_dir,
+        keep_vis_file=os.path.basename(overview_path) if overview_path else "",
+    )
 
     # --------------------------------------------------------------------------
     # Pass 2: 滑动/单层流式编译、写盘、按需导出可编辑 CSV 与（可选）渲染工程图

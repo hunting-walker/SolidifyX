@@ -233,8 +233,16 @@ def export_layer_vectors_csv(
     parent = os.path.dirname(abs_path)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    with open(abs_path, "w", encoding="utf-8-sig", newline="") as f:
-        csv.writer(f).writerows(rows)
+    try:
+        with open(abs_path, "w", encoding="utf-8-sig", newline="") as f:
+            csv.writer(f).writerows(rows)
+    except Exception:
+        try:
+            if os.path.exists(abs_path):
+                os.remove(abs_path)
+        except OSError:
+            pass
+        raise
     return abs_path
 
 

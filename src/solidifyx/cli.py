@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import multiprocessing
 import os
 import sys
 from typing import List, Optional
@@ -259,6 +260,7 @@ def _configure_stdio_utf8() -> None:
 
 def main(argv: Optional[List[str]] = None) -> int:
     """CLI 与本地 Web 工作台统一主入口函数，返回进程退出码（0 表示成功）。"""
+    multiprocessing.freeze_support()
     _configure_stdio_utf8()
     eff_argv = sys.argv[1:] if argv is None else list(argv)
     if not eff_argv:

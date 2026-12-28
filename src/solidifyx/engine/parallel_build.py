@@ -133,6 +133,13 @@ def _execute_layer_chunk(task: LayerChunkTask) -> List[LayerChunkResultItem]:
     return results
 
 
+def _slim_cli_index(idx: Optional[CliFileIndex]) -> Optional[CliFileIndex]:
+    """剥离 Pass 2 用不到的 XY 投影轮廓与完整层表，减小跨进程 pickle 负载。"""
+    if idx is None:
+        return None
+    return CliFileIndex(file_path=idx.file_path, is_binary=idx.is_binary, units_mm=idx.units_mm)
+
+
 def resolve_effective_workers(
     requested: Optional[int],
     total_layer_tasks: int,
@@ -145,6 +152,8 @@ def resolve_effective_workers(
     if requested is None:
         return min(cpu_cnt, 8) if (total_layer_tasks >= 24 and cpu_cnt >= 2) else 1
     req_int = max(1, int(requested))
+    if os.name == "nt":
+        req_int = min(req_int, 61)
     return min(req_int, total_layer_tasks) if req_int >= 2 else 1
 
 
@@ -193,9 +202,9 @@ def build_and_run_parallel_pass2(
                     edit_dir=edit_dir,
                     effective_thickness_um=eff_thick_tuple,
                     local_shift_xy_mm=placement.local_shift_xy_mm,
-                    entity_index=entity_indices.get(pid),
+                    entity_index=_slim_cli_index(entity_indices.get(pid)),
                     entity_spans=entity_layer_maps.get(pid),
-                    support_index=support_indices.get(pid),
+                    support_index=_slim_cli_index(support_indices.get(pid)),
                     support_spans=support_layer_maps.get(pid),
                     override_ruleset=rulesets_by_pid.get(pid),
                 )
@@ -215,17 +224,36 @@ def build_and_run_parallel_pass2(
             if on_layer_done is not None:
                 on_layer_done(pid, lyr, done_count, total_layer_tasks, int(summary["active_vectors"]))
 
-    try:
-        with ProcessPoolExecutor(max_workers=max_workers) as pool:
-            futs = [pool.submit(_execute_layer_chunk, t) for t in tasks]
-            for fut in as_completed(futs):
-                _consume_chunk(fut.result())
-    except (PermissionError, OSError):
-        # 受限沙箱无法创建进程池时平滑回退至顺序分块执行
-        collected.clear()
-        done_count = 0
+    if len(tasks) <= 1:
         for t in tasks:
             _consume_chunk(_execute_layer_chunk(t))
+    else:
+        pool: Optional[ProcessPoolExecutor] = None
+        futs = []
+        fallback_serial = False
+        try:
+            pool = ProcessPoolExecutor(max_workers=min(max_workers, len(tasks)))
+            futs = [pool.submit(_execute_layer_chunk, t) for t in tasks]
+        except (PermissionError, OSError):
+            # 仅在进程池创建/首次提交受限时回退顺序执行，不吞掉运行期 worker I/O 错误
+            if pool is not None:
+                pool.shutdown(wait=False, cancel_futures=True)
+            pool = None
+            fallback_serial = True
+
+        if fallback_serial:
+            for t in tasks:
+                _consume_chunk(_execute_layer_chunk(t))
+        else:
+            assert pool is not None
+            try:
+                for fut in as_completed(futs):
+                    _consume_chunk(fut.result())
+            except BaseException:
+                pool.shutdown(wait=True, cancel_futures=True)
+                raise
+            else:
+                pool.shutdown(wait=True)
 
     collected.sort(key=lambda item: (item[0], item[1]))
     layer_summaries = [item[2] for item in collected]

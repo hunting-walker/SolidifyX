@@ -255,6 +255,7 @@ def run_ablation_benchmark(
                         output_root=runs_dir,
                         project_name=f"{arch_name}_{sch}",
                         allow_collision=True,
+                        max_workers=1,
                     )
                     wall_s = time.perf_counter() - t0
                     _, peak_bytes = tracemalloc.get_traced_memory()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from typing import List, Sequence, Tuple
 
 from .audit import (
@@ -127,6 +128,41 @@ def write_global_and_position_files(
     return project_dir, laser1_dir
 
 
+def cleanup_stale_project_outputs(
+    project_dir: str,
+    laser1_dir: str,
+    edit_dir: str,
+    vis_dir: str,
+    keep_vis_file: str = "",
+) -> None:
+    """Pass 2 写盘前清理残留层文件、历史 `laser1/` 子目录与过期审计元数据。"""
+    if os.path.isdir(laser1_dir):
+        for name in os.listdir(laser1_dir):
+            full = os.path.join(laser1_dir, name)
+            if _LAYER_FILE_RE.match(name) and os.path.isfile(full):
+                os.remove(full)
+        for legacy_sub in ("EditableVectors", "VisualOutput"):
+            legacy_path = os.path.join(laser1_dir, legacy_sub)
+            if os.path.isdir(legacy_path):
+                shutil.rmtree(legacy_path)
+    if os.path.isdir(edit_dir):
+        for name in os.listdir(edit_dir):
+            if name.startswith("part_") and name.endswith("_vectors.csv"):
+                full = os.path.join(edit_dir, name)
+                if os.path.isfile(full):
+                    os.remove(full)
+    if os.path.isdir(vis_dir):
+        for name in os.listdir(vis_dir):
+            if name != keep_vis_file and name.lower().endswith((".png", ".gif", ".html")):
+                full = os.path.join(vis_dir, name)
+                if os.path.isfile(full):
+                    os.remove(full)
+    for stale_meta in ("audit_report.json", "manifest.json"):
+        meta_p = os.path.join(project_dir, stale_meta)
+        if os.path.isfile(meta_p):
+            os.remove(meta_p)
+
+
 def write_layer_txt(
     fpath: str,
     vectors: Sequence[ScanVector],
@@ -195,8 +231,16 @@ def write_layer_txt(
         parent = os.path.dirname(os.path.abspath(fpath))
         if parent:
             os.makedirs(parent, exist_ok=True)
-        with open(fpath, "w", encoding="utf-8") as f:
-            f.write(content)
+        try:
+            with open(fpath, "w", encoding="utf-8") as f:
+                f.write(content)
+        except Exception:
+            try:
+                if os.path.exists(fpath):
+                    os.remove(fpath)
+            except OSError:
+                pass
+            raise
     return len(lines)
 
 
@@ -207,6 +251,7 @@ __all__ = [
     "_write_audit_reports",
     "audit_project_directory",
     "audit_single_layer_file",
+    "cleanup_stale_project_outputs",
     "write_global_and_position_files",
     "write_layer_txt",
     "write_project_manifest",

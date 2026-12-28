@@ -3,7 +3,7 @@
 功能职责：
     使用当前虚拟环境内的 `pyinstaller` 将 `solidifyx` 主入口、标准 CSV 模板及
     构建完成的 React + Three.js Web 工作台 (`frontend/dist`) 打包为独立可执行程序
-    （无参数或 `web`/`gui`/`edit` 自动启动本地 FastAPI + Web 工作台，带命令行参数则进入自动化编译/审计/Benchmark）。
+    （无参数或 `web` 自动启动本地 FastAPI + Web 工作台，带命令行参数则进入自动化编译/审计/Benchmark）。
 """
 
 from __future__ import annotations

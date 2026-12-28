@@ -103,30 +103,29 @@ def _persist_promoted_parts_meta(
     id_set = set(promoted_ids)
 
     meta_path = os.path.join(abs_proj, "manifest.json")
-    for meta_path in (meta_path,):
-        if not os.path.isfile(meta_path):
-            continue
-        with open(meta_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict) or not isinstance(data.get("parts"), dict):
-            continue
-        changed = False
-        for pid, p_cfg in part_map.items():
-            p_entry = data["parts"].get(str(pid))
-            if isinstance(p_entry, dict):
-                want_mode = p_cfg.pure_scan_mode
-                want_dwell = p_cfg.min_spot_dwell_s
-                if p_entry.get("pure_scan_mode") != want_mode or p_entry.get("min_spot_dwell_s") != want_dwell:
-                    p_entry["pure_scan_mode"] = want_mode
-                    p_entry["min_spot_dwell_s"] = want_dwell
-                    changed = True
-        if data.get("promoted_parts") != sorted(id_set):
-            data["promoted_parts"] = sorted(id_set)
-            changed = True
-        if changed:
-            if guard is not None:
-                guard.backup(meta_path)
-            atomic_write_json(meta_path, data)
+    if not os.path.isfile(meta_path):
+        return
+    with open(meta_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict) or not isinstance(data.get("parts"), dict):
+        return
+    changed = False
+    for pid, p_cfg in part_map.items():
+        p_entry = data["parts"].get(str(pid))
+        if isinstance(p_entry, dict):
+            want_mode = p_cfg.pure_scan_mode
+            want_dwell = p_cfg.min_spot_dwell_s
+            if p_entry.get("pure_scan_mode") != want_mode or p_entry.get("min_spot_dwell_s") != want_dwell:
+                p_entry["pure_scan_mode"] = want_mode
+                p_entry["min_spot_dwell_s"] = want_dwell
+                changed = True
+    if data.get("promoted_parts") != sorted(id_set):
+        data["promoted_parts"] = sorted(id_set)
+        changed = True
+    if changed:
+        if guard is not None:
+            guard.backup(meta_path)
+        atomic_write_json(meta_path, data)
 
 
 def compute_rule_target_layers(
