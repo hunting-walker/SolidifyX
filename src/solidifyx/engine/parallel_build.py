@@ -1,0 +1,233 @@
+"""Pass 2 分块多进程并行编译调度模块（严格零渲染/零 GUI 依赖，确定性输出）。"""
+
+from __future__ import annotations
+
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import dataclass
+import math
+import os
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
+
+from .compiler import write_layer_txt
+from .override_rules import OverrideRuleSet, apply_ruleset_to_layer
+from .vector_io import export_layer_vectors_csv, summarize_layer_vectors
+from ..config.config_validation import parse_layer_selection
+from ..geometry.cli_loader import CliFileIndex, CliLayerSpan
+from ..geometry.geometry_ops import SlidingSliceWindow
+from ..models import GlobalConfig, PartConfig
+from ..planner.adaptive_layer import plan_single_cli_layer, plan_single_rect_layer
+
+LayerChunkResultItem = Tuple[int, int, Dict[str, Any], Optional[str]]
+
+
+@dataclass(frozen=True)
+class LayerChunkTask:
+    """可跨进程 pickle 的单零件连续层编译任务块。"""
+
+    part_cfg: PartConfig
+    global_cfg: GlobalConfig
+    layer_nums: Tuple[int, ...]
+    export_layers: FrozenSet[int]
+    laser1_dir: str
+    edit_dir: str
+    effective_thickness_um: Tuple[float, ...]
+    local_shift_xy_mm: Tuple[float, float]
+    entity_index: Optional[CliFileIndex]
+    entity_spans: Optional[Dict[int, CliLayerSpan]]
+    support_index: Optional[CliFileIndex]
+    support_spans: Optional[Dict[int, CliLayerSpan]]
+    override_ruleset: Optional[OverrideRuleSet]
+
+
+def _execute_layer_chunk(task: LayerChunkTask) -> List[LayerChunkResultItem]:
+    """在子进程（或受限环境顺序回退）内完成一个连续层块的规划、写盘与汇总。"""
+    part = task.part_cfg
+    pid = part.part_id
+    gcfg = task.global_cfg
+    ruleset = task.override_ruleset
+    part_region_rules = ruleset.region_strategy_rules if ruleset is not None else ()
+
+    entity_window = (
+        SlidingSliceWindow(
+            cli_index=task.entity_index,
+            layer_spans=task.entity_spans or {},
+            local_shift_xy_mm=task.local_shift_xy_mm,
+            support_entity_ids=tuple(part.support_entity_ids),
+        )
+        if (part.geometry_source == "cli" and task.entity_index is not None)
+        else None
+    )
+    support_window = (
+        SlidingSliceWindow(
+            cli_index=task.support_index,
+            layer_spans=task.support_spans or {},
+            local_shift_xy_mm=task.local_shift_xy_mm,
+        )
+        if (part.geometry_source == "cli" and task.support_index is not None)
+        else None
+    )
+
+    results: List[LayerChunkResultItem] = []
+    for layer_num in task.layer_nums:
+        if part.geometry_source == "cli":
+            assert entity_window is not None
+            plan_res = plan_single_cli_layer(
+                entity_window=entity_window,
+                entity_spans=task.entity_spans or {},
+                part_cfg=part,
+                layer_num=layer_num,
+                effective_thickness_um=task.effective_thickness_um,
+                local_shift_xy_mm=task.local_shift_xy_mm,
+                support_index=task.support_index,
+                support_spans=task.support_spans,
+                support_window=support_window,
+                time_decimals=gcfg.time_decimal_places,
+                collect_raw_snapshot=False,
+                region_rules=part_region_rules,
+            )
+        else:
+            plan_res = plan_single_rect_layer(
+                part,
+                layer_num,
+                time_decimals=gcfg.time_decimal_places,
+                collect_raw_snapshot=False,
+                region_rules=part_region_rules,
+            )
+
+        layer_vectors = plan_res.vectors
+        if ruleset is not None:
+            apply_ruleset_to_layer(
+                layer_vectors,
+                part_id=pid,
+                layer_num=layer_num,
+                ruleset=ruleset,
+                min_spot_dwell_s=part.min_spot_dwell_s,
+                time_decimals=gcfg.time_decimal_places,
+            )
+
+        ordered_vecs = sorted(
+            [v for v in layer_vectors if v.enabled],
+            key=lambda item: (item.exec_order, item.vec_id),
+        )
+        active_txt_vectors = [v.with_applied_direction() for v in ordered_vecs]
+        txt_path = os.path.join(task.laser1_dir, f"laser_1_part_{pid}_layer_{layer_num}.txt")
+        write_layer_txt(
+            txt_path,
+            active_txt_vectors,
+            global_cfg=gcfg,
+            min_spot_dwell_s=part.min_spot_dwell_s,
+            pure_scan_mode=part.pure_scan_mode,
+            atomic=False,
+        )
+        summary_item = summarize_layer_vectors(pid, layer_num, layer_vectors, active_txt_vectors)
+        exported_csv: Optional[str] = None
+        if layer_num in task.export_layers:
+            exported_csv = os.path.join(task.edit_dir, f"part_{pid}_layer_{layer_num}_vectors.csv")
+            export_layer_vectors_csv(
+                exported_csv,
+                layer_vectors,
+                time_decimals=gcfg.time_decimal_places,
+                atomic=False,
+            )
+        results.append((pid, layer_num, summary_item, exported_csv))
+    return results
+
+
+def resolve_effective_workers(
+    requested: Optional[int],
+    total_layer_tasks: int,
+    generate_visuals: bool,
+) -> int:
+    """决定本次 Pass 2 编译使用的进程数（1 表示单进程串行）。"""
+    if generate_visuals or total_layer_tasks < 2:
+        return 1
+    cpu_cnt = os.cpu_count() or 1
+    if requested is None:
+        return min(cpu_cnt, 8) if (total_layer_tasks >= 24 and cpu_cnt >= 2) else 1
+    req_int = max(1, int(requested))
+    return min(req_int, total_layer_tasks) if req_int >= 2 else 1
+
+
+def build_and_run_parallel_pass2(
+    *,
+    eff_part_configs: Sequence[PartConfig],
+    placements: Sequence[Any],
+    global_cfg: GlobalConfig,
+    eff_thick: Sequence[float],
+    entity_indices: Dict[int, CliFileIndex],
+    support_indices: Dict[int, CliFileIndex],
+    entity_layer_maps: Dict[int, Dict[int, CliLayerSpan]],
+    support_layer_maps: Dict[int, Dict[int, CliLayerSpan]],
+    rulesets_by_pid: Dict[int, Optional[OverrideRuleSet]],
+    laser1_dir: str,
+    edit_dir: str,
+    force_export_all_vectors: bool,
+    max_workers: int,
+    total_layer_tasks: int,
+    on_layer_done: Optional[Callable[[int, int, int, int, int], None]] = None,
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """按连续层块分发至进程池执行 Pass 2 并按 `(part_id, layer_num)` 确定性归并。"""
+    chunk_size = max(4, min(32, math.ceil(total_layer_tasks / (max_workers * 2))))
+    eff_thick_tuple = tuple(eff_thick)
+    tasks: List[LayerChunkTask] = []
+    has_exports = False
+
+    for part, placement in zip(eff_part_configs, placements):
+        pid = part.part_id
+        export_set = frozenset(
+            range(placement.layer_start, placement.layer_end + 1)
+            if force_export_all_vectors
+            else parse_layer_selection(part.export_editable_vectors, placement.layer_start, placement.layer_end)
+        )
+        if export_set:
+            has_exports = True
+        all_layers = list(range(placement.layer_start, placement.layer_end + 1))
+        for start_i in range(0, len(all_layers), chunk_size):
+            tasks.append(
+                LayerChunkTask(
+                    part_cfg=part,
+                    global_cfg=global_cfg,
+                    layer_nums=tuple(all_layers[start_i : start_i + chunk_size]),
+                    export_layers=export_set,
+                    laser1_dir=laser1_dir,
+                    edit_dir=edit_dir,
+                    effective_thickness_um=eff_thick_tuple,
+                    local_shift_xy_mm=placement.local_shift_xy_mm,
+                    entity_index=entity_indices.get(pid),
+                    entity_spans=entity_layer_maps.get(pid),
+                    support_index=support_indices.get(pid),
+                    support_spans=support_layer_maps.get(pid),
+                    override_ruleset=rulesets_by_pid.get(pid),
+                )
+            )
+
+    if has_exports:
+        os.makedirs(edit_dir, exist_ok=True)
+
+    collected: List[LayerChunkResultItem] = []
+    done_count = 0
+
+    def _consume_chunk(items: List[LayerChunkResultItem]) -> None:
+        nonlocal done_count
+        collected.extend(items)
+        for pid, lyr, summary, _ in items:
+            done_count += 1
+            if on_layer_done is not None:
+                on_layer_done(pid, lyr, done_count, total_layer_tasks, int(summary["active_vectors"]))
+
+    try:
+        with ProcessPoolExecutor(max_workers=max_workers) as pool:
+            futs = [pool.submit(_execute_layer_chunk, t) for t in tasks]
+            for fut in as_completed(futs):
+                _consume_chunk(fut.result())
+    except (PermissionError, OSError):
+        # 受限沙箱无法创建进程池时平滑回退至顺序分块执行
+        collected.clear()
+        done_count = 0
+        for t in tasks:
+            _consume_chunk(_execute_layer_chunk(t))
+
+    collected.sort(key=lambda item: (item[0], item[1]))
+    layer_summaries = [item[2] for item in collected]
+    exported_csvs = [item[3] for item in collected if item[3] is not None]
+    return layer_summaries, exported_csvs

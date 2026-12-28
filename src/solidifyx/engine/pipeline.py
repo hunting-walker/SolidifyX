@@ -31,6 +31,7 @@ from ..utils.tx_utils import FileRollbackGuard
 from ..geometry.layout import prepare_project_layout
 from ..models import GlobalConfig, ScanVector
 from .override_rules import OverrideRuleSet, apply_ruleset_to_layer, load_override_ruleset, save_override_ruleset
+from .parallel_build import build_and_run_parallel_pass2, resolve_effective_workers
 from ..planner.adaptive_layer import plan_single_cli_layer, plan_single_rect_layer
 from ..planner.region_replan import check_pure_scan_promotion
 from .project_replan import save_project_source_snapshot
@@ -53,16 +54,13 @@ def compile_project_from_csv(
     allow_collision: bool = True,
     on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
     force_export_all_vectors: bool = False,
+    max_workers: Optional[int] = None,
 ) -> Dict[str, Any]:
     """纯无头编译内核入口：零 `matplotlib` / 零 `visualizer` 导入完成端到端编译与审计。"""
     return build_project_from_csv(
-        csv_path=csv_path,
-        output_root=output_root,
-        project_name=project_name,
-        allow_collision=allow_collision,
-        generate_visuals=False,
-        on_progress=on_progress,
-        force_export_all_vectors=force_export_all_vectors,
+        csv_path=csv_path, output_root=output_root, project_name=project_name,
+        allow_collision=allow_collision, generate_visuals=False, on_progress=on_progress,
+        force_export_all_vectors=force_export_all_vectors, max_workers=max_workers,
     )
 
 
@@ -74,6 +72,7 @@ def build_project_from_csv(
     generate_visuals: bool = True,
     on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
     force_export_all_vectors: bool = False,
+    max_workers: Optional[int] = None,
 ) -> Dict[str, Any]:
     """根据 CSV 配置执行端到端编译、布局检测、按需导出与协议审计。
 
@@ -89,11 +88,7 @@ def build_project_from_csv(
         `placements`, `exported_vector_csvs` 的结果字典。
     """
     global_cfg, part_configs = parse_csv_config(csv_path)
-    proj_name = (
-        validate_project_name(project_name)
-        if project_name is not None
-        else validate_project_name(os.path.splitext(os.path.basename(csv_path))[0])
-    )
+    proj_name = validate_project_name(project_name if project_name is not None else os.path.splitext(os.path.basename(csv_path))[0])
     abs_root = os.path.abspath(output_root)
     project_dir = os.path.abspath(os.path.join(abs_root, proj_name))
     if os.path.commonpath([abs_root, project_dir]) != abs_root:
@@ -213,8 +208,24 @@ def build_project_from_csv(
     layer_summaries: List[Dict[str, Any]] = []
     total_layer_tasks = sum(pl.layer_end - pl.layer_start + 1 for pl in placements)
     done_layer_tasks = 0
-
-    for part, placement in zip(eff_part_configs, placements):
+    eff_workers = resolve_effective_workers(max_workers, total_layer_tasks, generate_visuals)
+    if eff_workers >= 2:
+        cb = None if on_progress is None else (
+            lambda pid, lyr, done, total, vecs: on_progress({
+                "event": "layer", "part_id": pid, "layer_num": lyr,
+                "done_layers": done, "total_layers": total, "vectors": vecs,
+                "elapsed_s": round(time.perf_counter() - t_start, 3),
+            })
+        )
+        layer_summaries, exported_vector_csvs = build_and_run_parallel_pass2(
+            eff_part_configs=eff_part_configs, placements=placements, global_cfg=global_cfg,
+            eff_thick=eff_thick, entity_indices=entity_indices, support_indices=support_indices,
+            entity_layer_maps=entity_layer_maps, support_layer_maps=support_layer_maps,
+            rulesets_by_pid=rulesets_by_pid, laser1_dir=laser1_dir, edit_dir=edit_dir,
+            force_export_all_vectors=force_export_all_vectors, max_workers=eff_workers,
+            total_layer_tasks=total_layer_tasks, on_layer_done=cb,
+        )
+    for part, placement in ([] if eff_workers >= 2 else zip(eff_part_configs, placements)):
         pid = part.part_id
         export_layers = (
             set(range(placement.layer_start, placement.layer_end + 1))
