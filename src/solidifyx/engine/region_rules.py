@@ -144,7 +144,6 @@ class RoiOverrideRule:
     speed_scale: Optional[float] = None
     before_wait_s: Optional[float] = None
     after_wait_s: Optional[float] = None
-    reverse_dir: bool = False
     enabled: Optional[bool] = None
     note: str = ""
     polygon_xy_mm: Optional[List[Tuple[float, float]]] = None
@@ -174,7 +173,6 @@ class LayerTemplateRule:
     speed_scale: Optional[float] = None
     before_wait_s: Optional[float] = None
     after_wait_s: Optional[float] = None
-    reverse_dir: bool = False
     enabled: Optional[bool] = None
     note: str = ""
     direction_mode: DirectionMode = "keep"
@@ -249,7 +247,7 @@ class OverrideRuleSet:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "OverrideRuleSet":
-        """从 JSON 字典恢复规则集对象并校验枚举与数值合法性（兼容旧版 JSON）。"""
+        """从 JSON 字典恢复规则集对象并校验枚举与数值合法性。"""
         valid_dir = {"keep", "reverse", "align_angle", "serpentine"}
         valid_ang = {"inherit", "absolute", "delta"}
         valid_strat = {"keep", *STRATEGY_TARGET_TO_INT.keys()}
@@ -383,23 +381,12 @@ def vector_matches_roi(
     return bool(poly.intersects(LineString([(x1, y1), (x2, y2)])))
 
 
-def resolve_effective_direction_mode(
-    direction_mode: DirectionMode = "keep",
-    reverse_dir: bool = False,
-) -> DirectionMode:
-    """兼容旧版 `reverse_dir` 布尔标志，解析最终生效的方向调整模式。"""
-    if direction_mode != "keep":
-        return direction_mode
-    return "reverse" if reverse_dir else "keep"
-
-
 def apply_direction_and_order(
     vectors: Sequence[ScanVector],
     indices: Sequence[int],
     *,
     direction_mode: DirectionMode = "keep",
     direction_angle_deg: float = 0.0,
-    reverse_dir: bool = False,
     reverse_order: bool = False,
 ) -> None:
     """对选中向量集合执行线扫方向调整（反向/统一单向/蛇形往返）及执行序整体倒置。"""
@@ -407,7 +394,7 @@ def apply_direction_and_order(
     if not valid_idx:
         return
     ordered_idx = sorted(valid_idx, key=lambda i: (vectors[i].exec_order, vectors[i].vec_id))
-    eff_mode = resolve_effective_direction_mode(direction_mode, reverse_dir)
+    eff_mode = direction_mode
 
     if eff_mode == "reverse":
         for i in ordered_idx:

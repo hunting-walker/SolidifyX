@@ -476,5 +476,5 @@ def test_make_valid_preserves_holes_and_layout_consistency(tmp_path: Path) -> No
     apply_batch_edit_to_vectors(vecs, [0], enabled=False, min_spot_dwell_s=0.002)
     assert vecs[0].speed_or_dwell >= 0.002
     vecs[0].speed_or_dwell = 0.0005
-    apply_batch_edit_to_vectors(vecs, [0], reverse_dir=True, min_spot_dwell_s=0.002)
+    apply_batch_edit_to_vectors(vecs, [0], direction_mode="reverse", min_spot_dwell_s=0.002)
     assert vecs[0].speed_or_dwell >= 0.002

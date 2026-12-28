@@ -521,7 +521,6 @@ export interface LayerEditPayload {
   speed_end_val: number;
   before_wait_s: number | null;
   after_wait_s: number | null;
-  reverse_dir: boolean;
   direction_mode?: DirectionMode;
   direction_angle_deg?: number;
   reverse_order?: boolean;
@@ -554,7 +553,6 @@ export interface RoiOverrideRulePayload {
   speed_scale: number | null;
   before_wait_s: number | null;
   after_wait_s: number | null;
-  reverse_dir: boolean;
   direction_mode?: DirectionMode;
   direction_angle_deg?: number;
   reverse_order?: boolean;
@@ -579,7 +577,6 @@ export interface LayerTemplateRulePayload {
   speed_scale: number | null;
   before_wait_s: number | null;
   after_wait_s: number | null;
-  reverse_dir: boolean;
   direction_mode?: DirectionMode;
   direction_angle_deg?: number;
   reverse_order?: boolean;

@@ -10,7 +10,6 @@ from shapely.ops import unary_union
 
 from solidifyx.models import PartConfig
 from solidifyx.planner.monotone_decomp import (
-    _decompose_rows_to_monotone_patches,
     _obb_major_axis_deg,
     decompose_connected_monotone_patches,
     extract_line_pieces,
@@ -64,11 +63,6 @@ def test_decompose_connected_monotone_patches_u_notch_and_hole() -> None:
     u_rows = slice_rotated_polygon_rows(u_mp, 0.0, 4.0, -0.5, 6.5, step_mm=0.5, y_offset_mm=0.25)
     u_patches = decompose_connected_monotone_patches(u_rows, step_mm=0.5, rot_poly=u_mp)
     assert len(u_patches) == 3
-
-    # 兼容包装函数保持等价块数
-    compat_rows = [(y, segs) for _, y, segs in u_rows]
-    compat_patches = _decompose_rows_to_monotone_patches(compat_rows, jump_mm=0.5, offset_mm=0.5)
-    assert len(compat_patches) == 3
 
     # 3. 带中心方孔的正方形 -> 上下左右共 4 块
     holed = MultiPolygon([box(0, 0, 6, 6).difference(box(2, 2, 4, 4))])

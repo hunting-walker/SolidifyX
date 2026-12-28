@@ -158,18 +158,6 @@ def decompose_connected_monotone_patches(
     return finished
 
 
-def _decompose_rows_to_monotone_patches(
-    rows_intervals: List[Tuple[float, List[Tuple[float, float]]]],
-    jump_mm: float,
-    offset_mm: float | None = None,
-) -> List[List[Tuple[float, float, float]]]:
-    """向后兼容签名包装：按一维行序列提取单调块 `[(y, x0, x1), ...]`。"""
-    base_step = offset_mm if (offset_mm is not None and offset_mm > 0.0) else jump_mm
-    indexed = [(idx, y_val, segs) for idx, (y_val, segs) in enumerate(rows_intervals)]
-    patches = decompose_connected_monotone_patches(indexed, step_mm=base_step, rot_poly=None)
-    return [[(y_val, x0, x1) for _, y_val, x0, x1 in p] for p in patches]
-
-
 def _obb_major_axis_deg(poly: Polygon) -> Tuple[float, float, float]:
     """返回多边形最小外接矩形的 `(L_maj, W_min, theta_major_deg)`。"""
     obb = poly.minimum_rotated_rectangle

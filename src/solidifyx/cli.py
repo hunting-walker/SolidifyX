@@ -2,7 +2,6 @@
 
 支持子命令：
     - 无参数 / `web`: 启动 FastAPI + Three.js 本地 Web 工作台（默认浏览器打开）；
-    - `gui` / `edit <project_dir>`: 向后兼容别名，直接拉起本地 Web 工作台；
     - `build`: 从配置 CSV 编译生成湖大 PBF-LB 机器文件并自动运行 `audit` 审计；
     - `export-vectors`: 从已有工程导出一批可编辑轨迹表 `_vectors.csv` 及编号图；
     - `compile-vectors`: 将编辑后的 `_vectors.csv` 安全回编至机器 `.txt` 并审计；
@@ -62,12 +61,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p_web.add_argument("--no-browser", action="store_true", help="启动服务时不自动弹出系统浏览器")
     p_web.add_argument("--project", default=None, help="启动时自动加载的工程根目录")
 
-    p_gui = sub.add_parser("gui", help="兼容别名：启动本地 Web 工作台")
-    p_gui.add_argument("--project", default=None, help="启动时自动加载的工程根目录")
-
-    p_edit = sub.add_parser("edit", help="兼容别名：启动本地 Web 工作台并加载指定工程")
-    p_edit.add_argument("project_dir", help="工程根目录路径")
-
     p_build = sub.add_parser("build", help="从配置 CSV 编译生成湖大机器文件并执行协议审计")
     p_build.add_argument("csv_path", help="SolidifyX 配置 CSV 路径")
     p_build.add_argument("-o", "--output", default="output", help="输出根目录（默认 ./output）")
@@ -119,7 +112,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("inputs", nargs="+", help="一个或多个 .cli 文件路径，或单个包含 .cli 的目录")
     p_init.add_argument("-o", "--output", default="output/new_project_config.csv", help="输出配置 CSV 路径")
     p_init.add_argument("--name", default=None, help="工程名称（默认取输出 CSV 名称）")
-    p_init.add_argument("--preset", default=DEFAULT_PRESET_KEY, help=f"工艺预设名（默认 {DEFAULT_PRESET_KEY}，兼容旧别名）")
+    p_init.add_argument("--preset", default=DEFAULT_PRESET_KEY, help=f"工艺预设名（默认 {DEFAULT_PRESET_KEY}）")
     p_init.add_argument("--layout", choices=["keep_magics", "auto_grid", "doe_grid"], default=None, help="排布方式（传入 --doe 时默认 doe_grid）")
     p_init.add_argument("--plate", default=None, help="基板尺寸 W,H（mm，默认自动按包围盒推荐）")
     p_init.add_argument("--thickness", type=float, default=None, help="名义层厚（um，默认由 CLI 推导）")
@@ -308,18 +301,6 @@ def _dispatch_command(args: argparse.Namespace) -> int:
             open_browser=False if args.no_browser else None,
             initial_project_dir=args.project,
         )
-        return 0
-
-    if args.command == "gui":
-        from .web import run_web_server
-
-        run_web_server(initial_project_dir=args.project)
-        return 0
-
-    if args.command == "edit":
-        from .web import run_web_server
-
-        run_web_server(initial_project_dir=args.project_dir)
         return 0
 
     if args.command == "build":

@@ -388,13 +388,19 @@ def test_fs_warning_preset_is_spot_and_sse_last_event_id(tmp_path: Path) -> None
     assert presets["honeycomb_spot"]["is_spot"] is True
     assert presets["adaptive_line"]["is_spot"] is False
     assert presets["spiral_inward"]["is_spot"] is False
-    # 兼容旧版 Key 别名解析
-    assert resolve_preset_key("scheme_b") == "adaptive_line"
-    assert resolve_preset_key("spot_research") == "honeycomb_spot"
-    assert resolve_preset_key("baseline") == "basic_line"
-    assert apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), "scheme_b").switch_adaptive_zoning == 1
-    assert resolve_scheme_name("Baseline") == "BasicLine"
-    assert resolve_scheme_name("Scheme_B") == "AdaptiveFull"
+    # 规范预设与策略 Key 正常解析，旧版开发期别名一律拒绝
+    assert resolve_preset_key("adaptive_line") == "adaptive_line"
+    assert resolve_preset_key("honeycomb_spot") == "honeycomb_spot"
+    assert resolve_preset_key("basic_line") == "basic_line"
+    assert apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli"), "adaptive_line").switch_adaptive_zoning == 1
+    assert resolve_scheme_name("BasicLine") == "BasicLine"
+    assert resolve_scheme_name("AdaptiveFull") == "AdaptiveFull"
+    for bad_preset in ("scheme_b", "spot_research", "baseline"):
+        with pytest.raises(ValueError):
+            resolve_preset_key(bad_preset)
+    for bad_scheme in ("Baseline", "Scheme_A", "Scheme_B", "Scheme_B_HullCore"):
+        with pytest.raises(ValueError):
+            resolve_scheme_name(bad_scheme)
 
     # 3) SSE 事件流输出 id: 且按 Last-Event-ID 跳过已接收事件
     job = BuildJob(

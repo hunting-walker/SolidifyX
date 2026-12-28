@@ -340,7 +340,7 @@ def test_web_api_layer_vector_edit_roi_rules_metrics_and_benchmark(tmp_path: Pat
                 "speed_scale": None,
                 "before_wait_s": None,
                 "after_wait_s": None,
-                "reverse_dir": False,
+                "direction_mode": "keep",
                 "enabled": None,
                 "note": "stage2 test roi",
             },

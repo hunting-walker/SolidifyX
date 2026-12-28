@@ -203,11 +203,6 @@ def _normalize_pure_scan_mode(raw: str, part_id: int) -> PureScanMode:
     raise ValueError(f"[Part {part_id}] Pure_scan_mode='{raw}' 无效，仅支持 'adaptive' / 'full_spot' / 'full_line'。")
 
 
-def _validate_part_config(part: PartConfig, time_decimal_places: Optional[int] = None) -> None:
-    """兼容转发至 `csv_serializer.validate_part_config`。"""
-    validate_part_config(part, time_decimal_places=time_decimal_places)
-
-
 def parse_csv_config(csv_path: str) -> Tuple[GlobalConfig, List[PartConfig]]:
     """解析 SolidifyX v2.0（及 v1.0 兼容）参数 CSV 文件。
 
@@ -380,7 +375,7 @@ def parse_csv_config(csv_path: str) -> Tuple[GlobalConfig, List[PartConfig]]:
             switch_create_jump_view=_get_int(raw_data, "Switch_create_jump_view", col_idx, 0),
             switch_create_vector_id_view=_get_int(raw_data, "Switch_create_vector_id_view", col_idx, 0),
         )
-        _validate_part_config(part, time_decimal_places=global_cfg.time_decimal_places)
+        validate_part_config(part, time_decimal_places=global_cfg.time_decimal_places)
         parts.append(part)
 
     return global_cfg, parts

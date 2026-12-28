@@ -306,7 +306,7 @@ class BuildJobManager:
                 )
             self._jobs[job_id] = job
 
-        # 未显式指定策略时运行默认四组对比策略；若传历史别名会在 runner 内统一规范化
+        # 未显式指定策略时运行默认四组对比策略
         target_schemes = tuple(schemes) if schemes else DEFAULT_BENCHMARK_SCHEMES
         src_desc = csv_path if csv_path else "内置标准测试件"
         job.log("INFO", f"已启动多策略对比评测: 数据源={src_desc}, 方案={list(target_schemes)}")

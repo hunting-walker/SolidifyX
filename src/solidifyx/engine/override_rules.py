@@ -60,7 +60,6 @@ from .region_rules import (
     layer_matches_parity,
     normalize_polygon_points,
     prepare_roi_geometry,
-    resolve_effective_direction_mode,
     vector_matches_roi,
 )
 from .vector_io import (
@@ -127,7 +126,6 @@ def apply_batch_edit_to_vectors(
     speed_end_val: float = 0.0,
     before_wait_s: Optional[float] = None,
     after_wait_s: Optional[float] = None,
-    reverse_dir: bool = False,
     direction_mode: DirectionMode = "keep",
     direction_angle_deg: float = 0.0,
     reverse_order: bool = False,
@@ -194,7 +192,6 @@ def apply_batch_edit_to_vectors(
         valid_idx,
         direction_mode=direction_mode,
         direction_angle_deg=direction_angle_deg,
-        reverse_dir=reverse_dir,
         reverse_order=reverse_order,
     )
     return n_sel
@@ -282,7 +279,6 @@ def apply_ruleset_to_layer(
                 matched_idx,
                 direction_mode=rule.direction_mode,
                 direction_angle_deg=rule.direction_angle_deg,
-                reverse_dir=rule.reverse_dir,
                 reverse_order=rule.reverse_order,
             )
             hits += len(matched_idx)
@@ -316,7 +312,6 @@ def apply_ruleset_to_layer(
                 matched_idx,
                 direction_mode=rule.direction_mode,
                 direction_angle_deg=rule.direction_angle_deg,
-                reverse_dir=rule.reverse_dir,
                 reverse_order=rule.reverse_order,
             )
             hits += len(matched_idx)
@@ -446,5 +441,5 @@ __all__ = [
     "RoiMatchMode", "RoiOverrideRule", "STRATEGY_TARGET_TO_INT", "TemplateMatchBy", "VectorKindFilter",
     "apply_batch_edit_to_vectors", "apply_direction_and_order", "apply_ruleset_to_layer",
     "apply_ruleset_to_project", "build_roi_multipolygon", "layer_matches_parity", "load_override_ruleset",
-    "normalize_polygon_points", "resolve_effective_direction_mode", "save_override_ruleset", "vector_matches_roi",
+    "normalize_polygon_points", "save_override_ruleset", "vector_matches_roi",
 ]

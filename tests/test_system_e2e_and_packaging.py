@@ -148,7 +148,7 @@ def test_override_rules_engine_and_build_injection(tmp_path: Path) -> None:
         sample_vecs, [0, 2, 4],
         power_mode="ramp", power_val=80.0, power_end_val=160.0,
         speed_mode="scale", speed_val=1.2,
-        reverse_dir=True,
+        direction_mode="reverse",
     )
     assert changed == 3
     assert sample_vecs[0].power_w == 80.0
@@ -279,7 +279,7 @@ def test_visual_ext_metrics_and_gui_workbench(tmp_path: Path) -> None:
         power_val=155.5,
         speed_mode="set",
         speed_val=777.0,
-        reverse_dir=True,
+        direction_mode="reverse",
     ) == 2
     rep = save_and_audit_editor_layer(
         project_dir=str(proj_dir),

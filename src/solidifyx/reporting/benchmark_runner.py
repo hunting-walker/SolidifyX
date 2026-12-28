@@ -3,8 +3,7 @@
 说明：
     - 默认对比策略集合由 `DEFAULT_BENCHMARK_SCHEMES` 定义，采用语义直观的英文 Key：
       `BasicLine` / `IslandPartition` / `AdaptiveFull` / `AdaptiveCoreMerge`；
-    - 通过 `LEGACY_SCHEME_ALIASES` 与 `resolve_scheme_name()` 兼容旧版名称
-      （`Baseline` / `Scheme_A` / `Scheme_B` / `Scheme_B_HullCore`）。
+    - 通过 `resolve_scheme_name()` 校验并规范化策略名称。
 """
 
 from __future__ import annotations
@@ -50,22 +49,12 @@ _SCHEME_SWITCHES: Dict[str, Dict[str, str]] = {
     "AdaptiveCoreMerge": dict(zone="1", island="0", mono="1", tsp="1", upwind="1", short="1", core="2"),
 }
 
-# 历史策略名兼容映射（仅用于解析旧脚本/旧 API 请求）
-LEGACY_SCHEME_ALIASES: Dict[str, str] = {
-    "Baseline": "BasicLine",
-    "Scheme_A": "IslandPartition",
-    "Scheme_B": "AdaptiveFull",
-    "Scheme_B_HullCore": "AdaptiveCoreMerge",
-}
-
-
 def resolve_scheme_name(scheme: str) -> str:
-    """将对比策略名称（含历史别名）规范化为 `_SCHEME_SWITCHES` 中的标准 Key。"""
+    """校验并返回 `_SCHEME_SWITCHES` 中的规范对比策略 Key。"""
     raw = str(scheme or "").strip()
-    canonical = LEGACY_SCHEME_ALIASES.get(raw, raw)
-    if canonical not in _SCHEME_SWITCHES:
+    if raw not in _SCHEME_SWITCHES:
         raise ValueError(f"未知对比策略 '{scheme}'，支持: {sorted(_SCHEME_SWITCHES)}")
-    return canonical
+    return raw
 
 
 def _write_benchmark_csv(

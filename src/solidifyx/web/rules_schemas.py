@@ -68,7 +68,6 @@ class LayerBatchEditReq(BaseModel):
     speed_end_val: float = 0.0
     before_wait_s: Optional[float] = Field(default=None, ge=0.0)
     after_wait_s: Optional[float] = Field(default=None, ge=0.0)
-    reverse_dir: bool = False
     direction_mode: DirectionMode = "keep"
     direction_angle_deg: float = 0.0
     reverse_order: bool = False
@@ -120,7 +119,6 @@ class RoiOverrideRuleReq(BaseModel):
     speed_scale: Optional[float] = Field(default=None, gt=0.0)
     before_wait_s: Optional[float] = Field(default=None, ge=0.0)
     after_wait_s: Optional[float] = Field(default=None, ge=0.0)
-    reverse_dir: bool = False
     direction_mode: DirectionMode = "keep"
     direction_angle_deg: float = 0.0
     reverse_order: bool = False
@@ -176,7 +174,6 @@ class LayerTemplateRuleReq(BaseModel):
     speed_scale: Optional[float] = Field(default=None, gt=0.0)
     before_wait_s: Optional[float] = Field(default=None, ge=0.0)
     after_wait_s: Optional[float] = Field(default=None, ge=0.0)
-    reverse_dir: bool = False
     direction_mode: DirectionMode = "keep"
     direction_angle_deg: float = 0.0
     reverse_order: bool = False

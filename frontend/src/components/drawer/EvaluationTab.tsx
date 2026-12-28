@@ -24,16 +24,12 @@ const ARCHETYPE_LABELS: Record<string, string> = {
   MultiIslandLattice: "多孔晶格件",
 };
 
-// 对比策略展示名称映射：以新规范 Key 为主，同时保留旧代号映射以兼容历史评测报告
+// 对比策略展示名称映射
 const SCHEME_LABELS: Record<string, string> = {
   BasicLine: "基础平行线",
   IslandPartition: "棋盘格分区",
   AdaptiveFull: "全自适应优化",
   AdaptiveCoreMerge: "自适应 + 隔层合并",
-  Baseline: "基础平行线",
-  Scheme_A: "棋盘格分区",
-  Scheme_B: "全自适应优化",
-  Scheme_B_HullCore: "自适应 + 隔层合并",
 };
 
 export const EvaluationTab: React.FC<EvaluationTabProps> = ({

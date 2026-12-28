@@ -28,7 +28,6 @@ from ..models import EPSILON, PartConfig, ScanVector, ZoneType, quantize_coord_m
 from .contour import _ensure_multipolygon
 from .hatch_spiral import build_interlace_pass_order
 from .monotone_decomp import (
-    _decompose_rows_to_monotone_patches,
     decompose_connected_monotone_patches,
     orient_elongated_subdomains,
     slice_rotated_polygon_rows,

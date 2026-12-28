@@ -3,8 +3,6 @@
 设计约定：
     - `PROCESS_PRESETS` 的规范 Key 以工艺物理行为命名（如 `adaptive_line`、`honeycomb_spot`），
       避免出现难以理解的实验代号（如 `scheme_b` / `baseline`）；
-    - 为兼容历史脚本、CLI 命令与旧测试用例，保留 `LEGACY_PRESET_ALIASES` 并在
-      `resolve_preset_key()` 中统一归一化；
     - 切换预设时必须先按 `_PRESET_RESET_FIELDS` 全量重置互斥字段，防止从点熔切回线扫
       （或从纯点熔切回自适应）时残留旧参数导致校验冲突。
 """
@@ -31,21 +29,12 @@ PROCESS_PRESETS: Dict[str, str] = {
     "basic_line": "基础平行线扫（无优化）",
 }
 
-# 旧版预设 Key 别名映射（仅用于向后兼容解析，不再向前端暴露）
-LEGACY_PRESET_ALIASES: Dict[str, str] = {
-    "scheme_b": "adaptive_line",
-    "spot_research": "honeycomb_spot",
-    "baseline": "basic_line",
-}
-
-
 def resolve_preset_key(preset_key: str) -> str:
-    """将预设 Key（含历史别名）规范化为 `PROCESS_PRESETS` 中的标准 Key。"""
+    """校验并返回 `PROCESS_PRESETS` 中的规范预设 Key。"""
     raw = str(preset_key or "").strip()
-    canonical = LEGACY_PRESET_ALIASES.get(raw, raw)
-    if canonical not in PROCESS_PRESETS:
+    if raw not in PROCESS_PRESETS:
         raise ValueError(f"未知工艺预设 '{preset_key}'，可选值: {sorted(PROCESS_PRESETS)}")
-    return canonical
+    return raw
 
 TEMPLATE_ROWS: List[List[str]] = [
     ["Base_plate_size_x", "# 基板 X 尺寸 (mm; 仅在 C 列填写)", "100", ""],
@@ -259,7 +248,7 @@ def apply_preset_to_part(
 
     参数：
         part: 待修改的零件配置对象（原地更新并返回）。
-        preset_key: 规范预设 Key，或 `LEGACY_PRESET_ALIASES` 中的历史别名。
+        preset_key: `PROCESS_PRESETS` 中的规范预设 Key。
         time_decimal_places: 可选时间精度小数位；传入时会对驻留时间向上量化保底，
             防止四舍五入后变成 0 或低于硬件最小驻留阈值。
     """

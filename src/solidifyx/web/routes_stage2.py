@@ -358,7 +358,6 @@ def build_stage2_router(
                     speed_end_val=req.speed_end_val,
                     before_wait_s=req.before_wait_s,
                     after_wait_s=req.after_wait_s,
-                    reverse_dir=req.reverse_dir,
                     direction_mode=req.direction_mode,
                     direction_angle_deg=req.direction_angle_deg,
                     reverse_order=req.reverse_order,
@@ -412,7 +411,7 @@ def build_stage2_router(
         try:
             safe_out = validate_local_path_safe(req.output_dir or "output/benchmark_web")
             safe_csv = validate_local_path_safe(req.csv_path, required_exts=(".csv",)) if req.csv_path else None
-            # 统一将历史方案别名映射为规范 Key，并按首次出现顺序去重
+            # 统一规范化方案 Key，并按首次出现顺序去重
             eff_schemes = (
                 list(dict.fromkeys(resolve_scheme_name(s) for s in req.schemes))
                 if req.schemes

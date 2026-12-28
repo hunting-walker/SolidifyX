@@ -174,7 +174,6 @@ export const CrossLayerRulesTab: React.FC<CrossLayerRulesTabProps> = ({
       speed_scale: sps.ok ? sps.value : null,
       before_wait_s: rbw.ok ? rbw.value : null,
       after_wait_s: raw.ok ? raw.value : null,
-      reverse_dir: ruleDirMode === "reverse",
       direction_mode: ruleDirMode,
       direction_angle_deg: ruleDirAngleDeg,
       reverse_order: ruleReverseOrder,

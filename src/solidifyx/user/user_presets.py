@@ -20,7 +20,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from ..config.config_validation import validate_part_config
 from ..config.csv_presets import (
     DEFAULT_PRESET_KEY,
-    LEGACY_PRESET_ALIASES,
     PRESET_EXCLUDED_FIELDS,
     PROCESS_PRESETS,
     apply_preset_fields_to_part,
@@ -77,7 +76,7 @@ def slugify_preset_name(label: str, explicit_slug: str = "") -> str:
             s = ascii_part
     if s.upper() in _RESERVED_STEMS:
         raise ValueError(f"预设标识 '{s}' 为系统保留名称。")
-    if s in PROCESS_PRESETS or s in LEGACY_PRESET_ALIASES:
+    if s in PROCESS_PRESETS:
         raise ValueError(f"预设标识 '{s}' 与内置工艺预设冲突。")
     return s
 
@@ -133,7 +132,7 @@ def _preset_path(slug: str) -> str:
 
 def _extract_user_slug(key_or_slug: str) -> str:
     raw = (key_or_slug or "").strip()
-    if raw in PROCESS_PRESETS or raw in LEGACY_PRESET_ALIASES:
+    if raw in PROCESS_PRESETS:
         raise ValueError(f"内置预设 '{raw}' 不可修改或删除。")
     slug = raw[len(USER_PRESET_PREFIX):] if raw.lower().startswith(USER_PRESET_PREFIX) else raw
     slug = slug.strip().lower()
