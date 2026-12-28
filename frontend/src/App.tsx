@@ -153,6 +153,7 @@ export const App: React.FC = () => {
     project, displayMode, stackMode, setStackMode, partFilter, activeLayer, setActiveLayer,
     rangeStart, rangeEnd, ghostPrev, includeDisabled, lowerContourOnly, layerReloadSeq, roiTool,
     keyboardBlocked: Boolean(pickerMode || wizardOpen || confirmExitOpen || confirmCompileDirtyOpen || pendingNavAction || prefsOpen),
+    onLivePlaybackRatio: (r) => viewportRef.current?.setPlaybackRatioLive(r),
     onLog: pushLog,
   });
 

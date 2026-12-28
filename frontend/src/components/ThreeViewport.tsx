@@ -42,7 +42,11 @@ import {
 import { populateHighlightGroup } from "./viewport/buildHighlightGroup";
 import {
   buildToolpathOrLayoutScene,
+  recolorToolpathScene,
+  updateLayoutSelectionMaterials,
   vectorKeyOf,
+  type ColorTargetBuffers,
+  type LayoutPartStyleHandle,
   type PlaybackStep,
   type RawBounds,
   type TopPickEntry,
@@ -64,6 +68,7 @@ export { vectorKeyOf };
 
 export interface ViewportHandle {
   applyCameraPreset: (preset: CameraPreset) => void;
+  setPlaybackRatioLive: (ratio: number) => void;
 }
 
 interface ThreeViewportProps {
@@ -122,7 +127,15 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
   const topSpotsObjRef = useRef<Points | null>(null);
   const topJumpsObjRef = useRef<LineSegments | null>(null);
   const topArrowsObjRef = useRef<Mesh | null>(null);
+  const lowerLinesObjRef = useRef<LineSegments | null>(null);
   const lowerLinesMatRef = useRef<LineBasicMaterial | null>(null);
+  const layoutPartStylesRef = useRef<Map<number, LayoutPartStyleHandle>>(new Map());
+  const colorTargetsRef = useRef<ColorTargetBuffers>({
+    topLines: new Int32Array(0),
+    topSpots: new Int32Array(0),
+    lowerLines: new Int32Array(0),
+  });
+  const lastShowArrowsRef = useRef<boolean>(props.showArrows);
   const topFocusMarkerRef = useRef<Mesh | null>(null);
   const topPickListRef = useRef<TopPickEntry[]>([]);
   const topTimelineRef = useRef<PlaybackStep[]>([]);
@@ -164,9 +177,10 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     const r = Math.max(0.01, Math.min(1, playbackRatioRef.current));
     const timeline = topTimelineRef.current;
     const list = topPickListRef.current;
-    if (r >= 0.999 || timeline.length === 0) return list;
-    const stepIdx = Math.min(timeline.length - 1, Math.max(0, Math.floor((timeline.length - 1) * r)));
-    return list.slice(0, timeline[stepIdx]?.pickCount ?? list.length);
+    const sliced = r >= 0.999 || timeline.length === 0
+      ? list
+      : list.slice(0, timeline[Math.min(timeline.length - 1, Math.max(0, Math.floor((timeline.length - 1) * r)))]?.pickCount ?? list.length);
+    return propsRef.current.showSpots ? sliced : sliced.filter((e) => !e.info.is_spot);
   };
 
   /** 调度按需渲染帧：同步 ViewCube 姿态、布局徽章及多边形 ROI 顶点/坐标浮窗屏幕投影。 */
@@ -339,7 +353,13 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     scheduleRender(4);
   };
 
-  useImperativeHandle(ref, () => ({ applyCameraPreset: (preset: CameraPreset) => applyPresetInternal(preset) }));
+  useImperativeHandle(ref, () => ({
+    applyCameraPreset: (preset: CameraPreset) => applyPresetInternal(preset),
+    setPlaybackRatioLive: (ratio: number) => {
+      playbackRatioRef.current = ratio;
+      applyPlaybackDrawRange();
+    },
+  }));
 
   // === WebGL 渲染器、正交/透视双相机、OrbitControls 及上下文丢失恢复生命周期 ===
   useEffect(() => {
@@ -391,28 +411,81 @@ export const ThreeViewport = React.forwardRef<ViewportHandle, ThreeViewportProps
     }
     disposeThreeGroup(worldGroupRef.current);
     pickedInfoMapRef.current.clear();
+    const p = propsRef.current;
     const built = buildToolpathOrLayoutScene({
       worldGroup: worldGroupRef.current, displayMode: props.displayMode, layoutPreview: props.layoutPreview,
-      selectedLayoutPartId: props.selectedLayoutPartId, layoutPartGroups: layoutPartGroupsRef.current,
+      selectedLayoutPartId: p.selectedLayoutPartId, layoutPartGroups: layoutPartGroupsRef.current,
       activeDrag: interactions.layoutDragRef.current, pendingDrags: interactions.pendingDragsRef.current,
       layerData: props.layerData, stackMode: props.stackMode, activeLayer: props.activeLayer,
-      lowerOpacity: propsRef.current.lowerOpacity, lowerContourOnly: props.lowerContourOnly,
-      colorMode: props.colorMode, visibleZones: props.visibleZones, showSpots: props.showSpots,
-      showJumps: props.showJumps, showArrows: props.showArrows, spotTex: spotTexRef.current,
+      lowerOpacity: p.lowerOpacity, lowerContourOnly: props.lowerContourOnly,
+      colorMode: p.colorMode, visibleZones: props.visibleZones, showSpots: p.showSpots,
+      showJumps: p.showJumps, showArrows: p.showArrows, spotTex: spotTexRef.current,
       pickedInfoMap: pickedInfoMapRef.current,
     });
     topLinesObjRef.current = built.topLinesObj;
     topSpotsObjRef.current = built.topSpotsObj;
     topJumpsObjRef.current = built.topJumpsObj;
     topArrowsObjRef.current = built.topArrowsObj;
+    lowerLinesObjRef.current = built.lowerLinesObj;
     lowerLinesMatRef.current = built.lowerLinesMat;
+    layoutPartStylesRef.current = built.layoutPartStyles;
+    colorTargetsRef.current = built.colorTargets;
+    lastShowArrowsRef.current = p.showArrows;
     topPickListRef.current = built.pickList;
     topTimelineRef.current = built.timeline;
     rawBoundsRef.current = built.bounds;
     updateScaledBounds(props.zScale);
     applyPlaybackDrawRange();
     scheduleRender(2);
-  }, [props.layerData, props.layoutPreview, props.selectedLayoutPartId, props.displayMode, props.stackMode, props.activeLayer, props.lowerContourOnly, props.colorMode, props.visibleZones, props.showSpots, props.showJumps, props.showArrows]);
+  }, [props.layerData, props.layoutPreview, props.displayMode, props.stackMode, props.activeLayer, props.lowerContourOnly, props.visibleZones]);
+
+  // === 轻量快路径：显隐切换仅改 .visible，不重建几何缓冲 ===
+  useEffect(() => {
+    if (topSpotsObjRef.current) topSpotsObjRef.current.visible = props.showSpots;
+    if (topJumpsObjRef.current) topJumpsObjRef.current.visible = props.showJumps;
+    if (topArrowsObjRef.current) topArrowsObjRef.current.visible = props.showArrows;
+    if (lastShowArrowsRef.current !== props.showArrows) {
+      lastShowArrowsRef.current = props.showArrows;
+      if (topLinesObjRef.current && props.displayMode === "toolpath") {
+        recolorToolpathScene(
+          {
+            topLinesObj: topLinesObjRef.current,
+            topSpotsObj: topSpotsObjRef.current,
+            lowerLinesObj: lowerLinesObjRef.current,
+            colorTargets: colorTargetsRef.current,
+          },
+          props.layerData,
+          props.colorMode,
+          props.showArrows
+        );
+      }
+    }
+    scheduleRender(1);
+  }, [props.showSpots, props.showJumps, props.showArrows]);
+
+  // === 轻量快路径：着色模式切换仅原地覆写 color TypedArray ===
+  useEffect(() => {
+    if (props.displayMode !== "toolpath") return;
+    recolorToolpathScene(
+      {
+        topLinesObj: topLinesObjRef.current,
+        topSpotsObj: topSpotsObjRef.current,
+        lowerLinesObj: lowerLinesObjRef.current,
+        colorTargets: colorTargetsRef.current,
+      },
+      props.layerData,
+      props.colorMode,
+      props.showArrows
+    );
+    scheduleRender(1);
+  }, [props.colorMode]);
+
+  // === 轻量快路径：布局选中高亮仅更新材质透明度与边线色 ===
+  useEffect(() => {
+    if (props.displayMode !== "layout") return;
+    updateLayoutSelectionMaterials(layoutPartStylesRef.current, props.selectedLayoutPartId);
+    scheduleRender(1);
+  }, [props.selectedLayoutPartId, props.displayMode]);
 
   // === 轻量快速通道：仅调整下层透明度材质，避免滑块拖动触发全量场景重建 ===
   useEffect(() => {

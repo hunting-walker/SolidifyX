@@ -27,6 +27,7 @@ interface UseLayerPlaybackParams {
   layerReloadSeq: number;
   keyboardBlocked: boolean;
   roiTool: RoiDrawTool;
+  onLivePlaybackRatio?: (ratio: number) => void;
   onLog: (level: "INFO" | "WARN" | "ERROR", msg: string) => void;
 }
 
@@ -39,6 +40,10 @@ export function useLayerPlayback(p: UseLayerPlaybackParams) {
   const [loadedLayerKey, setLoadedLayerKey] = useState("");
   const playAllLayersRef = useRef(playAllLayers);
   playAllLayersRef.current = playAllLayers;
+  const liveRatioRef = useRef(playbackRatio);
+  liveRatioRef.current = playbackRatio;
+  const onLiveRatioRef = useRef(p.onLivePlaybackRatio);
+  onLiveRatioRef.current = p.onLivePlaybackRatio;
 
   const fetchLowerContourOnly = p.stackMode === "cutaway3d" && p.lowerContourOnly;
   const totalLayers = Math.max(1, p.project?.manifest.total_layers || 1);
@@ -199,10 +204,28 @@ export function useLayerPlayback(p: UseLayerPlaybackParams) {
   useEffect(() => {
     if (!playing || !isLayerReady) return;
     if (playAllLayers && !hasActiveLayerVectors) return;
-    const timer = window.setInterval(() => {
-      setPlaybackRatio((prev) => Math.min(1.0, prev + 0.015 * playbackSpeed));
-    }, 33);
-    return () => window.clearInterval(timer);
+    let rafId = 0;
+    let lastTs = performance.now();
+    let lastUiSync = lastTs;
+    let ratio = liveRatioRef.current;
+
+    const tick = (now: number) => {
+      const dtSec = Math.min(Math.max((now - lastTs) / 1000, 0), 0.1);
+      lastTs = now;
+      ratio = Math.min(1.0, ratio + 0.45 * playbackSpeed * dtSec);
+      liveRatioRef.current = ratio;
+      onLiveRatioRef.current?.(ratio);
+
+      if (now - lastUiSync >= 80 || ratio >= 1.0) {
+        lastUiSync = now;
+        setPlaybackRatio(ratio);
+      }
+      if (ratio < 1.0) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
   }, [playing, isLayerReady, playAllLayers, hasActiveLayerVectors, playbackSpeed]);
 
   useEffect(() => {
