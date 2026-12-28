@@ -382,11 +382,7 @@ export interface PartConfigForm {
   export_editable_vectors: string;
   override_rules_path: string;
   switch_create_animation: number;
-  scan_offset_visualize_mm: number;
-  spot_per_frame_visualize: number;
   switch_create_local_view: number;
-  switch_create_contour_view: number;
-  switch_create_support_view: number;
   switch_create_3d_html: number;
   switch_create_zone_view: number;
   switch_create_jump_view: number;

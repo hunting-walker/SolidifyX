@@ -147,8 +147,8 @@ def test_spot_doe_safety_and_atomic_project_init(tmp_path: Path) -> None:
     assert not (fail_dir / "AtomicFail_slices").exists()
 
 
-def test_presets_path_independence_and_template_102_keys_alignment() -> None:
-    """校验任意预设 A->B 切换无旧键残留，且 TEMPLATE_ROWS 与磁盘模板均严格覆盖 102 个 Schema 键。"""
+def test_presets_path_independence_and_template_98_keys_alignment() -> None:
+    """校验任意预设 A->B 切换无旧键残留，且 TEMPLATE_ROWS 与磁盘模板均严格覆盖 98 个 Schema 键。"""
     keys = list(PROCESS_PRESETS.keys())
     for dst in keys:
         fresh = apply_preset_to_part(PartConfig(part_id=1, geometry_source="cli", cli_file_path="x.cli"), dst)
@@ -160,7 +160,7 @@ def test_presets_path_independence_and_template_102_keys_alignment() -> None:
 
     schema = get_config_schema()
     schema_keys = {item["csv_key"] for item in schema["global_fields"] + schema["part_fields"]}
-    assert len(schema_keys) == 102
+    assert len(schema_keys) == 98
 
     tpl_rows_keys = {row[0] for row in TEMPLATE_ROWS}
     assert tpl_rows_keys == schema_keys

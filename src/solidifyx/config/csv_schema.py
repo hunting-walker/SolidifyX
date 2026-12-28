@@ -172,14 +172,10 @@ PART_SCHEMA: List[Dict[str, Any]] = [
     _f("thermal_relax_time_s", "Thermal_relax_time", "回转冷却间隔", "optimization", "s", "float", 0.0, None, None, "锐角短向量回转时不足该间隔自动补足冷却等待 (s)", {"switch_short_vec_control": [1]}),
     _f("min_spot_dwell_s", "Min_spot_dwell", "最小点熔驻留时间", "optimization", "s", "float", 0.000001, None, None, "硬件允许的最小单点出光时间 (s; 须 >= 10^-Time_decimal_places)"),
 
-    # 6. io_visual (12)
+    # 6. io_visual (8)
     _f("export_editable_vectors", "Export_editable_vectors", "导出可编辑轨迹层", "io_visual", "", "str", None, None, None, "导出 _vectors.csv 的层范围: 0 | all | 如 '1-5,10'"),
     _f("override_rules_path", "Override_rules_path", "跨层规则文件", "io_visual", "", "path", None, None, None, "可选 override_rules.json 路径 (支持相对路径)"),
     _f("switch_create_animation", "Switch_create_animation", "生成扫描动画 GIF", "io_visual", "", "switch", 0, 1, None, "离线 visualize 是否生成单层扫描动画 GIF (1/0)"),
-    _f("scan_offset_visualize_mm", "Scan_offset_visualize", "出图参考线距", "io_visual", "mm", "float", 0.0, None, None, "离线动画/视图绘制间距参考 (mm)"),
-    _f("spot_per_frame_visualize", "Spot_per_frame_visualize", "动画每帧点数", "io_visual", "点", "int", 1, None, None, "离线 GIF 动画点熔每帧绘制点数"),
-    _f("switch_create_contour_view", "Switch_create_contour_view", "生成轮廓检查图", "io_visual", "", "switch", 0, 1, None, "离线输出轮廓与搭接检查图 (1/0)"),
-    _f("switch_create_support_view", "Switch_create_support_view", "生成支撑检查图", "io_visual", "", "switch", 0, 1, None, "离线输出支撑结构检查图 (1/0)"),
     _f("switch_create_3d_html", "Switch_create_3d_html", "生成离线 3D HTML", "io_visual", "", "switch", 0, 1, None, "离线生成交互式 3D HTML 文件 (1/0)"),
     _f("switch_create_zone_view", "Switch_create_zone_view", "生成特征分区图", "io_visual", "", "switch", 0, 1, None, "离线输出特征分区检查图 (1/0)"),
     _f("switch_create_jump_view", "Switch_create_jump_view", "生成空跳对比图", "io_visual", "", "switch", 0, 1, None, "离线输出空跳优化前后对比图 (1/0)"),
@@ -194,7 +190,7 @@ CSV_KEY_TO_FIELD: Dict[str, str] = {
 
 
 def get_config_schema() -> Dict[str, Any]:
-    """导出完整 CSV 参数 Schema 元数据（6 分组、GlobalConfig 8 项 + PartConfig 94 项）。"""
+    """导出完整 CSV 参数 Schema 元数据（6 分组、GlobalConfig 8 项 + PartConfig 90 项）。"""
     return {
         "groups": GROUPS,
         "global_fields": GLOBAL_SCHEMA,

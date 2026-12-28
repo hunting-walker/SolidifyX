@@ -396,11 +396,7 @@ class PartConfig:
 
     # 可视化开关
     switch_create_animation: int = 0
-    scan_offset_visualize_mm: float = 0.0
-    spot_per_frame_visualize: int = 100
     switch_create_local_view: int = 1
-    switch_create_contour_view: int = 0
-    switch_create_support_view: int = 0
     switch_create_3d_html: int = 0
     switch_create_zone_view: int = 0
     switch_create_jump_view: int = 0

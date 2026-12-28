@@ -63,7 +63,6 @@ _FINITE_PART_FLOAT_FIELDS: Tuple[Tuple[str, str], ...] = (
     ("short_vec_crit_len_mm", "Short_vec_crit_len"),
     ("short_vec_min_power_ratio", "Short_vec_min_power_ratio"),
     ("thermal_relax_time_s", "Thermal_relax_time"),
-    ("scan_offset_visualize_mm", "Scan_offset_visualize"),
 )
 
 _SWITCH_FIELDS: Tuple[Tuple[str, str], ...] = (
@@ -79,8 +78,6 @@ _SWITCH_FIELDS: Tuple[Tuple[str, str], ...] = (
     ("switch_short_vec_control", "Switch_short_vec_control"),
     ("switch_create_animation", "Switch_create_animation"),
     ("switch_create_local_view", "Switch_create_local spatial view"),
-    ("switch_create_contour_view", "Switch_create_contour_view"),
-    ("switch_create_support_view", "Switch_create_support_view"),
     ("switch_create_3d_html", "Switch_create_3d_html"),
     ("switch_create_zone_view", "Switch_create_zone_view"),
     ("switch_create_jump_view", "Switch_create_jump_view"),
@@ -215,7 +212,6 @@ def validate_part_config(
     _require_strict_int(sc, "Downskin_layers", part.downskin_layers, lo=0, hi=200)
     _require_strict_int(sc, "Upskin_layers", part.upskin_layers, lo=0, hi=200)
     _require_strict_int(sc, "Core_combine_layers", part.core_combine_layers, lo=1, hi=50)
-    _require_strict_int(sc, "Spot_per_frame_visualize", part.spot_per_frame_visualize, lo=1, hi=100000)
     _require_strict_int(sc, "Support_mesh_number_x", part.support_mesh_number_x, lo=0, hi=500)
     _require_strict_int(sc, "Support_mesh_number_y", part.support_mesh_number_y, lo=0, hi=500)
     _require_strict_int(sc, "Downskin_strategy", part.downskin_strategy, lo=0, hi=5)
@@ -266,10 +262,6 @@ def validate_part_config(
         raise ValueError(f"[Part {pid}] Island_size={part.island_size_mm} 必须 >= 0.2 mm。")
     if not (0.0 <= part.island_min_area_ratio <= 1.0):
         raise ValueError(f"[Part {pid}] Island_min_area_ratio={part.island_min_area_ratio} 必须在 [0, 1] 范围内。")
-    if part.scan_offset_visualize_mm < 0.0:
-        raise ValueError(f"[Part {pid}] Scan_offset_visualize 不能为负。")
-    if int(part.spot_per_frame_visualize) < 1:
-        raise ValueError(f"[Part {pid}] Spot_per_frame_visualize 必须 >= 1。")
     if part.core_combine_layers < 1:
         raise ValueError(f"[Part {pid}] Core_combine_layers 必须 >= 1。")
     if (

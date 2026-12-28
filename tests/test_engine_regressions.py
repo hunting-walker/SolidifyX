@@ -294,18 +294,27 @@ def test_all_presets_pairwise_switch_and_missing_csv_fields_roundtrip(tmp_path: 
     p = PartConfig(
         part_id=1,
         geometry_source="rect",
-        scan_offset_visualize_mm=0.15,
-        spot_per_frame_visualize=55,
-        switch_create_contour_view=1,
-        switch_create_support_view=1,
+        switch_create_animation=1,
+        switch_create_3d_html=1,
+        switch_create_zone_view=1,
+        switch_create_jump_view=1,
+        switch_create_vector_id_view=1,
     )
     out_csv = serialize_project_csv(GlobalConfig(), [p], str(tmp_path / "roundtrip_vis_fields.csv"))
+    with open(out_csv, "a", encoding="utf-8-sig", newline="") as f:
+        f.write(
+            "Scan_offset_visualize,# legacy,0.15\n"
+            "Spot_per_frame_visualize,# legacy,55\n"
+            "Switch_create_contour_view,# legacy,1\n"
+            "Switch_create_support_view,# legacy,1\n"
+        )
     _, parsed = parse_csv_config(out_csv)
     rp = parsed[0]
-    assert math.isclose(rp.scan_offset_visualize_mm, 0.15, abs_tol=1e-6)
-    assert rp.spot_per_frame_visualize == 55
-    assert rp.switch_create_contour_view == 1
-    assert rp.switch_create_support_view == 1
+    assert rp.switch_create_animation == 1
+    assert rp.switch_create_3d_html == 1
+    assert rp.switch_create_zone_view == 1
+    assert rp.switch_create_jump_view == 1
+    assert rp.switch_create_vector_id_view == 1
 
 
 def test_hash_path_not_truncated_and_ablation_clone_multipart(tmp_path: Path) -> None:
