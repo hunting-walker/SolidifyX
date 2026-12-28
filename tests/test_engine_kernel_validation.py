@@ -232,7 +232,7 @@ def test_compiler_audit_and_override_rules_safety(tmp_path: Path) -> None:
     assert not fail_rep.passed and txt_p.read_text(encoding="utf-8") == before
 
     # Valid edit refreshes manifest.json and audit_report.json
-    csv_p = laser1 / "EditableVectors" / "part_1_layer_1_vectors.csv"
+    csv_p = proj / "EditableVectors" / "part_1_layer_1_vectors.csv"
     ok_vec = ScanVector(0.0, 0.0, 2.0, 0.0, 120.0, 500.0, vec_id=1, exec_order=1)
     export_layer_vectors_csv(str(csv_p), [ok_vec])
     rs_ok = OverrideRuleSet(template_rules=[LayerTemplateRule(part_id=1, source_layer=1, target_layer_start=1, target_layer_end=1, match_by="vec_id", match_vec_ids=[1], power_w=150.0)])

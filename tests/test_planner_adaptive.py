@@ -194,7 +194,7 @@ def test_end_to_end_adaptive_full_all_three_archetypes(tmp_path) -> None:
         assert not res["aborted"]
         assert res["audit_report"].passed, f"{name} 审计失败: {res['audit_report'].errors}"
 
-        vis_dir = os.path.join(res["laser1_dir"], "VisualOutput")
+        vis_dir = os.path.join(res["project_dir"], "VisualOutput")
         mid_layer = 3
         for prefix in ("Zone_Partition", "Jump_Comparison", "Power_Speed_Heatmap"):
             img_path = os.path.join(vis_dir, f"{prefix}_Part_1_Layer_{mid_layer}.png")

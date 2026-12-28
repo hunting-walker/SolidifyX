@@ -74,7 +74,7 @@ def batch_edit_layer_vectors(
     gcfg, min_dwell_by_part, _ = scan_project_metadata(abs_proj)
     txt_path = os.path.join(abs_proj, "laser1", f"laser_1_part_{part_id}_layer_{layer_num}.txt")
     csv_path = os.path.join(
-        abs_proj, "laser1", "EditableVectors", f"part_{part_id}_layer_{layer_num}_vectors.csv"
+        abs_proj, "EditableVectors", f"part_{part_id}_layer_{layer_num}_vectors.csv"
     )
     had_csv = os.path.isfile(csv_path)
     if not had_csv and not os.path.isfile(txt_path):

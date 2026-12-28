@@ -75,7 +75,7 @@ def test_end_to_end_cli_and_rect_build_plus_two_stage_vector_edit(tmp_path) -> N
     assert len(res["exported_vector_csvs"]) == 3     # Part 1 layers 1-2 + Part 2 layer 1
 
     # 验证关键工程检查图均已生成
-    vis_dir = os.path.join(res["laser1_dir"], "VisualOutput")
+    vis_dir = os.path.join(res["project_dir"], "VisualOutput")
     assert os.path.exists(os.path.join(vis_dir, "Overview_Part_Layout.png"))
     assert os.path.exists(os.path.join(vis_dir, "Vector_ID_Map_Part_1_Layer_1.png"))
     assert os.path.exists(os.path.join(vis_dir, "Power_Speed_Heatmap_Part_1_Layer_1.png"))
@@ -85,7 +85,7 @@ def test_end_to_end_cli_and_rect_build_plus_two_stage_vector_edit(tmp_path) -> N
     #   - 第 1 行：禁用跳过 (enabled=0)
     #   - 第 2 行：翻转扫描方向 (reverse_dir=1)、功率改 188 W、后等待 0.000350 s，并排到 exec_order=9999
     # ------------------------------------------------------------------
-    p1_l1_csv = os.path.join(res["laser1_dir"], "EditableVectors", "part_1_layer_1_vectors.csv")
+    p1_l1_csv = os.path.join(res["project_dir"], "EditableVectors", "part_1_layer_1_vectors.csv")
     with open(p1_l1_csv, "r", encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
         fieldnames = list(rows[0].keys())
@@ -152,10 +152,10 @@ def test_export_vectors_from_project_and_cli_subcommand(tmp_path) -> None:
     assert all(os.path.exists(p) for p in exported)
     assert os.path.basename(exported[0]) == "part_2_layer_1_vectors.csv"
     assert os.path.basename(exported[1]) == "part_2_layer_3_vectors.csv"
-    vis_dir = os.path.join(res["laser1_dir"], "VisualOutput")
+    vis_dir = os.path.join(res["project_dir"], "VisualOutput")
     assert os.path.exists(os.path.join(vis_dir, "Vector_ID_Map_Part_2_Layer_1.png"))
     assert os.path.exists(os.path.join(vis_dir, "Vector_ID_Map_Part_2_Layer_3.png"))
 
     rc = cli_main(["export-vectors", res["project_dir"], "--part", "1", "--layers", "2"])
     assert rc == 0
-    assert os.path.exists(os.path.join(res["laser1_dir"], "EditableVectors", "part_1_layer_2_vectors.csv"))
+    assert os.path.exists(os.path.join(res["project_dir"], "EditableVectors", "part_1_layer_2_vectors.csv"))

@@ -6,7 +6,7 @@
     3. `NewProjectWizardDialog` 批量导入 `.cli`（含 `*_support.cli` 自动配对）、DoE 克隆与配置落地至
        `<Output_Root>/<ProjectName>/<ProjectName>_config.csv` 并驱动 Tab 1 预览；
     4. `VectorEditorPanel` 免工程独立单文件 `.txt`/`.csv` 打开、过滤（Type/Len<=）、双击改参模型
-       及单层协议审计器；以及修正后的 `laser1/EditableVectors` 分区语义计数保真；
+       及单层协议审计器；以及修正后的 `EditableVectors` 分区语义计数保真；
     5. 全包所有 `.py` 文件严格控制在 `<= 600` 行且非 GUI 模块零 `tkinter` 耦合。
 """
 
@@ -90,7 +90,7 @@ def test_cli_inspector_serializer_and_doe_grid_roundtrip(tmp_path: Path) -> None
     gcfg2, parts2 = parse_csv_config(cfg_csv)
     assert len(parts2) == 4 and parts2[3].power_hatch_w == 135.0
 
-    # 用单件开启 export_editable_vectors="all" 验证 laser1/EditableVectors 分区计数恢复正确
+    # 用单件开启 export_editable_vectors="all" 验证 EditableVectors 分区计数恢复正确
     single_csv = serialize_project_csv(GlobalConfig(80.0, 80.0), [base_part], str(tmp_path / "single.csv"))
     res = build_project_from_csv(single_csv, str(tmp_path / "out"), project_name="ThinProj")
     assert res["audit_report"].passed

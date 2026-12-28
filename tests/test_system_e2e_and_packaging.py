@@ -239,12 +239,12 @@ def test_visual_ext_metrics_and_gui_workbench(tmp_path: Path) -> None:
     assert build_res["audit_report"].passed
 
     # 1) 验证 GIF 动画与 100% 离线 3D HTML（零外链 CDN）
-    gif_files = glob.glob(str(proj_dir / "laser1" / "VisualOutput" / "*.gif"))
+    gif_files = glob.glob(str(proj_dir / "VisualOutput" / "*.gif"))
     assert len(gif_files) >= 1
     with Image.open(gif_files[0]) as im:
         assert getattr(im, "n_frames", 1) >= 2
 
-    html_path = proj_dir / "laser1" / "VisualOutput" / "Interactive_3D_Preview.html"
+    html_path = proj_dir / "VisualOutput" / "Interactive_3D_Preview.html"
     assert html_path.exists()
     html_body = html_path.read_text(encoding="utf-8")
     assert "http://" not in html_body and "https://" not in html_body
@@ -253,7 +253,7 @@ def test_visual_ext_metrics_and_gui_workbench(tmp_path: Path) -> None:
     # 2) 验证五维评估与四方案消融 Benchmark
     m = evaluate_compiled_project(str(proj_dir), scheme_name="AdaptiveFull", archetype_name="Mini", save_outputs=True)
     assert m.audit_passed and m.total_vectors > 0
-    assert (proj_dir / "laser1" / "VisualOutput" / "metrics_report.json").exists()
+    assert (proj_dir / "VisualOutput" / "metrics_report.json").exists()
 
     bench_res = run_ablation_benchmark(
         output_dir=str(tmp_path / "bench"),
@@ -269,7 +269,7 @@ def test_visual_ext_metrics_and_gui_workbench(tmp_path: Path) -> None:
     assert rc_vis == 0
 
     # 4) 验证无头批量改参 + 两阶段回写与协议审计闭环
-    csv_l1 = str(proj_dir / "laser1" / "EditableVectors" / "part_1_layer_1_vectors.csv")
+    csv_l1 = str(proj_dir / "EditableVectors" / "part_1_layer_1_vectors.csv")
     vecs_l1 = load_edited_vectors_csv(csv_l1, keep_disabled=True)
     assert len(vecs_l1) >= 2
     assert apply_batch_edit_to_vectors(

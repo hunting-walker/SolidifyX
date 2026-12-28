@@ -301,7 +301,7 @@ def test_transactions_immutable_snapshot_rules_persist_and_brackets(tmp_path: Pa
     assert len(exported) == 2
     l1_txt = proj_dir / "laser1" / "laser_1_part_1_layer_1.txt"
     l1_before = l1_txt.read_text(encoding="utf-8")
-    bad_csv = proj_dir / "laser1" / "EditableVectors" / "part_1_layer_1_vectors.csv"
+    bad_csv = proj_dir / "EditableVectors" / "part_1_layer_1_vectors.csv"
     bad_vecs = [ScanVector(0.0, 0.0, 0.0, 0.0, 100.0, 0.002, is_spot=True, vec_id=1, exec_order=1)]
     export_layer_vectors_csv(str(bad_csv), bad_vecs)
     bad_res = recompile_edited_vectors(str(proj_dir), csv_paths=[str(bad_csv)], refresh_visuals=False)
@@ -333,7 +333,7 @@ def test_transactions_immutable_snapshot_rules_persist_and_brackets(tmp_path: Pa
         ],
     )
     # Trigger Phase 2 stage error via out-of-bounds vector on layer 1 (direct mock via bad power/dwell or OOB)
-    l1_csv = proj_dir / "laser1" / "EditableVectors" / "part_1_layer_1_vectors.csv"
+    l1_csv = proj_dir / "EditableVectors" / "part_1_layer_1_vectors.csv"
     export_layer_vectors_csv(str(l1_csv), [ScanVector(0.0, 0.0, 1.0, 0.0, 100.0, 500.0, vec_id=1, exec_order=1)])
     tx_fail_rs.roi_rules = [
         RoiOverrideRule(part_id=1, layer_start=1, layer_end=1, xmin_mm=-5.0, xmax_mm=5.0, ymin_mm=-5.0, ymax_mm=5.0, speed_or_dwell=0.0001)

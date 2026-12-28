@@ -55,7 +55,6 @@ def _parse_strict_int(token: str) -> int:
 
 def _write_audit_reports(
     project_dir: str,
-    vis_dir: str,
     passed: bool,
     checked_files: int,
     total_vectors: int,
@@ -64,7 +63,7 @@ def _write_audit_reports(
     errors: Sequence[str],
     warnings: Sequence[str],
 ) -> str:
-    """原子写出工程根目录（及已存在 `VisualOutput/`）的 `audit_report.json`。"""
+    """原子写出工程根目录的 `audit_report.json`。"""
     payload = {
         "passed": passed,
         "checked_files": checked_files,
@@ -76,8 +75,6 @@ def _write_audit_reports(
     }
     report_path = os.path.join(project_dir, "audit_report.json")
     atomic_write_json(report_path, payload)
-    if os.path.isdir(vis_dir):
-        atomic_write_json(os.path.join(vis_dir, "audit_report.json"), payload)
     return report_path
 
 
@@ -190,7 +187,7 @@ def audit_project_directory(
 
     参数：
         project_dir: 工程根目录（内含 `layer_setting.txt` 与 `laser1/`）。
-        base_plate_x_mm: 可选基板 X 尺寸（mm）；若为空则尝试从可视化 sidecar 读取。
+        base_plate_x_mm: 可选基板 X 尺寸（mm）；若为空则尝试从根目录 `manifest.json` 读取。
         base_plate_y_mm: 可选基板 Y 尺寸（mm）。
         min_spot_dwell_s: 最小点熔驻留时间下限（s）。
         write_report: 是否把审计结果写入 `audit_report.json`。
@@ -206,12 +203,10 @@ def audit_project_directory(
     ls_path = os.path.join(project_dir, "layer_setting.txt")
     laser1_dir = os.path.join(project_dir, "laser1")
     pos_path = os.path.join(laser1_dir, "laser_1_position.txt")
-    vis_dir = os.path.join(laser1_dir, "VisualOutput")
-    sidecar_path = os.path.join(vis_dir, "laser_1_visualization_params.json")
 
     def _finish_early() -> AuditReport:
         rep_path = (
-            _write_audit_reports(project_dir, vis_dir, False, 0, 0, 0, 0, errors, warnings)
+            _write_audit_reports(project_dir, False, 0, 0, 0, 0, errors, warnings)
             if write_report and os.path.isdir(project_dir)
             else None
         )
@@ -225,15 +220,14 @@ def audit_project_directory(
         return _finish_early()
 
     sidecar: Dict = {}
-    meta_cand = manifest_path if os.path.exists(manifest_path) else sidecar_path
-    if os.path.exists(meta_cand):
+    if os.path.exists(manifest_path):
         try:
-            with open(meta_cand, "r", encoding="utf-8") as f:
+            with open(manifest_path, "r", encoding="utf-8") as f:
                 sidecar = json.load(f)
             if not isinstance(sidecar, dict):
                 raise ValueError("元数据 JSON 根节点不是对象")
         except Exception as exc:
-            errors.append(f"工程元数据文件 '{os.path.basename(meta_cand)}' 损坏或无法解析: {exc}")
+            errors.append(f"工程元数据文件 '{os.path.basename(manifest_path)}' 损坏或无法解析: {exc}")
             sidecar = {}
     if base_plate_x_mm is None:
         base_plate_x_mm = sidecar.get("base_plate_x_mm")
@@ -414,7 +408,6 @@ def audit_project_directory(
     report_path = (
         _write_audit_reports(
             project_dir,
-            vis_dir,
             passed,
             checked_files,
             total_vectors,

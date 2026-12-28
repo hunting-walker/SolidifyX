@@ -98,14 +98,12 @@ def _persist_promoted_parts_meta(
     promoted_ids: Sequence[int],
     guard: Optional[FileRollbackGuard] = None,
 ) -> None:
-    """将当前生效的 `pure_scan_mode` 同步写入 manifest 与 sidecar（保持 `source_config.csv` 不可变）。"""
+    """将当前生效的 `pure_scan_mode` 同步写入 `manifest.json`（保持 `source_config.csv` 不可变）。"""
     part_map = {p.part_id: p for p in part_configs}
     id_set = set(promoted_ids)
 
-    for meta_path in (
-        os.path.join(abs_proj, "manifest.json"),
-        os.path.join(abs_proj, "laser1", "VisualOutput", "laser_1_visualization_params.json"),
-    ):
+    meta_path = os.path.join(abs_proj, "manifest.json")
+    for meta_path in (meta_path,):
         if not os.path.isfile(meta_path):
             continue
         with open(meta_path, "r", encoding="utf-8") as f:
@@ -167,7 +165,7 @@ def replan_project_layers(
     eff_thick = prepared.effective_thickness_um
 
     laser1_dir = os.path.join(abs_proj, "laser1")
-    edit_dir = os.path.join(laser1_dir, "EditableVectors")
+    edit_dir = os.path.join(abs_proj, "EditableVectors")
     bp_hx = (global_cfg.base_plate_x_mm / 2.0) if global_cfg.base_plate_x_mm > 0 else None
     bp_hy = (global_cfg.base_plate_y_mm / 2.0) if global_cfg.base_plate_y_mm > 0 else None
 
@@ -400,11 +398,9 @@ def replan_project_layers(
         )
         if warnings:
             audit_report.warnings.extend(warnings)
-        vis_dir = os.path.join(laser1_dir, "VisualOutput")
-        for rp in (os.path.join(abs_proj, "audit_report.json"), os.path.join(vis_dir, "audit_report.json")):
-            guard.backup(rp)
+        guard.backup(os.path.join(abs_proj, "audit_report.json"))
         audit_report.report_path = _write_audit_reports(
-            abs_proj, vis_dir, audit_report.passed, audit_report.checked_files, audit_report.total_vectors,
+            abs_proj, audit_report.passed, audit_report.checked_files, audit_report.total_vectors,
             audit_report.line_vectors, audit_report.spot_vectors, audit_report.errors, audit_report.warnings,
         )
         if owns_guard:

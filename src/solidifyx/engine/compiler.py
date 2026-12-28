@@ -13,7 +13,7 @@ from .audit import (
     audit_project_directory,
     audit_single_layer_file,
 )
-from ..utils.io_utils import atomic_write_json, atomic_write_text, ceil_to_decimals
+from ..utils.io_utils import atomic_write_text, ceil_to_decimals
 from ..geometry.layout import PartPlacement
 from .manifest import write_project_manifest
 from ..models import (
@@ -65,7 +65,7 @@ def write_global_and_position_files(
     placements: Sequence[PartPlacement],
     effective_thickness_um: Sequence[float],
 ) -> Tuple[str, str]:
-    """写出 `layer_setting.txt`、`laser_1_position.txt` 及可视化侧边 JSON。
+    """写出 `layer_setting.txt` 与 `laser_1_position.txt`。
 
     返回：
         `(project_dir, laser1_dir)`。
@@ -74,9 +74,7 @@ def write_global_and_position_files(
         raise ValueError("placements 不能为空，无法写出全局与位置设置文件。")
 
     laser1_dir = os.path.join(project_dir, "laser1")
-    vis_dir = os.path.join(laser1_dir, "VisualOutput")
     os.makedirs(laser1_dir, exist_ok=True)
-    os.makedirs(vis_dir, exist_ok=True)
 
     expected_ids = list(range(1, len(placements) + 1))
     actual_ids = [p.part_id for p in placements]
@@ -125,28 +123,6 @@ def write_global_and_position_files(
         os.path.join(laser1_dir, "laser_1_position.txt"),
         "\n\n".join(f"{k}\n{v}" for k, v in pos_entries),
     )
-
-    sidecar = {
-        "base_plate_x_mm": global_cfg.base_plate_x_mm,
-        "base_plate_y_mm": global_cfg.base_plate_y_mm,
-        "time_decimal_places": global_cfg.time_decimal_places,
-        "empty_layer_policy": global_cfg.empty_layer_policy,
-        "visualize_max_dpi": global_cfg.visualize_max_dpi,
-        "parts": {
-            str(pl.part_id): {
-                "part_id": pl.part_id,
-                "cx_mm": round(quantize_coord_mm(pl.global_cx_mm), 3),
-                "cy_mm": round(quantize_coord_mm(pl.global_cy_mm), 3),
-                "layer_start": pl.layer_start,
-                "layer_end": pl.layer_end,
-                "geometry_source": cfg.geometry_source,
-                "pure_scan_mode": cfg.pure_scan_mode,
-                "min_spot_dwell_s": cfg.min_spot_dwell_s,
-            }
-            for cfg, pl in zip(part_configs, placements)
-        },
-    }
-    atomic_write_json(os.path.join(vis_dir, "laser_1_visualization_params.json"), sidecar)
 
     return project_dir, laser1_dir
 

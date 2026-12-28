@@ -128,14 +128,12 @@ def summarize_layer_vectors(
 
 
 def load_project_meta_dict(project_dir: str) -> Dict[str, Any]:
-    """读取工程 `manifest.json`（缺失时回退 sidecar JSON）。"""
+    """读取工程根目录 `manifest.json`。"""
     abs_proj = os.path.abspath(project_dir)
     manifest_path = os.path.join(abs_proj, "manifest.json")
-    sidecar = os.path.join(abs_proj, "laser1", "VisualOutput", "laser_1_visualization_params.json")
-    meta_file = manifest_path if os.path.exists(manifest_path) else sidecar
-    if not os.path.exists(meta_file):
+    if not os.path.exists(manifest_path):
         return {}
-    with open(meta_file, "r", encoding="utf-8") as f:
+    with open(manifest_path, "r", encoding="utf-8") as f:
         data = json.load(f)
     return data if isinstance(data, dict) else {}
 
@@ -383,11 +381,9 @@ def detect_project_context_from_file(abs_p: str) -> Optional[Tuple[str, Optional
     bname = os.path.basename(abs_p)
     parent_dir = os.path.dirname(abs_p)
     grand_dir = os.path.dirname(parent_dir)
-    if os.path.basename(parent_dir) == "EditableVectors" and os.path.basename(grand_dir) == "laser1":
-        proj_root = os.path.dirname(grand_dir)
-        if os.path.exists(os.path.join(proj_root, "layer_setting.txt")):
-            m = _CSV_LAYER_RE.match(bname)
-            return proj_root, (int(m.group(1)) if m else None), (int(m.group(2)) if m else None)
+    if os.path.basename(parent_dir) == "EditableVectors" and os.path.exists(os.path.join(grand_dir, "layer_setting.txt")):
+        m = _CSV_LAYER_RE.match(bname)
+        return grand_dir, (int(m.group(1)) if m else None), (int(m.group(2)) if m else None)
     elif os.path.basename(parent_dir) == "laser1" and os.path.exists(os.path.join(grand_dir, "layer_setting.txt")):
         m = _TXT_LAYER_RE.match(bname)
         return grand_dir, (int(m.group(1)) if m else None), (int(m.group(2)) if m else None)
@@ -431,7 +427,7 @@ def save_and_audit_editor_layer(
     if not project_dir:
         raise ValueError("尚未加载工程或单层文件。")
     txt_path = os.path.join(project_dir, "laser1", f"laser_1_part_{part_id}_layer_{layer_num}.txt")
-    csv_path = os.path.join(project_dir, "laser1", "EditableVectors", f"part_{part_id}_layer_{layer_num}_vectors.csv")
+    csv_path = os.path.join(project_dir, "EditableVectors", f"part_{part_id}_layer_{layer_num}_vectors.csv")
     min_dwell = min_dwell_by_part.get(part_id, 0.000050)
 
     meta = load_project_meta_dict(project_dir)
@@ -468,7 +464,6 @@ def save_and_audit_editor_layer(
     audit_paths = [
         os.path.join(abs_proj, "manifest.json"),
         os.path.join(abs_proj, "audit_report.json"),
-        os.path.join(abs_proj, "laser1", "VisualOutput", "audit_report.json"),
     ]
     with FileRollbackGuard("project_edit") as guard:
         guard.backup(txt_path)

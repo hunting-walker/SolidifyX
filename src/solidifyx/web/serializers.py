@@ -246,7 +246,7 @@ def open_project_summary(project_dir: str) -> Dict[str, Any]:
         }
 
     laser1_dir = os.path.join(abs_proj, "laser1")
-    edit_dir = os.path.join(laser1_dir, "EditableVectors")
+    edit_dir = os.path.join(abs_proj, "EditableVectors")
     available_layers_by_part: Dict[str, List[int]] = {}
     editable_csv_layers: Dict[str, List[int]] = {}
     for fname in sorted(os.listdir(laser1_dir)):
@@ -284,7 +284,7 @@ def _read_single_layer_vectors(
 ) -> Tuple[List[ScanVector], str]:
     """优先读取 `_vectors.csv` 保留完整分区与拓扑标签；缺失时无损回退读取 `.txt`。"""
     laser1_dir = os.path.join(project_dir, "laser1")
-    csv_path = os.path.join(laser1_dir, "EditableVectors", f"part_{part_id}_layer_{layer_num}_vectors.csv")
+    csv_path = os.path.join(project_dir, "EditableVectors", f"part_{part_id}_layer_{layer_num}_vectors.csv")
     if os.path.isfile(csv_path):
         return load_edited_vectors_csv(csv_path, keep_disabled=include_disabled), "csv"
     txt_path = os.path.join(laser1_dir, f"laser_1_part_{part_id}_layer_{layer_num}.txt")

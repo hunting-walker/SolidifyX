@@ -297,6 +297,9 @@ def test_pure_compile_kernel_zero_tkinter_zero_matplotlib_isolation(tmp_path: Pa
     )
     proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, f"Isolation failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-    assert not (out_dir / "IsoProj" / "laser1" / "VisualOutput" / "Overview_Part_Layout.png").exists()
-    manifest = json.loads((out_dir / "IsoProj" / "manifest.json").read_text(encoding="utf-8"))
+    proj_iso = out_dir / "IsoProj"
+    assert not (proj_iso / "VisualOutput").exists()
+    assert not (proj_iso / "laser1" / "VisualOutput").exists()
+    assert not any(p.is_dir() for p in (proj_iso / "laser1").iterdir())
+    manifest = json.loads((proj_iso / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["total_layers"] == 2 and len(manifest["layers"]) == 2

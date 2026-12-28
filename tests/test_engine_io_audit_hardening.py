@@ -150,15 +150,19 @@ def test_vector_io_manifest_relative_dedup_and_clean_float(tmp_path: Path) -> No
     assert _clean_float(-0.00049, 3, "x") == "0.000"
     proj = tmp_path / "p"
     proj.mkdir()
-    ev = proj / "laser1" / "EditableVectors"
+    ev = proj / "EditableVectors"
     ev.mkdir(parents=True)
     csv_f = ev / "part_1_layer_1_vectors.csv"
     csv_f.write_text("exec_order,enabled,reverse_dir,is_spot,x1_mm,y1_mm,x2_mm,y2_mm,power_w,speed_or_dwell,before_wait_s,after_wait_s\n1,1,0\n", encoding="utf-8")
     with pytest.raises(ValueError, match="缺失列"):
         load_edited_vectors_csv(str(csv_f))
 
+    from solidifyx.engine.vector_io import detect_project_context_from_file
+    (proj / "layer_setting.txt").write_text("total_layer_number\n1\n", encoding="utf-8")
+    assert detect_project_context_from_file(str(csv_f)) == (str(proj), 1, 1)
+
     mpath = proj / "manifest.json"
-    rel = os.path.join("laser1", "EditableVectors", "part_1_layer_1_vectors.csv")
+    rel = os.path.join("EditableVectors", "part_1_layer_1_vectors.csv")
     mpath.write_text(json.dumps({"layers": [], "exported_vector_csvs": [rel]}), encoding="utf-8")
     refresh_manifest_layer_summaries(str(proj), [], exported_vector_csvs=[str(csv_f)])
     data = json.loads(mpath.read_text(encoding="utf-8"))

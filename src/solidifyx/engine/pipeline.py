@@ -99,8 +99,8 @@ def build_project_from_csv(
     if os.path.commonpath([abs_root, project_dir]) != abs_root:
         raise ValueError(f"工程输出目录 '{project_dir}' 超出输出根目录 '{abs_root}'。")
     laser1_dir = os.path.join(project_dir, "laser1")
-    vis_dir = os.path.join(laser1_dir, "VisualOutput")
-    edit_dir = os.path.join(laser1_dir, "EditableVectors")
+    vis_dir = os.path.join(project_dir, "VisualOutput")
+    edit_dir = os.path.join(project_dir, "EditableVectors")
     os.makedirs(laser1_dir, exist_ok=True)
 
     t_start = time.perf_counter()
@@ -446,13 +446,11 @@ def _render_layer_visuals(
 
 
 def _load_global_cfg_from_project(project_dir: str) -> Tuple[GlobalConfig, Dict[str, Any]]:
-    """从工程 `manifest.json` 或 sidecar JSON 恢复 GlobalConfig 与各零件审计参数。"""
+    """从工程根目录 `manifest.json` 恢复 GlobalConfig 与各零件审计参数。"""
     manifest_path = os.path.join(project_dir, "manifest.json")
-    sidecar_path = os.path.join(project_dir, "laser1", "VisualOutput", "laser_1_visualization_params.json")
     sidecar: Dict[str, Any] = {}
-    meta_cand = manifest_path if os.path.exists(manifest_path) else sidecar_path
-    if os.path.exists(meta_cand):
-        with open(meta_cand, "r", encoding="utf-8") as f:
+    if os.path.exists(manifest_path):
+        with open(manifest_path, "r", encoding="utf-8") as f:
             sidecar = json.load(f)
     global_cfg = GlobalConfig(
         base_plate_x_mm=float(sidecar.get("base_plate_x_mm", 100.0)),
@@ -469,7 +467,7 @@ def export_vectors_from_project(
 ) -> List[str]:
     """将既有工程目录中的 8 列机器 `.txt` 逆向导出为可编辑 `_vectors.csv`（可选导出编号图）。"""
     laser1_dir = os.path.join(project_dir, "laser1")
-    edit_dir, vis_dir = os.path.join(laser1_dir, "EditableVectors"), os.path.join(laser1_dir, "VisualOutput")
+    edit_dir, vis_dir = os.path.join(project_dir, "EditableVectors"), os.path.join(project_dir, "VisualOutput")
     global_cfg, _ = _load_global_cfg_from_project(project_dir)
     selected_layers = None if layer_spec == "all" else parse_layer_selection(layer_spec, 1, 999999)
     render_vec_map = None
@@ -502,7 +500,7 @@ def recompile_edited_vectors(
 ) -> Dict[str, Any]:
     """Stage 2：读取人工/脚本编辑后的 `_vectors.csv` 回编为机器 `.txt` 并强制过审计。"""
     laser1_dir = os.path.join(project_dir, "laser1")
-    edit_dir, vis_dir = os.path.join(laser1_dir, "EditableVectors"), os.path.join(laser1_dir, "VisualOutput")
+    edit_dir, vis_dir = os.path.join(project_dir, "EditableVectors"), os.path.join(project_dir, "VisualOutput")
     global_cfg, sidecar = _load_global_cfg_from_project(project_dir)
     parts_meta = sidecar.get("parts", {})
     targets = (
@@ -555,7 +553,7 @@ def recompile_edited_vectors(
             staged.append((pid, lyr, os.path.join(laser1_dir, f"laser_1_part_{pid}_layer_{lyr}.txt"), raw_vectors, edited_vecs, min_dwell, pure_mode))
     # 阶段 2：在 FileRollbackGuard 事务保护下批量写回并执行全目录协议审计；通过后才刷新可视化图
     abs_proj = os.path.abspath(project_dir)
-    guard_meta = [os.path.join(abs_proj, "manifest.json"), os.path.join(abs_proj, "audit_report.json"), os.path.join(vis_dir, "audit_report.json")]
+    guard_meta = [os.path.join(abs_proj, "manifest.json"), os.path.join(abs_proj, "audit_report.json")]
     with FileRollbackGuard("recompile_csv") as guard:
         for _, _, out_txt, _, _, _, _ in staged:
             guard.backup(out_txt)

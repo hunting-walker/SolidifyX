@@ -291,7 +291,7 @@ def test_web_api_layer_vector_edit_roi_rules_metrics_and_benchmark(tmp_path: Pat
     proj_dir = [e for e in events if e.get("event") == "done"][0]["project_dir"]
 
     # Layer 2 初始无 CSV，编辑后应自动物化 CSV 并正确保留 disabled 标记
-    csv_l2 = Path(proj_dir) / "laser1" / "EditableVectors" / "part_1_layer_2_vectors.csv"
+    csv_l2 = Path(proj_dir) / "EditableVectors" / "part_1_layer_2_vectors.csv"
     assert not csv_l2.exists()
 
     edit1 = client.post(

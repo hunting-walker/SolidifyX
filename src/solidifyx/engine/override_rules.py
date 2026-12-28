@@ -332,9 +332,7 @@ def apply_ruleset_to_project(
     """将覆盖规则集离线广播至既有工程目录的全部匹配层文件，并执行暂存预审计与合规审计。"""
     abs_proj = os.path.abspath(project_dir)
     laser1_dir = os.path.join(abs_proj, "laser1")
-    edit_dir = os.path.join(laser1_dir, "EditableVectors")
-    if not os.path.isdir(edit_dir) and os.path.isdir(os.path.join(abs_proj, "EditableVectors")):
-        edit_dir = os.path.join(abs_proj, "EditableVectors")
+    edit_dir = os.path.join(abs_proj, "EditableVectors")
 
     replanned_keys: Set[Tuple[int, int]] = set()
     updated_files: List[str] = []
@@ -433,10 +431,8 @@ def apply_ruleset_to_project(
         audit_report = audit_project_directory(abs_proj, global_cfg.base_plate_x_mm, global_cfg.base_plate_y_mm, min_spot_dwell_by_part=min_dwell_map, write_report=False)
         if warnings:
             audit_report.warnings.extend(warnings)
-        vis_dir = os.path.join(laser1_dir, "VisualOutput")
-        for rp in (os.path.join(abs_proj, "audit_report.json"), os.path.join(vis_dir, "audit_report.json")):
-            guard.backup(rp)
-        audit_report.report_path = _write_audit_reports(abs_proj, vis_dir, audit_report.passed, audit_report.checked_files, audit_report.total_vectors, audit_report.line_vectors, audit_report.spot_vectors, audit_report.errors, audit_report.warnings)
+        guard.backup(os.path.join(abs_proj, "audit_report.json"))
+        audit_report.report_path = _write_audit_reports(abs_proj, audit_report.passed, audit_report.checked_files, audit_report.total_vectors, audit_report.line_vectors, audit_report.spot_vectors, audit_report.errors, audit_report.warnings)
         if audit_report.passed:
             guard.commit()
         else:

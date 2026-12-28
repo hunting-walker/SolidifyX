@@ -67,7 +67,7 @@ def test_cli_compile_vectors_success_and_invalid_reject(tmp_path: Path) -> None:
     proj_dir = out_dir / "VecProj"
     assert cli_main(["export-vectors", str(proj_dir), "--part", "1", "--layers", "1"]) == 0
 
-    vec_csv = proj_dir / "laser1" / "EditableVectors" / "part_1_layer_1_vectors.csv"
+    vec_csv = proj_dir / "EditableVectors" / "part_1_layer_1_vectors.csv"
     with vec_csv.open("r", encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
         fieldnames = list(rows[0].keys())

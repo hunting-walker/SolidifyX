@@ -7,7 +7,7 @@
 ## 1. 湖大 8 列机器文件协议与数值精度红线
 
 1. **目录与层区间完备性**：
-   - 工程根目录包含 `layer_setting.txt`、`manifest.json`、`audit_report.json`；
+   - 工程根目录包含 `layer_setting.txt`、`manifest.json`、`audit_report.json`；`laser1/` 仅包含纯机台 `.txt` 文件（`laser_1_position.txt` 与逐层 `laser_1_part_{i}_layer_{j}.txt`），`EditableVectors/` 与按需生成的 `VisualOutput/` 均位于工程根目录；
    - `laser1/laser_1_position.txt` 中零件编号 `part_id` 严格从 `1` 起连续递增，且 `max(layer_number_end) == total_layer_number`；
    - 每个零件 `[layer_number_start, layer_number_end]` 闭区间内每一整数层必须生成连续 `laser_1_part_{i}_layer_{j}.txt`（`cli` 须覆盖实体+支撑联合起止层；`rect` 开启底部支撑时 `layer_start = 1`）。
 2. **先量化、后校验、再输出（严禁写出 `0.000` / 假点熔）**：

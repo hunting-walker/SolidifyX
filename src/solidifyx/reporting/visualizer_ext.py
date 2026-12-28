@@ -169,26 +169,23 @@ def render_scan_animation(
 
 
 def _parse_project_positions_and_z(project_dir: str) -> Tuple[Dict[int, Tuple[float, float]], Dict[int, float]]:
-    """读取 `manifest.json` / `laser_1_visualization_params.json` / `laser_1_position.txt` 的 `(cx, cy)` 与物理 Z 高度（mm）。"""
+    """读取 `manifest.json`（缺失时回退 `laser_1_position.txt`）的 `(cx, cy)` 与物理 Z 高度（mm）。"""
     manifest_path = os.path.join(project_dir, "manifest.json")
-    sidecar_path = os.path.join(project_dir, "laser1", "VisualOutput", "laser_1_visualization_params.json")
     pos_path = os.path.join(project_dir, "laser1", "laser_1_position.txt")
     pos_map: Dict[int, Tuple[float, float]] = {}
 
     loaded = False
-    for cand in (manifest_path, sidecar_path):
-        if os.path.exists(cand):
-            try:
-                with open(cand, "r", encoding="utf-8") as f:
-                    sc = json.load(f)
-                if isinstance(sc, dict) and isinstance(sc.get("parts"), dict):
-                    for pid_str, pinfo in sc["parts"].items():
-                        if isinstance(pinfo, dict):
-                            pos_map[int(pid_str)] = (float(pinfo.get("cx_mm", 0.0)), float(pinfo.get("cy_mm", 0.0)))
-                    loaded = True
-                    break
-            except Exception:
-                continue
+    if os.path.exists(manifest_path):
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                sc = json.load(f)
+            if isinstance(sc, dict) and isinstance(sc.get("parts"), dict):
+                for pid_str, pinfo in sc["parts"].items():
+                    if isinstance(pinfo, dict):
+                        pos_map[int(pid_str)] = (float(pinfo.get("cx_mm", 0.0)), float(pinfo.get("cy_mm", 0.0)))
+                loaded = True
+        except Exception:
+            pass
     if not loaded and os.path.exists(pos_path):
         pos_kv = _parse_kv_blocks(pos_path)
         xs = [float(t.strip()) for t in pos_kv.get("part_position_x (mm)", "").split(",") if t.strip()]
@@ -224,7 +221,7 @@ def render_3d_interactive_html(
     abs_proj = os.path.abspath(project_dir)
     laser1_dir = os.path.join(abs_proj, "laser1")
     if out_path is None:
-        out_path = os.path.join(laser1_dir, "VisualOutput", "Interactive_3D_Preview.html")
+        out_path = os.path.join(abs_proj, "VisualOutput", "Interactive_3D_Preview.html")
     abs_out = os.path.abspath(out_path)
     os.makedirs(os.path.dirname(abs_out), exist_ok=True)
 

@@ -210,7 +210,7 @@ def _handle_visualize(args: argparse.Namespace) -> int:
     from .reporting.visualizer_ext import render_3d_interactive_html, render_scan_animation
 
     proj = os.path.abspath(args.project_dir)
-    vis_dir = os.path.join(proj, "laser1", "VisualOutput")
+    vis_dir = os.path.join(proj, "VisualOutput")
     dpi = 220
     manifest_path = os.path.join(proj, "manifest.json")
     if os.path.isfile(manifest_path):

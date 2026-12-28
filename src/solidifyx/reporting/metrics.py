@@ -102,22 +102,18 @@ def evaluate_compiled_project(
     """
     abs_proj = os.path.abspath(project_dir)
     laser1_dir = os.path.join(abs_proj, "laser1")
-    edit_dir = os.path.join(laser1_dir, "EditableVectors")
-    vis_dir = os.path.join(laser1_dir, "VisualOutput")
+    edit_dir = os.path.join(abs_proj, "EditableVectors")
+    vis_dir = os.path.join(abs_proj, "VisualOutput")
     manifest_path = os.path.join(abs_proj, "manifest.json")
-    sidecar_path = os.path.join(vis_dir, "laser_1_visualization_params.json")
 
     bp_x, bp_y, min_dwell = 100.0, 100.0, 0.000050
     manifest_data: Dict[str, Any] = {}
-    for cand in (manifest_path, sidecar_path):
-        if os.path.exists(cand):
-            try:
-                with open(cand, "r", encoding="utf-8") as f:
-                    sc = json.load(f)
-                if not isinstance(sc, dict):
-                    continue
-                if cand == manifest_path:
-                    manifest_data = sc
+    if os.path.exists(manifest_path):
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                sc = json.load(f)
+            if isinstance(sc, dict):
+                manifest_data = sc
                 bp_x = float(sc.get("base_plate_x_mm", 100.0))
                 bp_y = float(sc.get("base_plate_y_mm", 100.0))
                 dwells = [
@@ -127,9 +123,8 @@ def evaluate_compiled_project(
                 ]
                 if dwells:
                     min_dwell = min(dwells)
-                break
-            except Exception:
-                continue
+        except Exception:
+            pass
 
     manifest_layer_zones: Dict[Tuple[int, int], Dict[str, int]] = {}
     for entry in manifest_data.get("layers", []):

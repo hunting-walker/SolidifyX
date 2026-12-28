@@ -197,7 +197,7 @@ def test_project_lock_manager_and_unc_and_validation(tmp_path: Path) -> None:
 
     # Mixed line + spot edit with 600s speed_val rejected (400) cleanly without mutating live file
     from solidifyx.engine.vector_io import export_layer_vectors_csv
-    csv_p = proj_dir / "laser1" / "EditableVectors" / "part_1_layer_1_vectors.csv"
+    csv_p = proj_dir / "EditableVectors" / "part_1_layer_1_vectors.csv"
     txt_p = proj_dir / "laser1" / "laser_1_part_1_layer_1.txt"
     mixed = [
         ScanVector(0, 0, 2, 0, 120, 500, is_spot=False, vec_id=1, exec_order=1),
