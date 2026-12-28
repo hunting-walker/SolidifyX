@@ -3,7 +3,7 @@
  *
  * 约定：仅在用户未手动改动间距前保留非对称点熔预设的原始 X/Y 点距；支持 `defaultPathMode` 透传与 Escape 关闭。
  */
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import {
   fetchPresets,
   initProjectFromCli,
@@ -19,6 +19,7 @@ import type {
 } from "../types";
 import { FsPickerModal } from "./FsPickerModal";
 import { IconChevronRight, IconClose } from "./Icons";
+import { ModalDialog } from "./ModalDialog";
 import { WizardStepImport } from "./wizard/WizardStepImport";
 import { WizardStepLayout } from "./wizard/WizardStepLayout";
 import { WizardStepProcess } from "./wizard/WizardStepProcess";
@@ -91,7 +92,7 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
   const [copyCliIntoProject, setCopyCliIntoProject] = useState(true);
 
   const selectedDefaults = presets.find((p) => p.key === presetKey)?.defaults;
-  const backdropPressedRef = useRef(false);
+  const titleId = useId();
   // 优先读取后端返回的权威 `is_spot` 标记，仅在列表尚未加载完成时走本地兜底判断
   const isSpotPreset =
     typeof selectedDefaults?.is_spot === "boolean"
@@ -133,15 +134,6 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
       cancelled = true;
     };
   }, []);
-
-  useEffect(() => {
-    if (pickerTarget || busy) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [pickerTarget, busy, onClose]);
 
   const applyBatchResult = (res: CliBatchInspectResponse) => {
     setBatchRes(res);
@@ -305,25 +297,23 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
   const canDoe = draftParts.length === 1;
 
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(e) => {
-        backdropPressedRef.current = e.target === e.currentTarget;
-      }}
-      onClick={(e) => {
-        if (!busy && backdropPressedRef.current && e.target === e.currentTarget) onClose();
-        backdropPressedRef.current = false;
-      }}
-    >
-      <div className="modal-box wizard-modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+    <>
+      <ModalDialog
+        open
+        onClose={onClose}
+        dismissDisabled={busy}
+        labelledBy={titleId}
+        className="wizard-modal"
+      >
         <div className="wizard-header">
           <div>
-            <strong>新建工程向导</strong>
+            <h1 id={titleId} className="modal-title">新建工程向导</h1>
             <span style={{ marginLeft: 10, fontSize: 11, color: "var(--text-muted)" }}>
               导入 .cli 切片 · 自动配对支撑 · 基板排布 · 选择工艺预设
             </span>
           </div>
           <button
+            type="button"
             className="btn"
             disabled={busy}
             style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
@@ -338,6 +328,7 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
           {STEP_TITLES.map((t, idx) => (
             <button
               key={t}
+              type="button"
               className={`wizard-step-tab ${step === idx ? "active" : idx < step ? "done" : ""}`}
               disabled={idx > 0 && draftParts.length === 0}
               onClick={() => setStep(idx)}
@@ -477,12 +468,13 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
         </div>
 
         <div className="wizard-footer">
-          <button className="btn" disabled={step === 0 || busy} onClick={() => setStep((s) => Math.max(0, s - 1))}>
+          <button type="button" className="btn" disabled={step === 0 || busy} onClick={() => setStep((s) => Math.max(0, s - 1))}>
             上一步
           </button>
           <div style={{ display: "flex", gap: 8 }}>
             {step < 3 ? (
               <button
+                type="button"
                 className="btn primary"
                 style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
                 disabled={draftParts.length === 0 || busy}
@@ -493,17 +485,17 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
               </button>
             ) : (
               <>
-                <button className="btn" disabled={busy} onClick={() => void handleSubmit(false)}>
+                <button type="button" className="btn" disabled={busy} onClick={() => void handleSubmit(false)}>
                   创建并编辑配置
                 </button>
-                <button className="btn primary" disabled={busy} onClick={() => void handleSubmit(true)}>
+                <button type="button" className="btn primary" disabled={busy} onClick={() => void handleSubmit(true)}>
                   创建并开始编译
                 </button>
               </>
             )}
           </div>
         </div>
-      </div>
+      </ModalDialog>
 
       {pickerTarget && (
         <FsPickerModal
@@ -539,6 +531,6 @@ export const NewProjectWizardModal: React.FC<NewProjectWizardModalProps> = ({
           }}
         />
       )}
-    </div>
+    </>
   );
 };

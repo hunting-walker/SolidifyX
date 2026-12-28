@@ -1,7 +1,7 @@
 /**
  * 多零件参数横向对比矩阵弹窗（支持关键字搜索、仅差异项钉选、一键对齐 P1 与线性递增填充）。
  */
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useState } from "react";
 import type {
   ConfigFieldSchema,
   ConfigGroupSchema,
@@ -10,6 +10,7 @@ import type {
 } from "../types";
 import { DraftNumberInput } from "./DraftNumberInput";
 import { IconChevronDown, IconChevronRight } from "./Icons";
+import { ModalDialog } from "./ModalDialog";
 
 interface CsvMatrixModalProps {
   groups: ConfigGroupSchema[];
@@ -36,8 +37,8 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
   onSelectPart,
   onClose,
 }) => {
-  const backdropPressedRef = useRef(false);
-  const rampBackdropPressedRef = useRef(false);
+  const titleId = useId();
+  const rampTitleId = useId();
   const [search, setSearch] = useState("");
   const [onlyDiff, setOnlyDiff] = useState(false);
   const [pinnedDiffFields, setPinnedDiffFields] = useState<Set<string>>(new Set());
@@ -63,16 +64,6 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
     }
     setPinnedDiffFields(diffSet);
   }, [onlyDiff]);
-
-  useEffect(() => {
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key !== "Escape") return;
-      if (rampPopup) setRampPopup(null);
-      else onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [rampPopup, onClose]);
 
   const errSet = useMemo(() => {
     const s = new Set<string>();
@@ -278,20 +269,11 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
   };
 
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(e) => {
-        backdropPressedRef.current = e.target === e.currentTarget;
-      }}
-      onClick={(e) => {
-        if (backdropPressedRef.current && e.target === e.currentTarget) onClose();
-        backdropPressedRef.current = false;
-      }}
-    >
-      <div className="modal-box matrix-modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+    <>
+      <ModalDialog open onClose={onClose} labelledBy={titleId} className="matrix-modal">
         <div className="wizard-header">
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <strong>多零件参数对比表</strong>
+            <h1 id={titleId} className="modal-title">多零件参数对比表</h1>
             <span className="badge">{parts.length} 个零件 × {editableFields.length} 项参数</span>
             {validationErrors.length > 0 && (
               <span className="badge fail">{validationErrors.length} 项校验告警</span>
@@ -314,12 +296,13 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
               仅显示差异项
             </label>
             <button
+              type="button"
               className="btn"
               onClick={() => setCollapsed({})}
             >
               全部展开
             </button>
-            <button className="btn primary" onClick={onClose}>
+            <button type="button" className="btn primary" onClick={onClose}>
               完成并返回
             </button>
           </div>
@@ -414,59 +397,57 @@ export const CsvMatrixModal: React.FC<CsvMatrixModalProps> = ({
           </table>
         </div>
 
+      </ModalDialog>
+
+      <ModalDialog
+        open={Boolean(rampPopup)}
+        onClose={() => setRampPopup(null)}
+        labelledBy={rampTitleId}
+        style={{ width: 380, padding: 14, gap: 10 }}
+      >
         {rampPopup && (
-          <div
-            className="modal-backdrop"
-            style={{ zIndex: 70 }}
-            onMouseDown={(e) => {
-              rampBackdropPressedRef.current = e.target === e.currentTarget;
-            }}
-            onClick={(e) => {
-              if (rampBackdropPressedRef.current && e.target === e.currentTarget) setRampPopup(null);
-              rampBackdropPressedRef.current = false;
-            }}
-          >
-            <div className="modal-box" role="dialog" aria-modal="true" style={{ width: 380, padding: 14, gap: 10 }} onClick={(e) => e.stopPropagation()}>
-              <strong>线性递增填充：{rampPopup.field.label} ({rampPopup.field.csv_key})</strong>
-              <div className="grid-2">
-                <div className="field-row">
-                  <label>P1 起始值 {rampPopup.field.unit ? `(${rampPopup.field.unit})` : ""}</label>
-                  <DraftNumberInput
-                    value={rampPopup.startVal}
-                    fallback={0}
-                    onCommit={(v) => setRampPopup({ ...rampPopup, startVal: v })}
-                  />
-                </div>
-                <div className="field-row">
-                  <label>相邻零件步长 Δ</label>
-                  <DraftNumberInput
-                    value={rampPopup.stepVal}
-                    fallback={0}
-                    onCommit={(v) => setRampPopup({ ...rampPopup, stepVal: v })}
-                  />
-                </div>
+          <>
+            <h1 id={rampTitleId} className="modal-title">
+              线性递增填充：{rampPopup.field.label} ({rampPopup.field.csv_key})
+            </h1>
+            <div className="grid-2">
+              <div className="field-row">
+                <label>P1 起始值 {rampPopup.field.unit ? `(${rampPopup.field.unit})` : ""}</label>
+                <DraftNumberInput
+                  value={rampPopup.startVal}
+                  fallback={0}
+                  onCommit={(v) => setRampPopup({ ...rampPopup, startVal: v })}
+                />
               </div>
-              <div style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--text-muted)" }}>
-                预览:{" "}
-                {parts
-                  .slice(0, 5)
-                  .map((_, i) => `P${i + 1}=${Number((rampPopup.startVal + i * rampPopup.stepVal).toFixed(5))}`)
-                  .join(" , ")}
-                {parts.length > 5 ? " ..." : ""}
-              </div>
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-                <button className="btn" onClick={() => setRampPopup(null)}>
-                  取消
-                </button>
-                <button className="btn primary" onClick={applyRamp}>
-                  应用到全部零件
-                </button>
+              <div className="field-row">
+                <label>相邻零件步长 Δ</label>
+                <DraftNumberInput
+                  value={rampPopup.stepVal}
+                  fallback={0}
+                  onCommit={(v) => setRampPopup({ ...rampPopup, stepVal: v })}
+                />
               </div>
             </div>
-          </div>
+            <div style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--text-muted)" }}>
+              预览:{" "}
+              {parts
+                .slice(0, 5)
+                .map((_, i) => `P${i + 1}=${Number((rampPopup.startVal + i * rampPopup.stepVal).toFixed(5))}`)
+                .join(" , ")}
+              {parts.length > 5 ? " ..." : ""}
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" className="btn" onClick={() => setRampPopup(null)}>
+                取消
+              </button>
+              <button type="button" className="btn primary" onClick={applyRamp}>
+                应用到全部零件
+              </button>
+            </div>
+          </>
         )}
-      </div>
-    </div>
+      </ModalDialog>
+    </>
   );
 };
 

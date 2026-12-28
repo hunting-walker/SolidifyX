@@ -1,10 +1,11 @@
 /**
  * 用户级工作台偏好设置弹窗（持久化至 `~/.solidifyx/preferences.json`，包含端口/日志级别/默认输出目录）。
  */
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import type { UserPreferences } from "../types";
 import { FsPickerModal } from "./FsPickerModal";
 import { IconClose, IconFolder } from "./Icons";
+import { ModalDialog } from "./ModalDialog";
 
 interface UserPrefsModalProps {
   open: boolean;
@@ -33,7 +34,7 @@ export const UserPrefsModal: React.FC<UserPrefsModalProps> = ({
   const [pickingDir, setPickingDir] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const backdropPressedRef = useRef(false);
+  const titleId = useId();
 
   useEffect(() => {
     if (!open) return;
@@ -44,15 +45,6 @@ export const UserPrefsModal: React.FC<UserPrefsModalProps> = ({
     setLogLevel(preferences.server.log_level);
     setErr("");
   }, [open, preferences]);
-
-  useEffect(() => {
-    if (!open || pickingDir) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, pickingDir, onClose]);
 
   if (!open) return null;
 
@@ -97,31 +89,27 @@ export const UserPrefsModal: React.FC<UserPrefsModalProps> = ({
 
   return (
     <>
-      <div
-        className="modal-backdrop"
-        onMouseDown={(e) => {
-          backdropPressedRef.current = e.target === e.currentTarget;
-        }}
-        onClick={(e) => {
-          if (backdropPressedRef.current && e.target === e.currentTarget) onClose();
-          backdropPressedRef.current = false;
-        }}
+      <ModalDialog
+        open={open}
+        onClose={onClose}
+        dismissDisabled={busy}
+        labelledBy={titleId}
+        style={{ width: 520, maxWidth: "92vw" }}
       >
-        <div className="modal-box" role="dialog" aria-modal="true" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              padding: "10px 14px",
-              borderBottom: "1px solid var(--border)",
-            }}
-          >
-            <strong>工作台偏好设置 (~/.solidifyx)</strong>
-            <button className="btn icon-btn" onClick={onClose} aria-label="关闭">
-              <IconClose size={14} />
-            </button>
-          </div>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            padding: "10px 14px",
+            borderBottom: "1px solid var(--border)",
+          }}
+        >
+          <h1 id={titleId} className="modal-title">工作台偏好设置 (~/.solidifyx)</h1>
+          <button type="button" className="btn icon-btn" onClick={onClose} aria-label="关闭">
+            <IconClose size={14} />
+          </button>
+        </div>
 
           <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <div style={{ fontSize: 11, color: "var(--text-muted)", background: "var(--bg-input)", padding: "8px 10px", borderRadius: 6, fontFamily: "var(--font-mono)", lineHeight: 1.5 }}>
@@ -214,8 +202,7 @@ export const UserPrefsModal: React.FC<UserPrefsModalProps> = ({
               </button>
             </div>
           </div>
-        </div>
-      </div>
+      </ModalDialog>
 
       {pickingDir && (
         <FsPickerModal

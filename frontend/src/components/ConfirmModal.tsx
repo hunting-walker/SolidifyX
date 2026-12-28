@@ -1,8 +1,9 @@
 /**
- * 通用二次确认模态框（支持 Escape 关闭、危险操作高亮与防拖拽误触背景关闭）。
+ * 通用二次确认模态框（基于原生 `<dialog>`，支持 Escape / 轻点关闭与危险操作安全聚焦）。
  */
-import React, { useEffect, useRef } from "react";
+import React, { useId } from "react";
 import { IconAlert, IconClose } from "./Icons";
+import { ModalDialog } from "./ModalDialog";
 
 interface ConfirmModalProps {
   open: boolean;
@@ -25,78 +26,57 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onConfirm,
   onCancel,
 }) => {
-  const backdropPressedRef = useRef(false);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") onCancel();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onCancel]);
-
-  if (!open) return null;
+  const titleId = useId();
 
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(e) => {
-        backdropPressedRef.current = e.target === e.currentTarget;
-      }}
-      onClick={(e) => {
-        if (backdropPressedRef.current && e.target === e.currentTarget) onCancel();
-        backdropPressedRef.current = false;
-      }}
+    <ModalDialog
+      open={open}
+      onClose={onCancel}
+      labelledBy={titleId}
+      style={{ width: 420, maxWidth: "92vw" }}
     >
       <div
-        className="modal-box"
-        role="dialog"
-        aria-modal="true"
-        style={{ width: 420, maxWidth: "92vw" }}
-        onClick={(e) => e.stopPropagation()}
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          padding: "10px 14px",
+          borderBottom: "1px solid var(--border)",
+        }}
       >
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            padding: "10px 14px",
-            borderBottom: "1px solid var(--border)",
-          }}
-        >
-          <span style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}>
-            <IconAlert size={16} />
-            {title}
-          </span>
-          <button className="btn icon-btn" onClick={onCancel} aria-label="关闭">
-            <IconClose size={14} />
-          </button>
-        </div>
-        <div className="modal-body" style={{ padding: "14px", color: "var(--text-main)", lineHeight: 1.55 }}>
-          {message}
-        </div>
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "flex-end",
-            gap: 8,
-            padding: "10px 14px",
-            borderTop: "1px solid var(--border)",
-            background: "var(--bg-input)",
-          }}
-        >
-          <button className="btn" onClick={onCancel}>
-            {cancelLabel}
-          </button>
-          <button
-            className={`btn ${danger ? "danger" : "primary"}`}
-            onClick={onConfirm}
-          >
-            {confirmLabel}
-          </button>
-        </div>
+        <h1 id={titleId} className="modal-title" style={{ fontWeight: 600 }}>
+          <IconAlert size={16} />
+          {title}
+        </h1>
+        <button type="button" className="btn icon-btn" onClick={onCancel} aria-label="关闭">
+          <IconClose size={14} />
+        </button>
       </div>
-    </div>
+      <div className="modal-body" style={{ padding: "14px", color: "var(--text-main)", lineHeight: 1.55 }}>
+        {message}
+      </div>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "flex-end",
+          gap: 8,
+          padding: "10px 14px",
+          borderTop: "1px solid var(--border)",
+          background: "var(--bg-input)",
+        }}
+      >
+        <button type="button" className="btn" autoFocus={danger} onClick={onCancel}>
+          {cancelLabel}
+        </button>
+        <button
+          type="button"
+          className={`btn ${danger ? "danger" : "primary"}`}
+          autoFocus={!danger}
+          onClick={onConfirm}
+        >
+          {confirmLabel}
+        </button>
+      </div>
+    </ModalDialog>
   );
 };
