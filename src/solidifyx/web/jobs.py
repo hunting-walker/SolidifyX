@@ -18,6 +18,7 @@ from typing import Any, AsyncGenerator, Deque, Dict, Generator, List, Optional, 
 from ..reporting.benchmark_runner import DEFAULT_BENCHMARK_SCHEMES, run_ablation_benchmark
 from ..utils.io_utils import validate_project_name
 from ..engine.pipeline import build_project_from_csv, compile_project_from_csv
+from .layer_cache import invalidate_layer_cache
 from .security import ProjectLockManager
 
 
@@ -268,13 +269,18 @@ class BuildJobManager:
                         on_progress=_on_progress,
                         force_export_all_vectors=job.force_export_all_vectors,
                     )
+                invalidate_layer_cache(res.get("project_dir") or target_dir)
             if res.get("aborted"):
                 rep = res["conflict_report"]
+                overview_p = res.get("overview_path")
+                if overview_p:
+                    job.log("INFO", "已导出排布碰撞总览图至 VisualOutput/")
                 job.log("ERROR", f"严格防碰撞已中止编译：\n{rep.format_summary()}")
                 job.push({
                     "event": "done",
                     "aborted": True,
                     "project_dir": res["project_dir"],
+                    "generated_plots_count": 1 if overview_p else 0,
                     "conflict_summary": rep.format_summary(),
                 })
                 return

@@ -19,6 +19,7 @@ import json
 import math
 import os
 import re
+import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -36,17 +37,19 @@ from ..engine.vector_io import import_machine_txt_to_vectors
 _TXT_LAYER_RE = re.compile(r"^laser_1_part_(\d+)_layer_(\d+)\.txt$")
 
 
+_MPL_RENDER_LOCK = threading.RLock()
 _FONT_FAMILIES = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 
 
 def _configure_figure_fonts() -> None:
-    """配置无状态 rcParams 字体列表，兼顾中英文标签显示（幂等以保障线程安全）。"""
+    """配置无状态 rcParams 字体列表，兼顾中英文标签显示（持锁以保障 matplotlib>=3.7 线程安全）。"""
     import matplotlib
 
-    if list(matplotlib.rcParams.get("font.sans-serif", [])) != _FONT_FAMILIES:
-        matplotlib.rcParams["font.sans-serif"] = list(_FONT_FAMILIES)
-    if matplotlib.rcParams.get("axes.unicode_minus", True) is not False:
-        matplotlib.rcParams["axes.unicode_minus"] = False
+    with _MPL_RENDER_LOCK:
+        if list(matplotlib.rcParams.get("font.sans-serif", [])) != _FONT_FAMILIES:
+            matplotlib.rcParams["font.sans-serif"] = list(_FONT_FAMILIES)
+        if matplotlib.rcParams.get("axes.unicode_minus", True) is not False:
+            matplotlib.rcParams["axes.unicode_minus"] = False
 
 
 _configure_figure_fonts()
@@ -74,6 +77,23 @@ def render_scan_animation(
         dpi: 图像分辨率（DPI）。
         mp4_if_available: 若为 True 且检测到 `ffmpeg`，额外导出同名 `.mp4`。
     """
+    with _MPL_RENDER_LOCK:
+        return _render_scan_animation_locked(
+            vectors, part_id, layer_num, out_path,
+            max_frames=max_frames, fps=fps, dpi=dpi, mp4_if_available=mp4_if_available,
+        )
+
+
+def _render_scan_animation_locked(
+    vectors: Sequence[ScanVector],
+    part_id: int,
+    layer_num: int,
+    out_path: str,
+    max_frames: int = 40,
+    fps: int = 10,
+    dpi: int = 130,
+    mp4_if_available: bool = False,
+) -> str:
     _configure_figure_fonts()
     dpi = max(72, min(int(dpi), 300))
     max_frames = max(2, min(int(max_frames), 60))
@@ -386,6 +406,15 @@ def render_benchmark_comparison_chart(
     dpi: int = 220,
 ) -> str:
     """绘制四维度多策略对比评估柱状图 `Benchmark_Ablation_Comparison.png`。"""
+    with _MPL_RENDER_LOCK:
+        return _render_benchmark_comparison_chart_locked(records, out_path, dpi=dpi)
+
+
+def _render_benchmark_comparison_chart_locked(
+    records: Sequence[Dict[str, Any]],
+    out_path: str,
+    dpi: int = 220,
+) -> str:
     _configure_figure_fonts()
     dpi = max(72, min(int(dpi), 300))
     abs_out = os.path.abspath(out_path)

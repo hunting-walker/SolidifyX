@@ -7,6 +7,7 @@ import os
 from dataclasses import asdict
 from typing import Any, Dict, List, Optional, Sequence
 
+from .layer_cache import invalidate_layer_cache
 from ..utils.io_utils import validate_local_path_safe
 from ..reporting.metrics import evaluate_compiled_project
 from ..models import AuditReport
@@ -127,6 +128,8 @@ def batch_edit_layer_vectors(
             time_decimals=gcfg.time_decimal_places,
         )
         refresh_manifest_layer_summaries(abs_proj, [], exported_vector_csvs=[csv_path])
+    if rep.passed:
+        invalidate_layer_cache(abs_proj)
     return {
         "edited_count": edited_count if rep.passed else 0,
         "applied": bool(rep.passed),
@@ -238,6 +241,7 @@ def apply_project_rule_payload(
             )
             if res["audit_report"].passed:
                 save_override_ruleset(empty_set, rules_path)
+                invalidate_layer_cache(abs_proj)
             return {
                 "project_dir": res["project_dir"],
                 "rules_path": rules_path,
@@ -279,6 +283,7 @@ def apply_project_rule_payload(
             )
             if res["audit_report"].passed:
                 save_override_ruleset(candidate, rules_path)
+                invalidate_layer_cache(abs_proj)
             return {
                 "project_dir": res["project_dir"],
                 "rules_path": rules_path,
@@ -328,6 +333,7 @@ def apply_project_rule_payload(
         )
         if res["audit_report"].passed:
             save_override_ruleset(candidate, rules_path)
+            invalidate_layer_cache(abs_proj)
         return {
             "project_dir": res["project_dir"],
             "total_hits": res["total_hits"],
@@ -371,6 +377,7 @@ def apply_project_rule_payload(
         if new_tpl is not None:
             persisted.template_rules.append(new_tpl)
         save_override_ruleset(persisted, rules_path)
+        invalidate_layer_cache(abs_proj)
     return {
         "project_dir": res["project_dir"],
         "total_hits": res["total_hits"],

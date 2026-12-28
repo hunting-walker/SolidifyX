@@ -294,6 +294,7 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
                     summary=summary,
                     lower_contour_only=lower_contour_only,
                     active_layer=eff_active,
+                    raw_arrays=(fmt == "bin"),
                 )
                 if fmt == "bin":
                     return Response(

@@ -26,6 +26,7 @@ from matplotlib.path import Path as MplPath
 import numpy as np
 from shapely.geometry.polygon import orient
 
+from .visualizer_ext import _MPL_RENDER_LOCK
 from ..geometry.geometry_ops import LayerZones
 from ..geometry.layout import LayoutConflictReport, PartPlacement
 from ..models import GlobalConfig, ScanVector
@@ -35,11 +36,12 @@ _FONT_FAMILIES = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 
 
 def _configure_fonts() -> None:
-    """配置跨平台中文/英文兼容字体，防止负号或中文标题乱码（幂等以保障线程安全）。"""
-    if list(mpl.rcParams.get("font.sans-serif", [])) != _FONT_FAMILIES:
-        mpl.rcParams["font.sans-serif"] = list(_FONT_FAMILIES)
-    if mpl.rcParams.get("axes.unicode_minus", True) is not False:
-        mpl.rcParams["axes.unicode_minus"] = False
+    """配置跨平台中文/英文兼容字体，防止负号或中文标题乱码（持锁以保障 matplotlib>=3.7 线程安全）。"""
+    with _MPL_RENDER_LOCK:
+        if list(mpl.rcParams.get("font.sans-serif", [])) != _FONT_FAMILIES:
+            mpl.rcParams["font.sans-serif"] = list(_FONT_FAMILIES)
+        if mpl.rcParams.get("axes.unicode_minus", True) is not False:
+            mpl.rcParams["axes.unicode_minus"] = False
 
 
 _configure_fonts()
@@ -80,6 +82,16 @@ def render_overview_layout(
     out_path: str,
 ) -> str:
     """渲染基板多零件真实复杂轮廓排布总览图 `Overview_Part_Layout.png`。"""
+    with _MPL_RENDER_LOCK:
+        return _render_overview_layout_locked(placements, global_cfg, conflict_report, out_path)
+
+
+def _render_overview_layout_locked(
+    placements: Sequence[PartPlacement],
+    global_cfg: GlobalConfig,
+    conflict_report: LayoutConflictReport,
+    out_path: str,
+) -> str:
     fig_dpi = min(global_cfg.visualize_max_dpi, 220)
     fig = _create_agg_figure((7.5, 7.5), dpi=fig_dpi)
     try:
@@ -128,6 +140,17 @@ def render_layer_heatmap(
     dpi: int = 220,
 ) -> str:
     """渲染单层激光功率着色轨迹图 `Power_Speed_Heatmap_Part_{i}_Layer_{j}.png`。"""
+    with _MPL_RENDER_LOCK:
+        return _render_layer_heatmap_locked(vectors, part_id, layer_num, out_path, dpi=dpi)
+
+
+def _render_layer_heatmap_locked(
+    vectors: Sequence[ScanVector],
+    part_id: int,
+    layer_num: int,
+    out_path: str,
+    dpi: int = 220,
+) -> str:
     fig_dpi = min(dpi, 260)
     fig = _create_agg_figure((7.2, 6.4), dpi=fig_dpi)
     try:
@@ -180,6 +203,18 @@ def render_zone_partition(
 
     展示 Core / Down-skin / Up-skin / Thin-wall 多边形分区分布及薄壁中轴/补填点熔路径。
     """
+    with _MPL_RENDER_LOCK:
+        return _render_zone_partition_locked(zones, thinwall_vecs, part_id, layer_num, out_path, dpi=dpi)
+
+
+def _render_zone_partition_locked(
+    zones: LayerZones,
+    thinwall_vecs: Sequence[ScanVector],
+    part_id: int,
+    layer_num: int,
+    out_path: str,
+    dpi: int = 220,
+) -> str:
     fig_dpi = min(dpi, 260)
     fig = _create_agg_figure((7.6, 6.8), dpi=fig_dpi)
     try:
@@ -244,6 +279,18 @@ def render_jump_comparison(
     dpi: int = 220,
 ) -> str:
     """渲染优化前后非出光空跳轨迹对比图 `Jump_Comparison_Part_{i}_Layer_{j}.png`。"""
+    with _MPL_RENDER_LOCK:
+        return _render_jump_comparison_locked(raw_vecs, opt_vecs, part_id, layer_num, out_path, dpi=dpi)
+
+
+def _render_jump_comparison_locked(
+    raw_vecs: Sequence[ScanVector],
+    opt_vecs: Sequence[ScanVector],
+    part_id: int,
+    layer_num: int,
+    out_path: str,
+    dpi: int = 220,
+) -> str:
     fig_dpi = min(dpi, 240)
     fig = _create_agg_figure((13.2, 6.2), dpi=fig_dpi)
     try:
@@ -303,6 +350,18 @@ def render_vector_id_map(
     max_labels: int = 260,
 ) -> str:
     """渲染标注 `#vec_id` 序号与扫描方向箭头的轨迹编号地图，辅助 CSV 精确定位改参。"""
+    with _MPL_RENDER_LOCK:
+        return _render_vector_id_map_locked(vectors, part_id, layer_num, out_path, dpi=dpi, max_labels=max_labels)
+
+
+def _render_vector_id_map_locked(
+    vectors: Sequence[ScanVector],
+    part_id: int,
+    layer_num: int,
+    out_path: str,
+    dpi: int = 220,
+    max_labels: int = 260,
+) -> str:
     fig_dpi = min(dpi, 260)
     fig = _create_agg_figure((7.6, 6.8), dpi=fig_dpi)
     try:

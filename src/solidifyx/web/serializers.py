@@ -8,19 +8,16 @@ import math
 import os
 import re
 import string
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 from ..engine.compiler import _parse_kv_blocks, audit_project_directory
 from ..config.csv_parser import parse_csv_config
 from ..utils.io_utils import validate_local_path_safe
 from ..geometry.layout import preview_layout_from_configs
-from ..models import GlobalConfig, PartConfig, ScanVector
-from ..planner.optimizer import compute_total_jump_distance_mm
 from ..engine.project_replan import check_project_replan_capability
 from ..user.user_store import load_user_preferences
 from ..version_info import get_resource_root
-from .layer_cache import CODE_TO_ZONE, ZONE_CODES, read_layer_packed_cached
+from .layer_cache import CODE_TO_ZONE, read_layer_packed_cached
 
 # 轨迹分区名称与前端 Compact TypedArray 整型编码的双向映射（须与前端 types.ts 一致）
 _TXT_LAYER_RE = re.compile(r"^laser_1_part_(\d+)_layer_(\d+)\.txt$")
@@ -267,23 +264,6 @@ def open_project_summary(project_dir: str) -> Dict[str, Any]:
     }
 
 
-def _read_single_layer_vectors(
-    project_dir: str,
-    part_id: int,
-    layer_num: int,
-    include_disabled: bool = False,
-) -> Tuple[List[ScanVector], str]:
-    """优先读取 `_vectors.csv` 保留完整分区与拓扑标签；缺失时无损回退读取 `.txt`。"""
-    laser1_dir = os.path.join(project_dir, "laser1")
-    csv_path = os.path.join(project_dir, "EditableVectors", f"part_{part_id}_layer_{layer_num}_vectors.csv")
-    if os.path.isfile(csv_path):
-        return load_edited_vectors_csv(csv_path, keep_disabled=include_disabled), "csv"
-    txt_path = os.path.join(laser1_dir, f"laser_1_part_{part_id}_layer_{layer_num}.txt")
-    if not os.path.isfile(txt_path):
-        return [], "missing"
-    return import_machine_txt_to_vectors(txt_path), "txt"
-
-
 def load_compact_layers(
     project_dir: str,
     part_ids: Sequence[int],
@@ -292,6 +272,7 @@ def load_compact_layers(
     summary: Optional[Dict[str, Any]] = None,
     lower_contour_only: bool = False,
     active_layer: Optional[int] = None,
+    raw_arrays: bool = False,
 ) -> Dict[str, Any]:
     """读取并序列化零抽稀紧凑分层轨迹包（基于 mtime-LRU 缓存与高速下标解析）。"""
     proj_meta = summary if summary is not None else load_project_manifest_light(project_dir)
@@ -352,10 +333,10 @@ def load_compact_layers(
                 "cy_mm": cy,
                 "source": packed["source"],
                 "count": packed["count"],
-                "coords": packed["coords"],
-                "params": packed["params"],
-                "meta": packed["meta"],
-                "flags": packed["flags"],
+                "coords": packed["coords"] if raw_arrays else packed["coords"].tolist(),
+                "params": packed["params"] if raw_arrays else packed["params"].tolist(),
+                "meta": packed["meta"] if raw_arrays else packed["meta"].tolist(),
+                "flags": packed["flags"] if raw_arrays else packed["flags"].tolist(),
             })
 
     return {

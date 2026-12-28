@@ -235,6 +235,102 @@ def test_web_api_end_to_end_sse_build_open_and_layer_fallback(tmp_path: Path) ->
     l1_after = client.get("/api/project/layer", params={"project_dir": proj_dir, "part_id": 1, "layer_num": 1}).json()
     assert abs(l1_after["slices"][0]["params"][0] - 234.5) < 1e-3
 
+    # 7) 验证空行容忍、reverse_dir、is_spot 端点折叠及 flags bit1、include_disabled、lower_contour_only、int32 溢出保护与规则迁移
+    en_idx = hdr_cols.index("enabled")
+    rev_idx = hdr_cols.index("reverse_dir")
+    sp_idx = hdr_cols.index("is_spot")
+    vid_idx = hdr_cols.index("vec_id")
+    x1_idx, y1_idx, x2_idx, y2_idx = (hdr_cols.index(c) for c in ("x1_mm", "y1_mm", "x2_mm", "y2_mm"))
+    # row 1: line vector with reverse_dir=1; row 2 (if present or cloned): disabled; append spot with mismatched x2,y2 and reverse_dir=1
+    row_line = rows_csv1[1].split(",")
+    row_line[en_idx] = "1"
+    row_line[rev_idx] = "1"
+    row_line[sp_idx] = "0"
+    row_dis = list(row_line)
+    row_dis[vid_idx] = "99001"
+    row_dis[en_idx] = "0"
+    row_dis[rev_idx] = "0"
+    row_spot = list(row_line)
+    row_spot[vid_idx] = "99002"
+    row_spot[en_idx] = "1"
+    row_spot[sp_idx] = "1"
+    row_spot[rev_idx] = "1"
+    row_spot[x1_idx], row_spot[y1_idx] = "1.250", "2.500"
+    row_spot[x2_idx], row_spot[y2_idx] = "9.999", "8.888"
+    csv_edge_rows = [rows_csv1[0], "", ",".join(row_line), "", ",".join(row_dis), ",".join(row_spot), ""]
+    csv1.write_text("\n".join(csv_edge_rows) + "\n", encoding="utf-8-sig")
+
+    from solidifyx.web.layer_cache import invalidate_layer_cache
+    invalidate_layer_cache(proj_dir)
+
+    j_edge = client.get(
+        "/api/project/layer",
+        params={"project_dir": proj_dir, "all_parts": True, "layer_start": 1, "layer_end": 2, "include_disabled": True, "lower_contour_only": True, "active_layer": 2},
+    )
+    assert j_edge.status_code == 200
+    b_edge = client.get(
+        "/api/project/layer",
+        params={"project_dir": proj_dir, "all_parts": True, "layer_start": 1, "layer_end": 2, "include_disabled": True, "lower_contour_only": True, "active_layer": 2, "format": "bin"},
+    )
+    assert b_edge.status_code == 200
+    j_l1 = client.get(
+        "/api/project/layer",
+        params={"project_dir": proj_dir, "part_id": 1, "layer_num": 1, "include_disabled": True},
+    )
+    assert j_l1.status_code == 200
+    sl1 = j_l1.json()["slices"][0]
+    assert j_l1.json()["stats"]["disabled_vectors"] == 1
+    meta1 = sl1["meta"]
+    coords1 = sl1["coords"]
+    flags1 = sl1["flags"]
+    vids1 = [meta1[i * 6] for i in range(sl1["count"])]
+    assert 99001 in vids1 and 99002 in vids1
+    # Check disabled flag & spot endpoint collapse + reverse_dir cleared on spot
+    dis_i = vids1.index(99001)
+    assert (flags1[dis_i] & 1) == 0
+    sp_i = vids1.index(99002)
+    assert coords1[sp_i * 4 : sp_i * 4 + 4] == [1.25, 2.5, 1.25, 2.5]
+    assert (flags1[sp_i] & 2) == 0
+    line_i = next(i for i, vid in enumerate(vids1) if vid not in (99001, 99002))
+    assert (flags1[line_i] & 2) == 2
+
+    # 超出 signed int32 范围的 vec_id 返回 400（而非 500 OverflowError）
+    row_ovf = list(row_line)
+    row_ovf[vid_idx] = "3000000000"
+    csv1.write_text("\n".join([rows_csv1[0], ",".join(row_ovf)]) + "\n", encoding="utf-8-sig")
+    invalidate_layer_cache(proj_dir)
+    ovf_res = client.get("/api/project/layer", params={"project_dir": proj_dir, "part_id": 1, "layer_num": 1, "format": "bin"})
+    assert ovf_res.status_code == 400
+
+    # 历史 override_rules.json（含旧字段 reverse_dir=true）通过 Web API 自动迁移
+    legacy_rules = Path(proj_dir) / "override_rules.json"
+    legacy_rules.write_text(
+        json.dumps(
+            {
+                "schema_version": "2.0",
+                "roi_rules": [
+                    {
+                        "part_id": 1,
+                        "layer_start": 1,
+                        "layer_end": 1,
+                        "xmin_mm": -1.0,
+                        "xmax_mm": 1.0,
+                        "ymin_mm": -1.0,
+                        "ymax_mm": 1.0,
+                        "direction_mode": "keep",
+                        "reverse_dir": True,
+                    }
+                ],
+                "template_rules": [],
+                "region_strategy_rules": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    rules_res = client.get("/api/project/rules", params={"project_dir": proj_dir})
+    assert rules_res.status_code == 200
+    assert rules_res.json()["ruleset"]["roi_rules"][0]["direction_mode"] == "reverse"
+
 
 def test_version_info_release_hash_and_dirty_matrix(tmp_path: Path) -> None:
     """验证版本号解析：未提交 dirty、非 release 附带短 hash+dirty、精确 tag 为纯版本号。"""
