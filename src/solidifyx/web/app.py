@@ -72,13 +72,14 @@ class ExportTemplateReq(BaseModel):
 
 
 class BuildStartReq(BaseModel):
-    """启动异步纯内核编译任务的参数请求模型。"""
+    """启动异步编译任务的参数请求模型。"""
 
     csv_path: str
     output_root: str = "output"
     project_name: Optional[str] = None
     allow_collision: bool = True
     force_export_all_vectors: bool = True
+    generate_visuals: bool = False
 
 
 def _ensure_web_mimetypes() -> None:
@@ -206,6 +207,7 @@ def create_app(initial_project_dir: Optional[str] = None) -> FastAPI:
                 project_name=safe_proj,
                 allow_collision=req.allow_collision,
                 force_export_all_vectors=req.force_export_all_vectors,
+                generate_visuals=req.generate_visuals,
             )
             return {"job_id": job.job_id}
         except TooManyJobsError as exc:

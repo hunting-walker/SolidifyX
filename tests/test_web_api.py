@@ -125,9 +125,40 @@ def test_web_api_end_to_end_sse_build_open_and_layer_fallback(tmp_path: Path) ->
     done_evt = done_evts[0]
     assert done_evt["aborted"] is False
     assert done_evt["audit_report"]["passed"] is True
+    assert done_evt["generated_plots_count"] == 0
     assert any(e.get("event") == "layer" for e in sse_events)
 
     proj_dir = done_evt["project_dir"]
+    assert not (Path(proj_dir) / "VisualOutput").exists()
+    assert not any(p.is_dir() for p in (Path(proj_dir) / "laser1").iterdir())
+
+    # 3b) 显式开启 generate_visuals=True 时在工程根目录 VisualOutput/ 生成离线检查图，laser1/ 仍保持纯机台文件
+    vis_start_res = client.post(
+        "/api/build/start",
+        json={
+            "csv_path": cfg_csv,
+            "output_root": str(out_root),
+            "project_name": "WebDemoVis",
+            "allow_collision": True,
+            "force_export_all_vectors": False,
+            "generate_visuals": True,
+        },
+    )
+    assert vis_start_res.status_code == 200
+    vis_job_id = vis_start_res.json()["job_id"]
+    vis_events: list[dict] = []
+    with client.stream("GET", f"/api/build/stream/{vis_job_id}") as stream:
+        assert stream.status_code == 200
+        for line in stream.iter_lines():
+            if line.startswith("data: "):
+                vis_events.append(json.loads(line[6:]))
+    vis_done = [e for e in vis_events if e.get("event") == "done"][0]
+    assert vis_done["aborted"] is False
+    assert vis_done["audit_report"]["passed"] is True
+    assert vis_done["generated_plots_count"] >= 1
+    vis_proj_dir = Path(vis_done["project_dir"])
+    assert (vis_proj_dir / "VisualOutput" / "Overview_Part_Layout.png").is_file()
+    assert not any(p.is_dir() for p in (vis_proj_dir / "laser1").iterdir())
 
     # 4) 打开工程接口
     opened = client.post("/api/project/open", json={"project_dir": proj_dir})

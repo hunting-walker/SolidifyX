@@ -17,7 +17,7 @@ from typing import Any, AsyncGenerator, Deque, Dict, Generator, List, Optional, 
 
 from ..reporting.benchmark_runner import DEFAULT_BENCHMARK_SCHEMES, run_ablation_benchmark
 from ..utils.io_utils import validate_project_name
-from ..engine.pipeline import compile_project_from_csv
+from ..engine.pipeline import build_project_from_csv, compile_project_from_csv
 from .security import ProjectLockManager
 
 
@@ -56,6 +56,7 @@ class BuildJob:
     project_name: Optional[str]
     allow_collision: bool
     force_export_all_vectors: bool
+    generate_visuals: bool = False
     events: Deque[Dict[str, Any]] = field(default_factory=deque)
     _sse_lines: Deque[str] = field(default_factory=deque)
     _dropped_events: int = 0
@@ -171,6 +172,7 @@ class BuildJobManager:
         project_name: Optional[str] = None,
         allow_collision: bool = True,
         force_export_all_vectors: bool = True,
+        generate_visuals: bool = False,
     ) -> BuildJob:
         job_id = uuid.uuid4().hex[:12]
         job = BuildJob(
@@ -180,6 +182,7 @@ class BuildJobManager:
             project_name=project_name,
             allow_collision=allow_collision,
             force_export_all_vectors=force_export_all_vectors,
+            generate_visuals=generate_visuals,
         )
         with self._lock:
             self._prune_completed_locked()
@@ -189,7 +192,12 @@ class BuildJobManager:
                 )
             self._jobs[job_id] = job
 
-        job.log("INFO", f"已启动纯内核编译任务: {csv_path}")
+        start_msg = (
+            f"已启动编译任务（含离线检查图 VisualOutput）: {csv_path}"
+            if generate_visuals
+            else f"已启动纯内核编译任务: {csv_path}"
+        )
+        job.log("INFO", start_msg)
         thread = threading.Thread(target=self._worker, args=(job,), daemon=True)
         try:
             thread.start()
@@ -241,14 +249,25 @@ class BuildJobManager:
                 else nullcontext()
             )
             with lock_ctx:
-                res = compile_project_from_csv(
-                    csv_path=job.csv_path,
-                    output_root=job.output_root,
-                    project_name=job.project_name,
-                    allow_collision=job.allow_collision,
-                    on_progress=_on_progress,
-                    force_export_all_vectors=job.force_export_all_vectors,
-                )
+                if job.generate_visuals:
+                    res = build_project_from_csv(
+                        csv_path=job.csv_path,
+                        output_root=job.output_root,
+                        project_name=job.project_name,
+                        allow_collision=job.allow_collision,
+                        generate_visuals=True,
+                        on_progress=_on_progress,
+                        force_export_all_vectors=job.force_export_all_vectors,
+                    )
+                else:
+                    res = compile_project_from_csv(
+                        csv_path=job.csv_path,
+                        output_root=job.output_root,
+                        project_name=job.project_name,
+                        allow_collision=job.allow_collision,
+                        on_progress=_on_progress,
+                        force_export_all_vectors=job.force_export_all_vectors,
+                    )
             if res.get("aborted"):
                 rep = res["conflict_report"]
                 job.log("ERROR", f"严格防碰撞已中止编译：\n{rep.format_summary()}")
@@ -260,11 +279,15 @@ class BuildJobManager:
                 })
                 return
 
+            plots = res.get("generated_plots") or []
+            if job.generate_visuals and plots:
+                job.log("INFO", f"已导出 {len(plots)} 项离线检查图/HTML 至 VisualOutput/")
             rep = res["audit_report"]
             job.push({
                 "event": "done",
                 "aborted": False,
                 "project_dir": res["project_dir"],
+                "generated_plots_count": len(plots),
                 "audit_report": {
                     "passed": rep.passed,
                     "checked_files": rep.checked_files,

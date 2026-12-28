@@ -81,6 +81,7 @@ export const App: React.FC = () => {
   const [projectName, setProjectName] = useState("");
   const [allowCollision, setAllowCollision] = useState(true);
   const [exportAllSemantics, setExportAllSemantics] = useState(true);
+  const [generateVisuals, setGenerateVisuals] = useState(false);
   const [railSection, setRailSection] = useState<RailSection>("project");
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(356);
@@ -169,7 +170,7 @@ export const App: React.FC = () => {
   });
 
   const jobs = useJobStreams({
-    csvPath, outputRoot: wsPrefs.outputRoot, projectName, allowCollision, exportAllSemantics,
+    csvPath, outputRoot: wsPrefs.outputRoot, projectName, allowCollision, exportAllSemantics, generateVisuals,
     onLog: pushLog, onOpenDrawer: () => setDrawerOpen(true),
     onBuildDone: (projDir) => loadOpenedProjectRef.current(projDir),
     onBenchmarkDone: () => { setRightOpen(true); setRightTab("eval"); },
@@ -369,6 +370,7 @@ export const App: React.FC = () => {
             <LazyConfigEditorPanel
               ref={configEditorRef} width={sidebarWidth} hidden={leftCollapsed} initialCsvPath={csvPath}
               defaultPathMode={wsPrefs.defaultPathMode} lastBrowseDir={wsPrefs.lastBrowseDir}
+              generateVisuals={generateVisuals} onGenerateVisualsChange={setGenerateVisuals}
               onDefaultPathModeChange={wsPrefs.setDefaultPathMode} onBrowseDirUsed={wsPrefs.setLastBrowseDir}
               onClose={() => { if (project) { setRailSection("inspect"); setDisplayMode("toolpath"); } else setRailSection("project"); }}
               onLog={pushLog} onActivePartIdChange={setSelectedLayoutPartId}
@@ -395,10 +397,11 @@ export const App: React.FC = () => {
           <ProjectSidebarPanel
             width={sidebarWidth} project={project} displayMode={displayMode} csvPath={csvPath}
             outputRoot={wsPrefs.outputRoot} projectName={projectName} allowCollision={allowCollision}
-            exportAllSemantics={exportAllSemantics} recent={wsPrefs.recentState}
+            exportAllSemantics={exportAllSemantics} generateVisuals={generateVisuals} recent={wsPrefs.recentState}
             onCsvPathChange={setCsvPath} onOutputRootChange={wsPrefs.setOutputRoot}
             onProjectNameChange={setProjectName} onAllowCollisionChange={setAllowCollision}
             onExportAllSemanticsChange={setExportAllSemantics}
+            onGenerateVisualsChange={setGenerateVisuals}
             onDisplayModeChange={(mode) => {
               if (mode === "layout" && !layoutPreview && csvPath.trim()) void handlePreviewLayout();
               else setDisplayMode(mode);

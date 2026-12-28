@@ -117,6 +117,7 @@ export function startBuildJob(payload: {
   project_name?: string;
   allow_collision: boolean;
   force_export_all_vectors: boolean;
+  generate_visuals?: boolean;
 }): Promise<{ job_id: string }> {
   return postJson<{ job_id: string }>("/api/build/start", payload);
 }

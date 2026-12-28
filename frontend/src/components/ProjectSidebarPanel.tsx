@@ -14,12 +14,14 @@ interface ProjectSidebarPanelProps {
   projectName: string;
   allowCollision: boolean;
   exportAllSemantics: boolean;
+  generateVisuals: boolean;
   recent?: RecentState | null;
   onCsvPathChange: (v: string) => void;
   onOutputRootChange: (v: string) => void;
   onProjectNameChange: (v: string) => void;
   onAllowCollisionChange: (v: boolean) => void;
   onExportAllSemanticsChange: (v: boolean) => void;
+  onGenerateVisualsChange: (v: boolean) => void;
   onDisplayModeChange: (m: "toolpath" | "layout") => void;
   onOpenWizard: () => void;
   onPickCsv: () => void;
@@ -43,12 +45,14 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
   projectName,
   allowCollision,
   exportAllSemantics,
+  generateVisuals,
   recent,
   onCsvPathChange,
   onOutputRootChange,
   onProjectNameChange,
   onAllowCollisionChange,
   onExportAllSemanticsChange,
+  onGenerateVisualsChange,
   onDisplayModeChange,
   onOpenWizard,
   onPickCsv,
@@ -145,6 +149,19 @@ export const ProjectSidebarPanel: React.FC<ProjectSidebarPanelProps> = ({
             保留全层分区着色
           </label>
         </div>
+
+        <label
+          className="check-label"
+          style={{ fontSize: 12 }}
+          title="勾选后将按配置中「导出与视图」的离线出图开关，在工程根目录 VisualOutput/ 下生成检查图、GIF 与离线 3D HTML（会增加编译耗时）"
+        >
+          <input
+            type="checkbox"
+            checked={generateVisuals}
+            onChange={(e) => onGenerateVisualsChange(e.target.checked)}
+          />
+          同时导出离线检查图 (VisualOutput)
+        </label>
 
         <div className="grid-2">
           <button className="btn" onClick={onPreviewLayout}>

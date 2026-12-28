@@ -13,6 +13,7 @@ interface UseJobStreamsParams {
   projectName: string;
   allowCollision: boolean;
   exportAllSemantics: boolean;
+  generateVisuals: boolean;
   onLog: (level: "INFO" | "WARN" | "ERROR", msg: string, ts?: string) => void;
   onOpenDrawer: () => void;
   onBuildDone: (projectDir: string) => Promise<void>;
@@ -125,6 +126,7 @@ export function useJobStreams(params: UseJobStreamsParams) {
         project_name: effectiveProjectName.trim() || undefined,
         allow_collision: params.allowCollision,
         force_export_all_vectors: params.exportAllSemantics,
+        generate_visuals: params.generateVisuals,
       });
       attachJobStream(job_id, "build");
     } catch (e) {

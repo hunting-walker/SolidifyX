@@ -51,6 +51,8 @@ export interface ConfigEditorHandle {
 interface ConfigEditorPanelProps {
   initialCsvPath: string; width?: number; hidden?: boolean;
   defaultPathMode?: "relative" | "absolute"; lastBrowseDir?: string;
+  generateVisuals?: boolean;
+  onGenerateVisualsChange?: (v: boolean) => void;
   onDefaultPathModeChange?: (mode: "relative" | "absolute") => void;
   onBrowseDirUsed?: (dir: string) => void; onClose: () => void;
   onLayoutPreviewChange?: (preview: LayoutPreviewResponse, fitTop?: boolean) => void;
@@ -63,6 +65,7 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
   (
     {
       initialCsvPath, width, hidden = false, defaultPathMode = "relative", lastBrowseDir,
+      generateVisuals = false, onGenerateVisualsChange,
       onDefaultPathModeChange, onBrowseDirUsed, onClose, onLayoutPreviewChange,
       onActivePartIdChange, onConfigSaved, onCompileSaved, onLog,
     },
@@ -547,6 +550,20 @@ export const ConfigEditorPanel = React.forwardRef<ConfigEditorHandle, ConfigEdit
               <option value="absolute">绝对路径</option>
             </select>
           </div>
+          {onGenerateVisualsChange && (
+            <label
+              className="check-label"
+              style={{ fontSize: 11, color: "var(--text-muted)" }}
+              title="勾选后点击「保存并编译」将按「导出与视图」中的离线开关在 VisualOutput/ 下输出检查图与 HTML"
+            >
+              <input
+                type="checkbox"
+                checked={Boolean(generateVisuals)}
+                onChange={(e) => onGenerateVisualsChange(e.target.checked)}
+              />
+              编译时同时导出离线检查图 (VisualOutput)
+            </label>
+          )}
           <div style={{ display: "flex", gap: 6 }}>
             <button className="btn" style={{ flex: 1 }} disabled={busy} onClick={() => void saveAndPreview(false)}>保存配置</button>
             <button className="btn primary" style={{ flex: 1 }} disabled={busy} onClick={() => void saveAndPreview(true)}>保存并编译</button>
